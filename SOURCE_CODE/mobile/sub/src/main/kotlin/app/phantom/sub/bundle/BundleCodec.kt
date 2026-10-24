@@ -63,6 +63,13 @@ object BundleCodec {
         }
     }
 
+    /**
+     * The same JSON [encode] gzips into the deep link, uncompressed — what LAN sync puts in an
+     * HTTP body. A body has no length limit worth compressing for, and plain JSON is what the
+     * desktop writes on the wire, so either side can read the other's without unwrapping a link.
+     */
+    fun encodeJson(b: Bundle): String = bundleJson.encodeToString(Bundle.serializer(), b)
+
     fun encode(b: Bundle): String {
         val jsonText = bundleJson.encodeToString(Bundle.serializer(), b)
         val gzipped = gzip(jsonText)

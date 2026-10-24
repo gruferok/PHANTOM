@@ -32,6 +32,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
+import app.phantom.checks.MarkerStages
+import app.phantom.checks.MarkerSummary
+import app.phantom.checks.ServerSort
 import app.phantom.coreapi.Verdict
 import app.phantom.data.entity.ServerEntity
 import app.phantom.data.entity.SubscriptionEntity
@@ -103,9 +106,13 @@ fun ServersScreen(
         }
     }
     val subscriptionId = selectedTab.takeIf { it != NO_SUBSCRIPTION_TAB && it != TAB_UNINITIALIZED }
+    val sort by vm.sort.collectAsStateWithLifecycle()
+    val reference by remember(subscriptionId) { vm.referenceServer(subscriptionId) }.collectAsStateWithLifecycle(initialValue = null)
     val servers by remember(subscriptionId) { vm.serversFor(subscriptionId) }.collectAsStateWithLifecycle(initialValue = emptyList())
 
     var menuServer by remember { mutableStateOf<ServerEntity?>(null) }
+    var sortSheet by remember { mutableStateOf(false) }
+    var referenceSheet by remember { mutableStateOf(false) }
     var checkPickerFor by remember { mutableStateOf<ServerEntity?>(null) }
     var runAllChecksPicker by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
@@ -116,6 +123,7 @@ fun ServersScreen(
     val msgSpeed = stringResource(R.string.servers_msg_speed)
     val msgSpeedAll = stringResource(R.string.servers_msg_speed_all)
     val msgCopied = stringResource(R.string.servers_msg_link_copied)
+    val msgPlan = stringResource(R.string.servers_msg_plan)
 
     PhScreen(
         title = stringResource(R.string.servers_title),
@@ -192,14 +200,34 @@ fun ServersScreen(
                                     onClick = { runAllChecksPicker = true },
                                 )
                             }
+                            PhButton(
+                                text = stringResource(R.string.servers_run_plan),
+                                kind = PhButtonKind.Tonal,
+                                icon = PhIcons.Bolt,
+                                onClick = { vm.runPlan(subscriptionId); showMessage(msgPlan) },
+                            )
+                            PhButton(
+                                text = stringResource(R.string.servers_sort),
+                                kind = PhButtonKind.Text,
+                                icon = PhIcons.Tune,
+                                onClick = { sortSheet = true },
+                            )
+                            PhButton(
+                                text = reference?.name ?: stringResource(R.string.servers_reference_none),
+                                kind = PhButtonKind.Text,
+                                icon = PhIcons.Globe,
+                                onClick = { referenceSheet = true },
+                            )
                         }
                     }
                 }
                 items(servers, key = { it.id }) { server ->
                     val results by remember(server.id) { vm.resultsFor(server.id) }.collectAsStateWithLifecycle(initialValue = emptyList())
+                    val markers by remember(server.id) { vm.markersFor(server.id) }.collectAsStateWithLifecycle(initialValue = emptyMap())
                     ServerRow(
                         server = server,
                         verdicts = results.map { Verdict.of(it.verdict) },
+                        markers = markers.values.toList(),
                         selected = server.id == selectedServerId,
                         onClick = {
                             if (server.id != selectedServerId) {
@@ -279,6 +307,62 @@ fun ServersScreen(
                     text = check.name,
                     icon = PhIcons.FactCheck,
                     onClick = { vm.runCheck(server.id, check.id); showMessage(msgChecking); checkPickerFor = null },
+                )
+            }
+        }
+    }
+
+    if (sortSheet) {
+        // The marker sorts are built from what the list actually has: a stage nobody has measured
+        // yet would be an entry that orders every row equally.
+        val allMarkers by remember { vm.markerIndex() }.collectAsStateWithLifecycle(initialValue = emptyMap())
+        val stages = remember(allMarkers) { MarkerSummary.orderedStages(allMarkers.values.flatMap { it.values }) }
+        val checkNames = checksList.associate { it.id to it.name }
+        PhSheet(onDismiss = { sortSheet = false }, title = stringResource(R.string.servers_sort_title)) {
+            val options = listOf(
+                ServerSort.Manual to stringResource(R.string.servers_sort_manual),
+                ServerSort.Latency to stringResource(R.string.servers_sort_latency),
+                ServerSort.Speed to stringResource(R.string.servers_sort_speed),
+                ServerSort.Name to stringResource(R.string.servers_sort_name),
+            )
+            options.forEach { (option, label) ->
+                SheetOption(
+                    text = label,
+                    icon = if (sort == option) PhIcons.CheckCircle else PhIcons.Tune,
+                    onClick = { vm.setSort(option); sortSheet = false },
+                )
+            }
+            stages.forEach { stage ->
+                val option = ServerSort.Marker(stage)
+                SheetOption(
+                    text = stringResource(R.string.servers_sort_marker, MarkerStages.displayName(stage, checkNames)),
+                    icon = if (sort == option) PhIcons.CheckCircle else PhIcons.FactCheck,
+                    onClick = { vm.setSort(option); sortSheet = false },
+                )
+            }
+        }
+    }
+
+    if (referenceSheet) {
+        val everyServer by remember { vm.allServers() }.collectAsStateWithLifecycle(initialValue = emptyList())
+        PhSheet(
+            onDismiss = { referenceSheet = false },
+            title = stringResource(R.string.servers_reference_title),
+            subtitle = stringResource(R.string.servers_reference_hint),
+        ) {
+            SheetOption(
+                text = stringResource(R.string.servers_reference_none),
+                icon = PhIcons.Close,
+                onClick = { vm.setReference(subscriptionId, null); referenceSheet = false },
+            )
+            // Any server of any tab may be the yardstick: a good reference often lives in a
+            // different subscription than the one being tested.
+            everyServer.forEach { candidate ->
+                SheetOption(
+                    text = candidate.name,
+                    subtitle = subs.firstOrNull { it.id == candidate.subscriptionId }?.name,
+                    icon = if (candidate.id == reference?.id) PhIcons.CheckCircle else PhIcons.Globe,
+                    onClick = { vm.setReference(subscriptionId, candidate.id); referenceSheet = false },
                 )
             }
         }

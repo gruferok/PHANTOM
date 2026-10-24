@@ -38,6 +38,7 @@ fun MoreScreen(nav: NavHostController) {
     )
     val tools = listOf(
         Entry(Routes.IMPORT, R.string.more_import, R.string.more_import_hint, PhIcons.Download),
+        Entry(Routes.SYNC, R.string.more_sync, R.string.more_sync_hint, PhIcons.Sync),
         Entry(Routes.LOG, R.string.more_log, R.string.more_log_hint, PhIcons.Article),
         Entry(Routes.SETTINGS, R.string.more_settings, R.string.more_settings_hint, PhIcons.Settings),
     )

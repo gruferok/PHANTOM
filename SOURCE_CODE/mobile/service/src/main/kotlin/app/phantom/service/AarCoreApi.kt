@@ -70,10 +70,13 @@ class AarCoreApi : CoreApi {
     }
 
     internal companion object {
-        /** The core's probe format: {"outbound", "xray"}. [ProbeOutbound.key] stays on this side. */
+        /** The core's probe format: {"outbound", "xray", "detour"}. [ProbeOutbound.key] stays on
+         * this side. `detour` is omitted unless it was asked for, so an old core and a new app
+         * still agree on the plain probe. */
         fun probeJson(probe: ProbeOutbound): String = buildJsonObject {
             put("outbound", probe.outbound)
             put("xray", probe.xray ?: JsonNull)
+            probe.detour?.let { put("detour", it) }
         }.toString()
     }
 }

@@ -6,6 +6,7 @@
 #include "include/database/SettingsRepo.h"
 #include "include/global/Configs.hpp"
 #include "include/global/Const.hpp"
+#include "include/testing/pipeline/SpeedFloorPlan.h"
 #include "include/ui/mainWindow/TestRunner.h"
 
 #include <QMutex>
@@ -72,23 +73,20 @@ namespace Configs {
         }
 
         TestRunner::SpeedTestOptions opts;
-        const auto mode = ctx.params["mode"].toString(QStringLiteral("simple"));
-        if (mode == QStringLiteral("full")) {
-            // speedtest.net, and only in the directions a threshold actually
-            // asks about: an upload run nobody set a floor for is minutes spent
-            // measuring something no rule will read.
-            if (minDlMbps > 0 && minUlMbps > 0) opts.mode = TestConfig::FULL;
-            else if (minUlMbps > 0) opts.mode = TestConfig::UL;
-            else opts.mode = TestConfig::DL;
-        } else {
-            opts.mode = TestConfig::SIMPLEDL;
+        // Which directions have to be measured is decided by the floors; see
+        // SpeedFloorPlan. An upload floor cannot be met by a plain download, and
+        // dropping it - which is what this stage used to do - let a server pass on
+        // download alone.
+        const auto plan = PlanSpeedFloor(minDlMbps, minUlMbps,
+                                        ctx.params["mode"].toString(QStringLiteral("simple")) ==
+                                            QLatin1String("full"));
+        switch (plan.mode) {
+            case SpeedFloorMode::SimpleDownload: opts.mode = TestConfig::SIMPLEDL; break;
+            case SpeedFloorMode::SpeedtestDownload: opts.mode = TestConfig::DL; break;
+            case SpeedFloorMode::SpeedtestUpload: opts.mode = TestConfig::UL; break;
+            case SpeedFloorMode::SpeedtestDownloadAndUpload: opts.mode = TestConfig::FULL; break;
         }
         opts.timeoutMs = ctx.params["timeout_ms"].toInt(0);
-
-        // A plain download cannot measure upload at all, so a floor set on one
-        // would silently reject every server. Said out loud rather than ignored.
-        const bool canMeasureUpload = opts.mode == TestConfig::FULL || opts.mode == TestConfig::UL;
-        const int effectiveUlFloor = canMeasureUpload ? minUlMbps : 0;
 
         const int perProfileTimeoutMs =
             opts.timeoutMs > 0 ? opts.timeoutMs : dataManager->settingsRepo->speed_test_timeout_ms;
@@ -118,7 +116,7 @@ namespace Configs {
         if (ctx.log) ctx.log(QObject::tr("Speed floor: %1.").arg(estimate));
 
         const qint64 dlFloorBps = static_cast<qint64>(minDlMbps * kBytesPerMbit);
-        const qint64 ulFloorBps = static_cast<qint64>(effectiveUlFloor * kBytesPerMbit);
+        const qint64 ulFloorBps = static_cast<qint64>(minUlMbps * kBytesPerMbit);
 
         // Judged as each result lands rather than in one pass at the end: it is
         // what feeds `progress` on a stage that can take minutes, and what lets
@@ -136,7 +134,7 @@ namespace Configs {
         // a measured zero - a test that finished without error having moved no
         // data - and not "never measured". Reading it as the latter passed
         // exactly the servers that carry nothing at all.
-        const auto verdictFor = [minDlMbps, effectiveUlFloor, dlFloorBps, ulFloorBps](const int profileID) -> QString {
+        const auto verdictFor = [minDlMbps, minUlMbps, dlFloorBps, ulFloorBps](const int profileID) -> QString {
             const auto profile = dataManager->profilesRepo->GetProfile(profileID);
             // Gone from under us - a run filing as it goes may already have
             // deleted it. Nothing to judge and nothing to file.
@@ -150,12 +148,12 @@ namespace Configs {
                         .arg(minDlMbps);
                 }
             }
-            if (effectiveUlFloor > 0) {
+            if (minUlMbps > 0) {
                 if (profile->ul_bps == kSpeedFailed) return QObject::tr("speed test failed");
                 if (profile->ul_bps < ulFloorBps) {
                     return QObject::tr("upload %1 Mbps below the %2 Mbps floor")
                         .arg(formatMbps(toMbps(profile->ul_bps)))
-                        .arg(effectiveUlFloor);
+                        .arg(minUlMbps);
                 }
             }
             return {};
@@ -214,9 +212,10 @@ namespace Configs {
         }
 
         QStringList notes{estimate};
-        if (minUlMbps > 0 && !canMeasureUpload) {
-            notes << QObject::tr("the upload floor was ignored: a plain download cannot measure "
-                                 "upload, so choose the speedtest.net mode for it");
+        if (plan.escalatedForUpload) {
+            notes << QObject::tr("an upload floor was set, and a plain download cannot measure "
+                                 "upload, so the run used speedtest.net for both directions "
+                                 "instead of judging on download alone");
         }
         if (unmeasured > 0) {
             notes << QObject::tr("%1 profiles were not measured (the sweep was stopped or a probe "

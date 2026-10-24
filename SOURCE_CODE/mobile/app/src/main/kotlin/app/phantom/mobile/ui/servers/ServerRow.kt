@@ -19,6 +19,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.phantom.checks.ServerMarker
 import app.phantom.config.model.CoreKind
 import app.phantom.coreapi.Verdict
 import app.phantom.data.entity.ServerEntity
@@ -28,6 +29,7 @@ import app.phantom.mobile.ui.common.latencyColor
 import app.phantom.mobile.ui.common.latencyText
 import app.phantom.mobile.ui.common.verdictLabel
 import app.phantom.mobile.ui.common.verdictTone
+import app.phantom.mobile.ui.theme.BadgeTone
 import app.phantom.mobile.ui.theme.PhBadge
 import app.phantom.mobile.ui.theme.PhCard
 import app.phantom.mobile.ui.theme.PhIcons
@@ -47,6 +49,9 @@ fun ServerRow(
     modifier: Modifier = Modifier,
     selected: Boolean = false,
     onMore: (() -> Unit)? = null,
+    /** Per-stage verdicts; the row shows which tests this address passes, not just a verdict
+     * count. Empty when nothing has been measured — which is not the same as failing. */
+    markers: List<ServerMarker> = emptyList(),
 ) {
     PhCard(onClick = onClick, selected = selected, modifier = modifier, contentPadding = PaddingValues(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -76,6 +81,25 @@ fun ServerRow(
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         verdicts.take(MAX_BADGES).forEach { v -> PhBadge(text = verdictLabel(v.wire), tone = verdictTone(v.wire)) }
+                    }
+                }
+                val passed = markers.count { it.passed }
+                val failed = markers.count { !it.passed }
+                if (passed > 0 || failed > 0) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (passed > 0) {
+                            PhBadge(
+                                text = stringResource(R.string.servers_markers_passed, passed, markers.size),
+                                tone = BadgeTone.ACCENT,
+                            )
+                        }
+                        if (failed > 0) {
+                            PhBadge(
+                                text = stringResource(R.string.servers_markers_failed, failed),
+                                tone = BadgeTone.BLOCKED,
+                            )
+                        }
                     }
                 }
             }

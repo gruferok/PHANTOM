@@ -105,7 +105,7 @@ func TestConcurrentXrayProbesDoNotCollide(t *testing.T) {
 }
 
 func TestProbeSlotReleasedAfterPanic(t *testing.T) {
-	buildProbeFunc = func(map[string]any, json.RawMessage) (*probeEnv, error) { panic("injected") }
+	buildProbeFunc = func(map[string]any, map[string]any, json.RawMessage) (*probeEnv, error) { panic("injected") }
 	defer func() { buildProbeFunc = buildProbe }()
 	_, err := UrlTest(directProbe, "http://127.0.0.1:1/", 1000)
 	if err == nil || !strings.Contains(err.Error(), "injected") {
@@ -113,5 +113,47 @@ func TestProbeSlotReleasedAfterPanic(t *testing.T) {
 	}
 	if held := len(probeSlots); held != 0 {
 		t.Fatalf("%d probe slot(s) still held after a panic", held)
+	}
+}
+
+func TestProbeConfigChainsThroughDetour(t *testing.T) {
+	outbound := map[string]any{"type": "vless", "tag": probeTag}
+	reference := map[string]any{"type": "hysteria2", "tag": "whatever-the-caller-said"}
+
+	config := probeConfig(outbound, reference, false)
+	outbounds, ok := config["outbounds"].([]any)
+	if !ok || len(outbounds) != 3 {
+		t.Fatalf("outbounds = %#v, want probe, detour and direct", config["outbounds"])
+	}
+	if outbound["detour"] != detourTag {
+		t.Fatalf("probe outbound detour = %#v, want %q", outbound["detour"], detourTag)
+	}
+	if reference["tag"] != detourTag {
+		t.Fatalf("reference tag = %#v, want %q (the tag the probe dials)", reference["tag"], detourTag)
+	}
+	if route, _ := config["route"].(map[string]any); route["final"] != probeTag {
+		t.Fatalf("route.final = %#v, want %q", route["final"], probeTag)
+	}
+}
+
+func TestProbeConfigPlainHasNoDetour(t *testing.T) {
+	outbound := map[string]any{"type": "vless", "tag": probeTag}
+	config := probeConfig(outbound, nil, false)
+	if _, present := outbound["detour"]; present {
+		t.Fatal("a plain probe must not carry a detour")
+	}
+	outbounds, _ := config["outbounds"].([]any)
+	if len(outbounds) != 2 {
+		t.Fatalf("outbounds = %d, want probe and direct", len(outbounds))
+	}
+}
+
+func TestChainedProbeRejectsXrayLeg(t *testing.T) {
+	buildProbeFunc = buildProbe
+	_, err := buildProbe(map[string]any{"type": "socks", "tag": probeTag},
+		map[string]any{"type": "vless", "tag": detourTag},
+		json.RawMessage(`{"inbounds":[]}`))
+	if err == nil || !strings.Contains(err.Error(), "sing-box only") {
+		t.Fatalf("buildProbe = %v, want the Xray chain refusal", err)
 	}
 }

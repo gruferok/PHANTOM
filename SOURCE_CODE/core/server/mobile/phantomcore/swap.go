@@ -57,6 +57,12 @@ func SwapOutbound(probeJson string, interrupt bool) (err error) {
 	if err = json.Unmarshal([]byte(probeJson), &spec); err != nil {
 		return E.Cause(err, "swap: decode")
 	}
+	if hasXray(spec.Detour) {
+		// A swap replaces the live proxy slot with one outbound; a chained probe
+		// would need a second outbound in the running box too, which the slot does
+		// not own. Saying so beats starting an outbound whose detour is missing.
+		return E.New("swap: a chained probe cannot be swapped in")
+	}
 	var outboundJson map[string]any
 	if err = json.Unmarshal(spec.Outbound, &outboundJson); err != nil || outboundJson == nil {
 		return E.New("swap: no outbound")

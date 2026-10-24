@@ -66,6 +66,21 @@ public:
                        const std::function<void()>& onFinished,
                        const std::function<void(int profileID)>& onResult = {});
 
+    // v2: chain editor — what probing a chain that is not saved produced.
+    struct ChainProbeResult {
+        bool ran = false;    // the probe reached the core and came back with a verdict
+        int latencyMs = 0;   // > 0 when the chain answered
+        QString error;       // why it did not, in words meant for the dialog
+    };
+
+    // Probes one hop list as the chain editor holds it, without saving a profile:
+    // the hops are real profiles, the chain is synthetic. The probe is serialised
+    // against the ordinary sweeps (one core instance, one test RPC at a time), and
+    // `done` fires exactly once, on the UI thread, whatever happens.
+    void runChainProbe(const QList<int>& hopIDs, const std::function<void(const ChainProbeResult&)>& done);
+
+    bool isChainProbeRunning() const { return chainProbeRunning_.load(); }
+
     void stop();
 
     bool isRunning();
@@ -100,6 +115,10 @@ private:
     void runSpeedProbe(const Target& target, const SpeedTestOptions& opts,
                        const std::function<void(int profileID)>& onResult);
 
+    // One URL probe of one built config, nothing written to the database. Used by
+    // the chain editor's check, whose subject is not a stored profile.
+    bool probeTargetOnce(const Target& target, int* latencyMs, QString* error);
+
     // Shared by the live progress poll and the final pass, which must not drift.
     void applyUrlResult(const std::shared_ptr<Configs::Profile>& ent, const libcore::URLTestResp& res);
 
@@ -122,6 +141,9 @@ private:
     std::atomic<quint64> sessionGen_ = 0;
     std::atomic<bool> stopRequested_ = false;
     std::atomic<bool> testingCurrent_ = false;
+    // The dialog's busy latch, separate from session_: session_ says "the core is
+    // busy", this says "a chain probe is what is using it".
+    std::atomic<bool> chainProbeRunning_ = false;
 
     // Tests dial the outbound directly and bypass the clash tracker, so their
     // bytes are counted only here, diffed per tag against the last report.

@@ -141,8 +141,35 @@ class AndroidPlatform(private val service: VpnService, private val session: Stri
         return ConnectionOwner().apply { userId = uid }
     }
 
-    override fun packageNameByUid(uid: Int): String =
-        service.packageManager.getPackagesForUid(uid)?.firstOrNull() ?: throw IOException("no package for uid $uid")
+    /**
+     * Called by the core once per connection whenever a `package_name` rule exists — i.e. every
+     * time the user captures an app through a rule. `getPackagesForUid` is a binder call into the
+     * package manager, so answering it per connection made a busy app (a browser opens dozens of
+     * connections a second) burn CPU on IPC that never changes its answer. The mapping is cached
+     * per uid for [UID_CACHE_MS], and the cache is bounded so a long-lived VPN cannot grow it.
+     *
+     * The entry expires on purpose: a uid is recycled by the system once its app is uninstalled,
+     * so a cache that never forgets could answer with the *previous* owner of that uid for the
+     * rest of the session — with a `package_name` capture rule that means routing (and hiding)
+     * the wrong app. One binder call per uid per minute costs nothing next to that.
+     */
+    override fun packageNameByUid(uid: Int): String {
+        val now = android.os.SystemClock.elapsedRealtime()
+        synchronized(uidPackages) {
+            uidPackages[uid]?.let { (name, at) ->
+                if (now - at < UID_CACHE_MS) return name
+            }
+        }
+        val name = service.packageManager.getPackagesForUid(uid)?.firstOrNull()
+            ?: throw IOException("no package for uid $uid")
+        synchronized(uidPackages) {
+            if (!uidPackages.containsKey(uid) && uidPackages.size >= UID_CACHE_LIMIT) {
+                uidPackages.remove(uidPackages.keys.first())
+            }
+            uidPackages[uid] = name to now
+        }
+        return name
+    }
 
     override fun uidByPackageName(packageName: String): Int = service.packageManager.getPackageUid(packageName, 0)
 
@@ -214,17 +241,27 @@ class AndroidPlatform(private val service: VpnService, private val session: Stri
 
     override fun includeAllNetworks(): Boolean = false
 
-    /** For `wifi_ssid`/`wifi_bssid` rules; without the location permission Android hides the SSID. */
+    /**
+     * For `wifi_ssid`/`wifi_bssid` rules; without the location permission Android hides the SSID.
+     * The core asks per connection when such a rule exists, and `connectionInfo` + the permission
+     * check are both IPC, so the answer is reused for [WIFI_CACHE_MS]. A roamed or switched
+     * network is picked up a moment later rather than on the first packet of every connection.
+     */
     override fun readWIFIState(): WIFIState? {
+        val now = android.os.SystemClock.elapsedRealtime()
+        synchronized(wifiCache) {
+            wifiCache.value?.let { (at, state) -> if (now - at < WIFI_CACHE_MS) return state }
+        }
         if (service.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return null
         val wifi = service.applicationContext.getSystemService(WifiManager::class.java) ?: return null
         @Suppress("DEPRECATION")
         val info = wifi.connectionInfo ?: return null
         @Suppress("DEPRECATION")
         val ssid = info.ssid?.removeSurrounding("\"") ?: return null
-        if (ssid.isEmpty() || ssid == WifiManager.UNKNOWN_SSID) return null
-        @Suppress("DEPRECATION")
-        return WIFIState(ssid, info.bssid.orEmpty())
+        val state = if (ssid.isEmpty() || ssid == WifiManager.UNKNOWN_SSID) null
+                    else WIFIState(ssid, info.bssid.orEmpty())
+        synchronized(wifiCache) { wifiCache.value = now to state }
+        return state
     }
 
     override fun clearDNSCache() {}
@@ -273,8 +310,17 @@ class AndroidPlatform(private val service: VpnService, private val session: Stri
         override fun next(): CoreInterface = it.next()
     }
 
+    /** uid -> (package name, when it was read); bounded and expiring, see [packageNameByUid]. */
+    private val uidPackages = LinkedHashMap<Int, Pair<String, Long>>()
+
+    /** (timestamp, state) of the last SSID read; see [readWIFIState]. */
+    private val wifiCache = java.util.concurrent.atomic.AtomicReference<Pair<Long, WIFIState?>?>(null)
+
     private companion object {
         const val TAG = "PhantomPlatform"
+        const val UID_CACHE_LIMIT = 256
+        const val UID_CACHE_MS = 60_000L
+        const val WIFI_CACHE_MS = 2_000L
 
         @Volatile
         var ownerWarned = false

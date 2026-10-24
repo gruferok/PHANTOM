@@ -9,7 +9,14 @@ import kotlinx.serialization.json.JsonObject
  * can tell probes apart; it never reaches the core.
  */
 @Serializable
-data class ProbeOutbound(val outbound: JsonObject, val xray: JsonObject? = null, val key: String = "")
+data class ProbeOutbound(
+    val outbound: JsonObject,
+    val xray: JsonObject? = null,
+    val key: String = "",
+    /** When set, [outbound] is dialed *through* this second sing-box outbound: the probe measures
+     * an address the way the app will actually reach it, via the group's reference server. */
+    val detour: JsonObject? = null,
+)
 
 @Serializable
 data class HttpProbeRequest(

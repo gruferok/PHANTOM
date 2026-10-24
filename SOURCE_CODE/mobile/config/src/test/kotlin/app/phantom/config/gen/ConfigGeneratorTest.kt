@@ -39,6 +39,50 @@ class ConfigGeneratorTest {
         val tun = obj(c.singbox)["inbounds"]!!.jsonArray.first { it.jsonObject["type"]!!.jsonPrimitive.content == "tun" }.jsonObject
         assertEquals(listOf("org.telegram.messenger"), tun["include_package"]!!.jsonArray.map { it.jsonPrimitive.content })
     }
+    @Test fun onlyModeDoesNotAlsoWriteADenyList() {
+        val c = gen("hy2.txt", ruDirect.copy(appsMode = AppsMode.ONLY, apps = listOf("org.telegram.messenger")))
+        val tun = obj(c.singbox)["inbounds"]!!.jsonArray.first { it.jsonObject["type"]!!.jsonPrimitive.content == "tun" }.jsonObject
+        // Android accepts an allow list or a deny list, never both; emitting both left the
+        // capture to whichever side read the config first.
+        assertNull(tun["exclude_package"])
+        assertEquals(listOf("org.telegram.messenger"), tun["include_package"]!!.jsonArray.map { it.jsonPrimitive.content })
+    }
+
+    @Test fun onlyModeWithNoAppsCapturesEverythingButOurselves() {
+        val c = gen("hy2.txt", ruDirect.copy(appsMode = AppsMode.ONLY, apps = emptyList()))
+        val tun = obj(c.singbox)["inbounds"]!!.jsonArray.first { it.jsonObject["type"]!!.jsonPrimitive.content == "tun" }.jsonObject
+        assertNull(tun["include_package"])
+        assertEquals(listOf("app.phantom.mobile"), tun["exclude_package"]!!.jsonArray.map { it.jsonPrimitive.content })
+    }
+
+    @Test fun exceptModeKeepsTheDenyList() {
+        val c = gen("hy2.txt", ruDirect.copy(appsMode = AppsMode.EXCEPT, apps = listOf("com.android.chrome")))
+        val tun = obj(c.singbox)["inbounds"]!!.jsonArray.first { it.jsonObject["type"]!!.jsonPrimitive.content == "tun" }.jsonObject
+        assertNull(tun["include_package"])
+        assertEquals(
+            listOf("app.phantom.mobile", "com.android.chrome"),
+            tun["exclude_package"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
+    }
+
+    @Test fun chainProbeCarriesTheReferenceAsADetour() {
+        val measured = spec("vless-reality-vision.txt")
+        val reference = spec("hy2.txt")
+        val probe = ConfigGenerator.probeForChain(measured, reference)
+        assertEquals("probe", probe.outbound["tag"]!!.jsonPrimitive.content)
+        assertEquals("probe-reference", probe.detour!!["tag"]!!.jsonPrimitive.content)
+        assertNull(probe.xray)
+    }
+
+    @Test fun chainProbeRefusesAnXrayLegInsteadOfMeasuringWrong() {
+        // An Xray probe outbound is a local socks inbound: a detour would route 127.0.0.1
+        // through the reference instead of the server.
+        val xray = spec("vless-xhttp-reality.txt")
+        assertThrows(UnsupportedServerException::class.java) {
+            ConfigGenerator.probeForChain(xray, spec("hy2.txt"))
+        }
+    }
+
     @Test fun ruleSetIsLocalBinary() {
         val rs = obj(gen("hy2.txt").singbox)["route"]!!.jsonObject["rule_set"]!!.jsonArray[0].jsonObject
         assertEquals("local", rs["type"]!!.jsonPrimitive.content); assertEquals("binary", rs["format"]!!.jsonPrimitive.content)

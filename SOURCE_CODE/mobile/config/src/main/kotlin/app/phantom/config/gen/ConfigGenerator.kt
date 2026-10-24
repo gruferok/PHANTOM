@@ -42,6 +42,8 @@ class UnsupportedServerException(message: String) : Exception(message)
 object ConfigGenerator {
     private const val PROBE_PORT = 19810
     private const val WIREGUARD_UNSUPPORTED_MESSAGE = "WireGuard не поддерживается в этой версии"
+    const val CHAIN_UNSUPPORTED_MESSAGE =
+        "Цепочка через эталон поддерживается только для серверов sing-box: у сервера на Xray нет отдельного outbound, через который можно проложить путь"
 
     fun generate(input: GenerateInput): GeneratedConfig {
         if (input.server.protocol == "wireguard") throw UnsupportedServerException(WIREGUARD_UNSUPPORTED_MESSAGE)
@@ -122,6 +124,25 @@ object ConfigGenerator {
         }
     }
 
+    /**
+     * The outbound used to measure a server **through the group's reference server** — the way the
+     * desktop's chained retry measures it. Both legs have to be sing-box outbounds this generator
+     * built: an Xray leg is a local socks inbound, so dialing it through a detour would route
+     * 127.0.0.1 through the reference instead of the server. A pair the core cannot chain is
+     * refused here rather than measured wrong.
+     */
+    fun probeForChain(server: ServerSpec, reference: ServerSpec): ProbeOutbound {
+        if (server.protocol == "wireguard" || reference.protocol == "wireguard") {
+            throw UnsupportedServerException(WIREGUARD_UNSUPPORTED_MESSAGE)
+        }
+        if (server.core != CoreKind.SINGBOX || reference.core != CoreKind.SINGBOX) {
+            throw UnsupportedServerException(CHAIN_UNSUPPORTED_MESSAGE)
+        }
+        val measured = probeFor(server)
+        val hop = Outbounds.build(reference, "probe-reference")
+        return measured.copy(detour = hop)
+    }
+
     private fun buildTun(input: GenerateInput): JsonObject = buildJsonObject {
         put("type", "tun")
         put("tag", "tun-in")
@@ -133,11 +154,19 @@ object ConfigGenerator {
         put("auto_route", true)
         put("stack", "mixed")
 
-        val exclude = mutableListOf(input.ownPackage)
-        if (input.route.appsMode == AppsMode.EXCEPT) exclude += input.route.apps
-        put("exclude_package", buildJsonArray { exclude.forEach { add(it) } })
-        if (input.route.appsMode == AppsMode.ONLY) {
+        // Android takes either an allow list or a deny list, never both, and the core maps
+        // them onto VpnService.Builder the same way. Writing both used to leave the choice to
+        // whichever side looked first — with an "only these apps" rule that is exactly the
+        // capture path that must be predictable, so only one list is emitted.
+        val onlyThese = input.route.appsMode == AppsMode.ONLY && input.route.apps.isNotEmpty()
+        if (onlyThese) {
+            // Our own package is not in the allow list, so it is outside the tunnel by
+            // construction; adding it to exclude_package as well would be the second list.
             put("include_package", buildJsonArray { input.route.apps.forEach { add(it) } })
+        } else {
+            val exclude = mutableListOf(input.ownPackage)
+            if (input.route.appsMode == AppsMode.EXCEPT) exclude += input.route.apps
+            put("exclude_package", buildJsonArray { exclude.forEach { add(it) } })
         }
     }
 }

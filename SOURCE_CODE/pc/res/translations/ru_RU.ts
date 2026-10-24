@@ -2966,8 +2966,8 @@ The browser is started minimized when needed. If its session is not valid, it op
         <translation>Серверы с меньшей скоростью загрузки отбраковываются. Ноль — загрузку не проверять; если оба порога нулевые, этап ничего не измеряет.</translation>
     </message>
     <message>
-        <source>Upload can only be measured in the speedtest.net mode; a plain download leaves it unmeasured, and the stage says so in its note rather than rejecting everyone.</source>
-        <translation>Отдача измеряется только в режиме speedtest.net; при простой загрузке она остаётся неизмеренной, и этап пишет об этом в заметке, а не отбраковывает всех.</translation>
+        <source>Upload can only be measured with speedtest.net, so setting a floor here switches the run to speedtest.net by itself: a server that passes download alone must not pass a plan that asks for both directions. Zero leaves upload unmeasured and unjudged.</source>
+        <translation>Отдача измеряется только через speedtest.net, поэтому заданный здесь порог сам переключает прогон на speedtest.net: сервер, прошедший только по загрузке, не должен пройти план, в котором заданы оба направления. Ноль — отдача не измеряется и не оценивается.</translation>
     </message>
     <message>
         <source>Mode</source>
@@ -3892,6 +3892,78 @@ https://matsuridayo.github.io/n-configuration/#vpn-tun</translation>
     <message>
         <source>Only one extra-core profile is allowed in a chain.</source>
         <translation>В цепочке допускается только один extra-core профиль.</translation>
+    </message>
+    <message>
+        <source>Check</source>
+        <translation>Проверить</translation>
+    </message>
+    <message>
+        <source>Build this chain exactly as it is listed and make one request through it. Nothing is saved: the answer says whether the chain as assembled works, and how fast it answered.</source>
+        <translation>Собрать цепочку ровно в том виде, в каком она в списке, и сделать через неё один запрос. Ничего не сохраняется: ответ покажет, работает ли цепочка и за сколько миллисекунд она ответила.</translation>
+    </message>
+    <message>
+        <source>Auto-pick</source>
+        <translation>Автоподбор</translation>
+    </message>
+    <message>
+        <source>Fill the selected row (or add the exit hop when no row is selected) with a server from a group of your choice. Servers the tests already measured are tried first, a hop is never repeated, and each candidate is checked by one request through the whole chain — the group itself is not tested again.</source>
+        <translation>Заполнить выделенную строку (или добавить выходное звено, если строка не выделена) сервером из выбранной группы. Сначала пробуются серверы, у которых уже есть результаты тестов, звено не повторяется, а каждый кандидат проверяется одним запросом через всю цепочку — вся группа заново не тестируется.</translation>
+    </message>
+    <message>
+        <source>Add at least one hop, then the chain can be checked.</source>
+        <translation>Добавьте хотя бы одно звено — тогда цепочку можно проверить.</translation>
+    </message>
+    <message>
+        <source>Checking the chain…</source>
+        <translation>Проверяю цепочку…</translation>
+    </message>
+    <message>
+        <source>The chain works: it answered in %1 ms.</source>
+        <translation>Цепочка работает: ответ за %1 мс.</translation>
+    </message>
+    <message>
+        <source>The chain did not work: %1</source>
+        <translation>Цепочка не работает: %1</translation>
+    </message>
+    <message>
+        <source>There are no servers to pick a hop from yet.</source>
+        <translation>Пока нет серверов, из которых можно выбрать звено.</translation>
+    </message>
+    <message>
+        <source>Auto-pick a hop</source>
+        <translation>Автоподбор звена</translation>
+    </message>
+    <message>
+        <source>Take a hop from which group?</source>
+        <translation>Из какой группы взять звено?</translation>
+    </message>
+    <message>
+        <source>Nothing in &quot;%1&quot; can be a hop here: every server in it is already in this chain, or is a chain or an auto selector itself.</source>
+        <translation>В группе «%1» нечего взять: все серверы в ней уже есть в этой цепочке либо сами являются цепочкой или автоселектором.</translation>
+    </message>
+    <message>
+        <source>No hop worked: %1 servers were tried and the chain answered through none of them.</source>
+        <translation>Ни одно звено не подошло: проверено серверов — %1, цепочка не ответила ни через один.</translation>
+    </message>
+    <message>
+        <source>row %1</source>
+        <translation>строка %1</translation>
+    </message>
+    <message>
+        <source>a new exit hop</source>
+        <translation>новое выходное звено</translation>
+    </message>
+    <message>
+        <source>Trying hop %1 of %2 for %3…</source>
+        <translation>Проверяю звено %1 из %2 для %3…</translation>
+    </message>
+    <message>
+        <source>The chain works through this hop: %1 ms.</source>
+        <translation>Через это звено цепочка работает: %1 мс.</translation>
+    </message>
+    <message>
+        <source>No hop worked: %1 servers were tried, the last one failed with: %2</source>
+        <translation>Ни одно звено не подошло: проверено серверов — %1, последняя ошибка: %2</translation>
     </message>
 </context>
 <context>
@@ -5886,6 +5958,66 @@ Route profiles added: %2</source>
         <source>[pool] %1 of %2 sources did not refresh completely: %3</source>
         <translation>[пул] источников обновилось не полностью: %1 из %2 — %3</translation>
     </message>
+    <message>
+        <source>a chain</source>
+        <translation>цепочка</translation>
+    </message>
+    <message>
+        <source>the test call failed</source>
+        <translation>вызов теста завершился ошибкой</translation>
+    </message>
+    <message>
+        <source>the test was stopped</source>
+        <translation>тест остановлен</translation>
+    </message>
+    <message>
+        <source>the core returned no result for the chain</source>
+        <translation>ядро не вернуло результат по цепочке</translation>
+    </message>
+    <message>
+        <source>the chain answered nothing</source>
+        <translation>цепочка ничего не ответила</translation>
+    </message>
+    <message>
+        <source>the chain is empty</source>
+        <translation>в цепочке нет звеньев</translation>
+    </message>
+    <message>
+        <source>another check is already running</source>
+        <translation>другая проверка уже идёт</translation>
+    </message>
+    <message>
+        <source>a profile test is running, so the core is busy; try again when it ends</source>
+        <translation>идёт тест профилей, ядро занято; повторите после его окончания</translation>
+    </message>
+    <message>
+        <source>a hop of this chain no longer exists</source>
+        <translation>одного из звеньев этой цепочки больше нет</translation>
+    </message>
+    <message>
+        <source>a chain with an extra core or a custom Xray full config cannot be checked on its own; start it to find out whether it works</source>
+        <translation>цепочку с extra-core или с собственным полным конфигом Xray нельзя проверить отдельно; запустите её, чтобы узнать, работает ли она</translation>
+    </message>
+    <message>
+        <source>the chain could not be built</source>
+        <translation>цепочку не удалось собрать</translation>
+    </message>
+    <message>
+        <source>the chain could not be built, so there was nothing to check</source>
+        <translation>цепочку не удалось собрать, проверять нечего</translation>
+    </message>
+    <message>
+        <source>Chain check: answered in %1 ms.</source>
+        <translation>Проверка цепочки: ответ за %1 мс.</translation>
+    </message>
+    <message>
+        <source>Chain check failed: %1</source>
+        <translation>Проверка цепочки не удалась: %1</translation>
+    </message>
+    <message>
+        <source>the test runner is not ready yet</source>
+        <translation>тестовый движок ещё не готов</translation>
+    </message>
 </context>
 <context>
     <name>ProfilesTableFilterHeader</name>
@@ -7311,6 +7443,10 @@ Last failure: %1</source>
         <source>port %1 is taken by another program - change studio_browser_port (PHANTOM browser port in Service checks)</source>
         <translation>порт %1 занят другой программой — смените studio_browser_port (порт браузера PHANTOM в окне «Проверки сервисов»)</translation>
     </message>
+    <message>
+        <source>an upload floor was set, and a plain download cannot measure upload, so the run used speedtest.net for both directions instead of judging on download alone</source>
+        <translation>задан порог отдачи, а простая загрузка отдачу не измеряет, поэтому прогон шёл через speedtest.net в обе стороны, а не судил только по загрузке</translation>
+    </message>
 </context>
 <context>
     <name>QPlatformTheme</name>
@@ -8126,4 +8262,138 @@ Your local edits are overwritten on each update.</source>
         <translation>остановлен — %1</translation>
     </message>
 </context>
+  <context>
+    <name>DialogLanSync</name>
+    <message>
+        <source>Add by address</source>
+        <translation>Добавить по адресу</translation>
+    </message>
+    <message>
+        <source>Address</source>
+        <translation>Адрес</translation>
+    </message>
+    <message>
+        <source>Allow sync for 2 minutes</source>
+        <translation>Разрешить синхронизацию на 2 минуты</translation>
+    </message>
+    <message>
+        <source>Code shown on that device:</source>
+        <translation>Код на том устройстве:</translation>
+    </message>
+    <message>
+        <source>Code the other device enters</source>
+        <translation>Код, который введёт другое устройство</translation>
+    </message>
+    <message>
+        <source>Device</source>
+        <translation>Устройство</translation>
+    </message>
+    <message>
+        <source>Devices on this network</source>
+        <translation>Устройства в этой сети</translation>
+    </message>
+    <message>
+        <source>Enter the address as host:port, for example 192.168.1.5:41234.</source>
+        <translation>Введите адрес в виде host:port, например 192.168.1.5:41234.</translation>
+    </message>
+    <message>
+        <source>Failed: %1</source>
+        <translation>Не удалось: %1</translation>
+    </message>
+    <message>
+        <source>Get from that device</source>
+        <translation>Забрать с того устройства</translation>
+    </message>
+    <message>
+        <source>Last result</source>
+        <translation>Последний результат</translation>
+    </message>
+    <message>
+        <source>Name</source>
+        <translation>Имя</translation>
+    </message>
+    <message>
+        <source>New code</source>
+        <translation>Новый код</translation>
+    </message>
+    <message>
+        <source>Or</source>
+        <translation>Или</translation>
+    </message>
+    <message>
+        <source>PC</source>
+        <translation>ПК</translation>
+    </message>
+    <message>
+        <source>Send to that device</source>
+        <translation>Отправить на то устройство</translation>
+    </message>
+    <message>
+        <source>Sync over the local network</source>
+        <translation>Синхронизация по локальной сети</translation>
+    </message>
+    <message>
+        <source>That device's code</source>
+        <translation>Код того устройства</translation>
+    </message>
+    <message>
+        <source>That is not a valid address.</source>
+        <translation>Это не похоже на адрес.</translation>
+    </message>
+    <message>
+        <source>That is not a valid port.</source>
+        <translation>Это не похоже на порт.</translation>
+    </message>
+    <message>
+        <source>The name the other device shows in its list.</source>
+        <translation>Имя, которое увидит другое устройство в своём списке.</translation>
+    </message>
+    <message>
+        <source>This device</source>
+        <translation>Это устройство</translation>
+    </message>
+    <message>
+        <source>What happened, in order.</source>
+        <translation>Что произошло, по порядку.</translation>
+    </message>
+    <message>
+        <source>added by address</source>
+        <translation>добавлено по адресу</translation>
+    </message>
+    <message>
+        <source>address:port, for a network that blocks discovery</source>
+        <translation>адрес:порт, для сети, где не работают объявления</translation>
+    </message>
+    <message>
+        <source>open, %1 s left</source>
+        <translation>открыто, осталось %1 с</translation>
+    </message>
+    <message>
+        <source>phone</source>
+        <translation>телефон</translation>
+    </message>
+      <message>
+        <source>Add what that device has to this one: matching subscriptions (by URL), route profiles and checks (by name) are updated, everything else is added, and nothing is ever deleted.</source>
+        <translation>Добавляет то, что есть на том устройстве: совпавшие подписки (по URL), профили и проверки (по имени) обновляются, остальное добавляется, ничего не удаляется.</translation>
+    </message>
+    <message>
+        <source>Lets any device on this network sync with this one for two minutes, without either side typing a code. Closes on its own.</source>
+        <translation>Разрешает любому устройству в этой сети синхронизироваться с этим в течение двух минут без ввода кода. Закрывается само.</translation>
+    </message>
+    <message>
+        <source>Send this device's subscriptions, route profiles and checks to that device, which merges them the same way.</source>
+        <translation>Отправляет подписки, профили маршрутизации и проверки этого устройства на то, которое сливает их так же.</translation>
+    </message>
+</context>
+  <context>
+    <name>MainWindow</name>
+    <message>
+        <source>Sync over the local network...</source>
+        <translation>Синхронизация по локальной сети...</translation>
+    </message>
+    <message>
+        <source>Exchange subscriptions, route profiles and service checks with PHANTOM on another PC or on a phone in the same local network. Nothing leaves the network.</source>
+        <translation>Обмен подписками, профилями маршрутизации и проверками с PHANTOM на другом ПК или на телефоне в той же локальной сети. За пределы сети ничего не уходит.</translation>
+    </message>
+  </context>
 </TS>

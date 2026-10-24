@@ -77,6 +77,10 @@ namespace Configs {
         QString mainWindowGeometry;
         QString log_level = "info";
         QString test_latency_url = "http://cp.cloudflare.com/";
+        // LAN sync: the name this PC shows to the other device. Empty means "use
+        // the machine's hostname", which is what most people want and what the
+        // service falls back to.
+        QString lan_sync_name = "";
         int url_test_timeout_ms = 3000;
         bool disable_tray = false;
         int test_concurrent = 10;
@@ -369,7 +373,12 @@ namespace Configs {
         QString xray_log_level = "warning";
         int xray_mux_concurrency = 8;
         bool xray_mux_default_on = false;
-        Xray::XrayVlessPreference xray_vless_preference = Xray::XhttpAndReality;
+        // VLESS that sing-box can build is built by sing-box. One core in a chain is
+        // worth more than one core per link: every sing-box <-> Xray boundary in a
+        // chain is a socks bridge, and a chain may only cross twice
+        // (generate.cpp, chainScanError). Importing reality/vision as Xray by default
+        // is what made hysteria2 + vless chains bounce between cores and fail.
+        Xray::XrayVlessPreference xray_vless_preference = Xray::XhttpOnly;
         // Download URLs for the Xray routing data files (geoip.dat / geosite.dat).
         // Needed when a full Xray config's routing references geoip:/geosite: tags.
         // Fetched on demand into GetBasePath(), which the core exposes to Xray via
