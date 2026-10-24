@@ -1,5 +1,6 @@
 package app.phantom.sub.sync
 
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -333,24 +334,42 @@ class LanSyncService(
     }
 
     /**
-     * Reads until [LanSyncProtocol.parseRequest] says the message is complete, so the length rules
-     * stay in one place: a body is whatever `Content-Length` said, and a peer that never finishes
-     * runs into the socket timeout instead of a loop here.
+     * Reads one request: headers first, then exactly the number of body bytes the headers
+     * declared. Parsing once to learn the length and then reading to it is what keeps a 16 MB
+     * push cheap — re-parsing the whole buffer on every chunk would be quadratic in its size.
      */
     private fun readRequest(socket: Socket): LanSyncRequest {
         val input = socket.getInputStream()
-        val text = StringBuilder()
-        val buffer = ByteArray(8192)
-        while (true) {
-            val count = input.read(buffer)
+        val buffer = ByteArrayOutputStream()
+        val chunk = ByteArray(8192)
+
+        // Phase one: the headers, and with them the size the whole message needs.
+        var required = -1L
+        while (required < 0) {
+            val count = input.read(chunk)
             if (count < 0) return LanSyncRequest(error = "connection closed early")
-            text.append(String(buffer, 0, count, Charsets.UTF_8))
-            if (text.length > LanSync.MAX_BODY_BYTES + LanSync.MAX_HEADER_BYTES) {
+            buffer.write(chunk, 0, count)
+            if (buffer.size() > LanSync.MAX_HEADER_BYTES + LanSync.MAX_BODY_BYTES) {
                 return LanSyncRequest(error = "message too large")
             }
-            val parsed = LanSyncProtocol.parseRequest(text.toString())
-            if (parsed.ok || parsed.error.isNotEmpty()) return parsed
+            val parsed = LanSyncProtocol.parseRequest(buffer.toByteArray())
+            when {
+                parsed.error.isNotEmpty() -> return parsed
+                parsed.complete -> return parsed
+                else -> required = parsed.required
+            }
         }
+
+        // Phase two: the body. `buffer.size()` only grows, so this terminates.
+        while (buffer.size() < required) {
+            val count = input.read(chunk)
+            if (count < 0) return LanSyncRequest(error = "connection closed early")
+            buffer.write(chunk, 0, count)
+            if (buffer.size() > LanSync.MAX_HEADER_BYTES + LanSync.MAX_BODY_BYTES) {
+                return LanSyncRequest(error = "message too large")
+            }
+        }
+        return LanSyncProtocol.parseRequest(buffer.toByteArray())
     }
 
     // --- pulling and pushing ---

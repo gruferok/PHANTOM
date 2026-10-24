@@ -77,8 +77,9 @@ namespace Sync {
         [[nodiscard]] int pairingWindowSecondsLeft() const;
 
         // The bundle this device hands out, and what it does with one it receives.
-        // The provider runs on the network thread, so it must be thread-safe; the
-        // receiver returns an empty string on success and a reason otherwise.
+        // Both run in the GUI thread — the sockets live in the same event loop the
+        // window does — so they may touch the repositories directly. The receiver
+        // returns an empty string on success and a reason otherwise.
         void setBundleProvider(std::function<QJsonObject()> provider);
         void setBundleReceiver(std::function<QString(const QJsonObject &)> receiver);
 
@@ -116,6 +117,13 @@ namespace Sync {
             QString peerId;
             QByteArray buffer;
             bool answered = false;
+            // Restarted on every chunk that arrives. A stopped clock (rather than
+            // a total budget) is what makes a slow-but-alive peer distinguishable
+            // from a dead one: a bundle over a weak Wi-Fi link is not a failure.
+            QTimer *idle = nullptr;
+            // Last time this socket said anything, so the idle timer only has to
+            // be restarted when reading actually moved.
+            qint64 lastActivity = 0;
         };
 
         void onBeaconTick();
@@ -132,6 +140,11 @@ namespace Sync {
         // Drops a client socket without reporting, for the paths that report
         // on their own.
         void abandon(QTcpSocket *socket);
+        // (Re)starts a connection's idle clock: armed when the socket opens, pushed
+        // back on every chunk that arrives, stopped once nothing more is expected.
+        void armIdleTimer(QTcpSocket *socket, Connection &connection);
+        void stopIdleTimer(Connection &connection);
+        void onIdleTimeout(QTcpSocket *socket);
 
         std::function<QJsonObject()> provider_;
         std::function<QString(const QJsonObject &)> receiver_;
@@ -140,6 +153,10 @@ namespace Sync {
         QUdpSocket *beacon_ = nullptr;
         QTimer *beaconTimer_ = nullptr;
         QTimer *expiryTimer_ = nullptr;
+
+        // True between stop() and the next start(): a socket torn down on purpose
+        // must not report the abort it causes as a failed transfer.
+        bool stopping_ = false;
 
         QString selfId_;
         QString deviceName_;

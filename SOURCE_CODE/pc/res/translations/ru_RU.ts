@@ -8372,7 +8372,19 @@ Your local edits are overwritten on each update.</source>
         <source>phone</source>
         <translation>телефон</translation>
     </message>
-  </context>
+      <message>
+        <source>Add what that device has to this one: matching subscriptions (by URL), route profiles and checks (by name) are updated, everything else is added, and nothing is ever deleted.</source>
+        <translation>Добавляет то, что есть на том устройстве: совпавшие подписки (по URL), профили и проверки (по имени) обновляются, остальное добавляется, ничего не удаляется.</translation>
+    </message>
+    <message>
+        <source>Lets any device on this network sync with this one for two minutes, without either side typing a code. Closes on its own.</source>
+        <translation>Разрешает любому устройству в этой сети синхронизироваться с этим в течение двух минут без ввода кода. Закрывается само.</translation>
+    </message>
+    <message>
+        <source>Send this device's subscriptions, route profiles and checks to that device, which merges them the same way.</source>
+        <translation>Отправляет подписки, профили маршрутизации и проверки этого устройства на то, которое сливает их так же.</translation>
+    </message>
+</context>
   <context>
     <name>MainWindow</name>
     <message>

@@ -62,6 +62,35 @@ class LanSyncProtocolTest {
         assertEquals(body, request.body)
     }
 
+    @Test fun byteLevelParsingKeepsMultiByteBodiesIntact() {
+        val body = """{"name":"\u041a\u043e\u0444\u0435","n":2}"""
+        val raw = LanSyncProtocol.buildRequest("POST", "/v1/bundle", "1", body)
+        // Declared length is bytes; the body slice must therefore be taken in bytes too.
+        val parsed = LanSyncProtocol.parseRequest(raw.toByteArray(Charsets.UTF_8))
+        assertTrue(parsed.ok)
+        assertEquals(body, parsed.body)
+    }
+
+    @Test fun everyPrefixOfARequestIsIncompleteNotBroken() {
+        val raw = LanSyncProtocol.buildRequest("POST", "/v1/bundle", "9", """{"name":"\u041a\u043e\u0444\u0435"}""")
+            .toByteArray(Charsets.UTF_8)
+        // Cutting anywhere — including inside the Cyrillic body and the header terminator — must
+        // give "not yet", never a malformed-message error the server would answer with a 400.
+        for (cut in 0 until raw.size) {
+            val partial = LanSyncProtocol.parseRequest(raw.copyOfRange(0, cut))
+            assertTrue("cut at $cut: ${partial.error}", partial.error.isEmpty())
+            assertFalse("cut at $cut", partial.complete)
+        }
+        assertTrue(LanSyncProtocol.parseRequest(raw).complete)
+    }
+
+    @Test fun byteLevelResponseParsingKeepsMultiByteBodiesIntact() {
+        val body = """{"name":"\u041a\u043e\u0444\u0435"}"""
+        val parsed = LanSyncProtocol.parseResponse(LanSyncProtocol.buildResponse(200, body).toByteArray(Charsets.UTF_8))
+        assertTrue(parsed.ok)
+        assertEquals(body, parsed.body)
+    }
+
     @Test fun codeAbsentFromRequestWhenEmpty() {
         val raw = LanSyncProtocol.buildRequest("GET", "/v1/hello", "", "")
         assertFalse(raw.contains(LanSync.CODE_HEADER))

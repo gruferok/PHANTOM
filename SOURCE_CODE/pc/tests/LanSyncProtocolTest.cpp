@@ -70,6 +70,20 @@ namespace {
         check(stillPartial.required == raw.size(), "and still says how much is missing", __LINE__);
     }
 
+    // A peer's request arrives in pieces — sometimes one byte at a time, sometimes
+    // with a chunk boundary in the middle of the "\r\n\r\n". Every prefix must be
+    // read as "not yet", never as "broken": the second would answer a 400 to a
+    // request that was still arriving.
+    void everyPrefixOfARequestIsIncompleteNotBroken() {
+        const auto raw = BuildRequest("POST", "/v1/bundle", "9", R"({"name":"\u041a\u043e\u0444\u0435"})");
+        for (std::size_t cut = 0; cut < raw.size(); ++cut) {
+            const auto partial = ParseRequest(raw.substr(0, cut));
+            check(partial.error.empty(), "a prefix is not an error", __LINE__);
+            check(!partial.complete, "a prefix is not complete", __LINE__);
+        }
+        check(ParseRequest(raw).complete, "the whole thing is complete", __LINE__);
+    }
+
     void oversizedAndMalformedMessagesAreRefused() {
         // A declared length past the cap is refused before anything is allocated.
         const std::string huge = "POST /v1/bundle HTTP/1.1\r\nContent-Length: 999999999\r\n\r\n";
@@ -168,6 +182,7 @@ int main() {
     aBuiltRequestComesBackWhole();
     aGetCarriesNoBodyAndNoContentLength();
     aRequestIsParsedInPieces();
+    everyPrefixOfARequestIsIncompleteNotBroken();
     oversizedAndMalformedMessagesAreRefused();
     aResponseRoundTrips();
     authorizationFollowsTheThreeCases();

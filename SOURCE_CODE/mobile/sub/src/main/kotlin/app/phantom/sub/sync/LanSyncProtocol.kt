@@ -111,14 +111,21 @@ object LanSyncProtocol {
         return text.toString()
     }
 
-    fun parseRequest(raw: String): LanSyncRequest {
-        if (raw.toByteArray(Charsets.UTF_8).size > LanSync.MAX_HEADER_BYTES + LanSync.MAX_BODY_BYTES) {
+    fun parseRequest(raw: String): LanSyncRequest = parseRequest(raw.toByteArray(Charsets.UTF_8))
+
+    /**
+     * The byte-level form: a `Content-Length` counts bytes, and a body may hold multi-byte
+     * characters, so the message is measured in bytes from end to end — the same units as the
+     * desktop's `ParseRequest`, which sees only a `std::string`.
+     */
+    fun parseRequest(bytes: ByteArray): LanSyncRequest {
+        if (bytes.size > LanSync.MAX_HEADER_BYTES + LanSync.MAX_BODY_BYTES) {
             return LanSyncRequest(error = "message too large")
         }
 
-        val headerEnd = raw.indexOf("\r\n\r\n")
+        val headerEnd = indexOfHeaderEnd(bytes)
         if (headerEnd < 0) {
-            return if (raw.toByteArray(Charsets.UTF_8).size > LanSync.MAX_HEADER_BYTES) {
+            return if (bytes.size > LanSync.MAX_HEADER_BYTES) {
                 LanSyncRequest(error = "headers too large")
             } else {
                 // Still buffering; the caller's timeout covers a peer that never finishes.
@@ -127,7 +134,7 @@ object LanSyncProtocol {
         }
         if (headerEnd > LanSync.MAX_HEADER_BYTES) return LanSyncRequest(error = "headers too large")
 
-        val headers = raw.substring(0, headerEnd)
+        val headers = String(bytes, 0, headerEnd, Charsets.UTF_8)
         val firstLine = headers.substringBefore("\r\n")
         val parts = firstLine.split(' ').filter { it.isNotEmpty() }
         if (parts.size != 3) return LanSyncRequest(error = "malformed request line")
@@ -148,18 +155,13 @@ object LanSyncProtocol {
         if (declared > LanSync.MAX_BODY_BYTES) return LanSyncRequest(error = "body too large")
 
         val bodyStart = headerEnd + 4
-        val available = raw.substring(bodyStart)
-        // Counted in bytes: the declared length is bytes, and the body may be longer in characters.
-        val availableBytes = available.toByteArray(Charsets.UTF_8).size
         val required = bodyStart.toLong() + declared
-        if (availableBytes < declared) {
+        if ((bytes.size - bodyStart).toLong() < declared) {
+            // Headers are known and valid; the body is still arriving.
             return LanSyncRequest(required = required)
         }
 
-        val body = if (declared == 0L) "" else String(
-            available.toByteArray(Charsets.UTF_8).copyOfRange(0, declared.toInt()),
-            Charsets.UTF_8,
-        )
+        val body = if (declared == 0L) "" else String(bytes, bodyStart, declared.toInt(), Charsets.UTF_8)
         return LanSyncRequest(
             ok = true,
             complete = true,
@@ -181,27 +183,41 @@ object LanSyncProtocol {
             body
     }
 
-    fun parseResponse(raw: String): LanSyncResponse {
-        val headerEnd = raw.indexOf("\r\n\r\n")
+    fun parseResponse(raw: String): LanSyncResponse = parseResponse(raw.toByteArray(Charsets.UTF_8))
+
+    fun parseResponse(bytes: ByteArray): LanSyncResponse {
+        val headerEnd = indexOfHeaderEnd(bytes)
         if (headerEnd < 0) return LanSyncResponse(error = "incomplete response")
 
-        val headers = raw.substring(0, headerEnd)
+        val headers = String(bytes, 0, headerEnd, Charsets.UTF_8)
         val parts = headers.substringBefore("\r\n").split(' ').filter { it.isNotEmpty() }
         if (parts.size < 2) return LanSyncResponse(error = "malformed status line")
         if (!parts[0].startsWith("HTTP/1.")) return LanSyncResponse(error = "unsupported protocol version")
         val status = parts[1].toIntOrNull() ?: return LanSyncResponse(error = "malformed status line")
 
-        val available = raw.substring(headerEnd + 4)
+        val bodyStart = headerEnd + 4
         val length = headerValue(headers, "content-length")
         val body = if (length.isEmpty()) {
-            available
+            // No length: the answer ends where the connection does.
+            String(bytes, bodyStart, bytes.size - bodyStart, Charsets.UTF_8)
         } else {
             val declared = length.toIntOrNull() ?: return LanSyncResponse(error = "malformed content length")
-            val bytes = available.toByteArray(Charsets.UTF_8)
-            if (bytes.size < declared) return LanSyncResponse(error = "truncated body")
-            String(bytes.copyOfRange(0, declared), Charsets.UTF_8)
+            if (bytes.size - bodyStart < declared) return LanSyncResponse(error = "truncated body")
+            String(bytes, bodyStart, declared, Charsets.UTF_8)
         }
         return LanSyncResponse(ok = true, status = status, body = body)
+    }
+
+    /** Index of the blank line that ends the headers, or -1 while they are still arriving. */
+    private fun indexOfHeaderEnd(bytes: ByteArray): Int {
+        for (i in 0..bytes.size - 4) {
+            if (bytes[i] == '\r'.code.toByte() && bytes[i + 1] == '\n'.code.toByte() &&
+                bytes[i + 2] == '\r'.code.toByte() && bytes[i + 3] == '\n'.code.toByte()
+            ) {
+                return i
+            }
+        }
+        return -1
     }
 
     /** Case-insensitive header lookup on a raw header block. */

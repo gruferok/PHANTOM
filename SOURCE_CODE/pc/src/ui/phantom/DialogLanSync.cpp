@@ -4,6 +4,7 @@
 #include "include/sync/LanSyncService.h"
 
 #include <QAbstractItemView>
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDialogButtonBox>
 #include <QFont>
@@ -22,10 +23,14 @@
 namespace {
     constexpr int kAllowSeconds = 120;
 
+    // Translated in this dialog's own context rather than QObject's: the strings
+    // live in the `DialogLanSync` block of res/translations/ru_RU.ts, next to the
+    // rest of the dialog's text.
     QString platformLabel(const QString& platform) {
-        if (platform == QLatin1String("android")) return QObject::tr("phone");
-        if (platform == QLatin1String("pc")) return QObject::tr("PC");
-        if (platform == QLatin1String("manual")) return QObject::tr("added by address");
+        if (platform == QLatin1String("android")) return QCoreApplication::translate("DialogLanSync", "phone");
+        if (platform == QLatin1String("pc")) return QCoreApplication::translate("DialogLanSync", "PC");
+        if (platform == QLatin1String("manual"))
+            return QCoreApplication::translate("DialogLanSync", "added by address");
         return platform;
     }
 } // namespace
@@ -140,10 +145,11 @@ void DialogLanSync::buildUi() {
     push_ = new QPushButton(tr("Send to that device"), peersBox);
     pull_->setEnabled(false);
     push_->setEnabled(false);
-    pull_->setToolTip(tr("Replace this device's subscriptions, route profiles and checks with "
-                         "what that device has."));
+    pull_->setToolTip(tr("Add what that device has to this one: matching subscriptions (by URL), "
+                         "route profiles and checks (by name) are updated, everything else is "
+                         "added, and nothing is ever deleted."));
     push_->setToolTip(tr("Send this device's subscriptions, route profiles and checks to that "
-                         "device."));
+                         "device, which merges them the same way."));
     connect(pull_, &QPushButton::clicked, this, &DialogLanSync::pullSelected);
     connect(push_, &QPushButton::clicked, this, &DialogLanSync::pushSelected);
     buttons->addWidget(pull_);

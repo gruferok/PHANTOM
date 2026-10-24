@@ -120,6 +120,9 @@ namespace Sync {
     }
 
     void LanSyncService::stop() {
+        // Set before the sockets go: aborting them raises disconnected(), and that
+        // must not be reported as a transfer the user lost.
+        stopping_ = true;
         beaconTimer_->stop();
         expiryTimer_->stop();
 
@@ -146,6 +149,7 @@ namespace Sync {
         peers_.clear();
         if (hadWindow) emit pairingWindowChanged(false);
         if (hadPeers) emit peersChanged();
+        stopping_ = false;
     }
 
     bool LanSyncService::isRunning() const { return server_ != nullptr && server_->isListening(); }
@@ -228,7 +232,8 @@ namespace Sync {
         peer.host = address.toString();
         peer.port = port;
         peer.version = LanSync::kProtocolVersion;
-        // Dated far ahead so expirePeers leaves it alone while this session lasts.
+        // Dated now like any other peer; expirePeers skips the "manual:" prefix
+        // instead of relying on a timestamp that would eventually be stale anyway.
         peer.lastSeen = QDateTime::currentMSecsSinceEpoch();
         const bool isNew = !peers_.contains(peer.id);
         peers_.insert(peer.id, peer);
@@ -289,11 +294,14 @@ namespace Sync {
             peer.lastSeen = QDateTime::currentMSecsSinceEpoch();
 
             const bool isNew = !peers_.contains(id);
-            const bool renamed = !isNew && peers_.value(id).name != peer.name;
+            const auto previousName = isNew ? QString() : peers_.value(id).name;
+            const bool renamed = !isNew && previousName != peer.name;
             peers_.insert(id, peer);
             if (isNew || renamed) {
+                // Both names are read before the insert above, or the line would
+                // say a device is now called what it was already called.
                 emit info(isNew ? tr("%1 appeared on the network.").arg(peer.name)
-                                : tr("%1 is now called %2.").arg(peers_.value(id).name, peer.name));
+                                : tr("%1 is now called %2.").arg(previousName, peer.name));
                 emit peersChanged();
             }
         }
@@ -331,21 +339,43 @@ namespace Sync {
         };
     }
 
+    void LanSyncService::armIdleTimer(QTcpSocket *socket, Connection &connection) {
+        if (connection.idle == nullptr) {
+            // Parented to the socket: the clock dies with the connection it watches.
+            connection.idle = new QTimer(socket);
+            connection.idle->setSingleShot(true);
+            connection.idle->setInterval(kConnectionTimeoutMs);
+            connect(connection.idle, &QTimer::timeout, this, [this, socket] { onIdleTimeout(socket); });
+        }
+        connection.lastActivity = QDateTime::currentMSecsSinceEpoch();
+        connection.idle->start();
+    }
+
+    void LanSyncService::stopIdleTimer(Connection &connection) {
+        if (connection.idle != nullptr) connection.idle->stop();
+    }
+
+    void LanSyncService::onIdleTimeout(QTcpSocket *socket) {
+        const auto it = sockets_.find(socket);
+        if (it == sockets_.end()) return;
+        const bool wasClient = it->kind != Connection::Kind::Server;
+        const auto peerId = it->peerId;
+        abandon(socket);
+        if (wasClient) finishClient(peerId, false, tr("The other device stopped answering."));
+    }
+
     void LanSyncService::onNewConnection() {
         while (server_ != nullptr && server_->hasPendingConnections()) {
             auto *socket = server_->nextPendingConnection();
             if (socket == nullptr) return;
 
-            Connection connection;
-            connection.kind = Connection::Kind::Server;
-            sockets_.insert(socket, connection);
-
+            auto &stored = sockets_[socket];
+            stored.kind = Connection::Kind::Server;
             connect(socket, &QTcpSocket::readyRead, this, [this, socket] { onReadyRead(socket); });
             connect(socket, &QTcpSocket::disconnected, this, [this, socket] { onDisconnected(socket); });
-            // A peer that connects and then goes quiet is dropped rather than kept.
-            QTimer::singleShot(kConnectionTimeoutMs, socket, [socket] {
-                if (socket->state() != QAbstractSocket::UnconnectedState) socket->abort();
-            });
+            // A peer that connects and then goes quiet is dropped rather than kept;
+            // one that is still sending, however slowly, is left alone.
+            armIdleTimer(socket, stored);
         }
     }
 
@@ -357,7 +387,12 @@ namespace Sync {
         }
 
         it->buffer += socket->readAll();
+        // Any byte that arrives resets the idle clock: a bundle arriving over a weak
+        // link is slow, not dead.
+        armIdleTimer(socket, *it);
         if (it->buffer.size() > static_cast<qint64>(LanSync::kMaxHeaderBytes + LanSync::kMaxBodyBytes)) {
+            it->answered = true;
+            stopIdleTimer(*it);
             socket->write(QByteArray::fromStdString(LanSync::BuildResponse(
                 LanSync::Status::PayloadTooLarge, compactJson(errorJson(tr("That message is too large."))).toStdString())));
             socket->disconnectFromHost();
@@ -388,9 +423,13 @@ namespace Sync {
 
         connection.answered = true;
 
-        const auto answer = [socket](const LanSync::Status status, const QJsonObject &body) {
+        const auto answer = [this, socket, &connection](const LanSync::Status status,
+                                                        const QJsonObject &body) {
             socket->write(QByteArray::fromStdString(
                 LanSync::BuildResponse(status, compactJson(body).toStdString())));
+            // Nothing more is expected from this peer; the clock would only abort the
+            // socket while the answer is still on its way out.
+            stopIdleTimer(connection);
             socket->disconnectFromHost();
         };
 
@@ -465,6 +504,8 @@ namespace Sync {
         const auto connection = *it;
         sockets_.erase(it);
         socket->deleteLater();
+
+        if (stopping_) return;
 
         // A server connection answered already or was dropped by its own timeout;
         // either way there is no outcome for the dialog here.
@@ -558,13 +599,7 @@ namespace Sync {
             socket->write(request);
             socket->flush();
         });
-        QTimer::singleShot(kConnectionTimeoutMs, socket, [this, socket] {
-            const auto state = sockets_.find(socket);
-            if (state == sockets_.end()) return;
-            const auto peerId = state->peerId;
-            abandon(socket);
-            finishClient(peerId, false, tr("The other device did not answer in time."));
-        });
+        armIdleTimer(socket, sockets_[socket]);
 
         emit info(tr("Asking %1 for its bundle…").arg(peer.name));
         socket->connectToHost(peer.host, peer.port);
@@ -610,13 +645,7 @@ namespace Sync {
             socket->write(request);
             socket->flush();
         });
-        QTimer::singleShot(kConnectionTimeoutMs, socket, [this, socket] {
-            const auto state = sockets_.find(socket);
-            if (state == sockets_.end()) return;
-            const auto peerId = state->peerId;
-            abandon(socket);
-            finishClient(peerId, false, tr("The other device did not answer in time."));
-        });
+        armIdleTimer(socket, sockets_[socket]);
 
         emit info(tr("Sending the bundle to %1…").arg(peer.name));
         socket->connectToHost(peer.host, peer.port);
