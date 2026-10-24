@@ -77,6 +77,10 @@ namespace Configs {
         QString mainWindowGeometry;
         QString log_level = "info";
         QString test_latency_url = "http://cp.cloudflare.com/";
+        // LAN sync: the name this PC shows to the other device. Empty means "use
+        // the machine's hostname", which is what most people want and what the
+        // service falls back to.
+        QString lan_sync_name = "";
         int url_test_timeout_ms = 3000;
         bool disable_tray = false;
         int test_concurrent = 10;

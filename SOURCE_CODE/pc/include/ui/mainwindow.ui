@@ -781,6 +781,7 @@ QTabBar::tab {
     <addaction name="separator"/>
     <addaction name="menu_import_nekoray"/>
     <addaction name="menu_export_mobile"/>
+    <addaction name="menu_lan_sync"/>
    </widget>
    <widget class="QMenu" name="menu_server">
     <property name="title">
@@ -1194,6 +1195,14 @@ QTabBar::tab {
   <action name="menu_export_mobile">
    <property name="text">
     <string>Export to phone...</string>
+   </property>
+  </action>
+  <action name="menu_lan_sync">
+   <property name="text">
+    <string>Sync over the local network...</string>
+   </property>
+   <property name="toolTip">
+    <string>Exchange subscriptions, route profiles and service checks with PHANTOM on another PC or on a phone in the same local network. Nothing leaves the network.</string>
    </property>
   </action>
   <action name="menu_manage_sources">

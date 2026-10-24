@@ -1,0 +1,134 @@
+package app.phantom.sub.sync
+
+import kotlin.random.Random
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LanSyncProtocolTest {
+
+    // --- codes ---
+
+    @Test fun codeIsSixDigits() {
+        val code = LanSyncProtocol.generateCode(Random(7))
+        assertEquals(6, code.length)
+        assertTrue(code.all { it in '0'..'9' })
+    }
+
+    @Test fun sanitizeExtractsDigits() {
+        assertEquals("123456", LanSyncProtocol.sanitizeCode("123456"))
+        assertEquals("123456", LanSyncProtocol.sanitizeCode(" 123 456 "))
+        assertEquals("123456", LanSyncProtocol.sanitizeCode("123-456"))
+        // A header-injection attempt becomes digits that cannot match.
+        assertEquals("1234", LanSyncProtocol.sanitizeCode("12\r\n34"))
+        assertEquals("123456789012", LanSyncProtocol.sanitizeCode("123456789012345"))
+        assertEquals("", LanSyncProtocol.sanitizeCode("abc"))
+    }
+
+    @Test fun authorization() {
+        assertTrue(LanSyncProtocol.isAuthorized("123456", "123456", windowOpen = false))
+        assertFalse(LanSyncProtocol.isAuthorized("123456", "123457", windowOpen = false))
+        assertFalse(LanSyncProtocol.isAuthorized("123456", "12345", windowOpen = false))
+        assertFalse(LanSyncProtocol.isAuthorized("123456", "", windowOpen = false))
+        // An open window is the user's explicit, timed consent.
+        assertTrue(LanSyncProtocol.isAuthorized("123456", "", windowOpen = true))
+        // No code configured is not "no code needed".
+        assertFalse(LanSyncProtocol.isAuthorized("", "", windowOpen = false))
+        assertFalse(LanSyncProtocol.isAuthorized("", "123456", windowOpen = false))
+    }
+
+    // --- requests ---
+
+    @Test fun getRoundTrip() {
+        val raw = LanSyncProtocol.buildRequest("GET", "/v1/bundle", "12 34 56", "")
+        val request = LanSyncProtocol.parseRequest(raw)
+        assertTrue(request.ok)
+        assertTrue(request.complete)
+        assertEquals("GET", request.method)
+        assertEquals("/v1/bundle", request.path)
+        assertEquals("123456", request.code)
+        assertEquals("", request.body)
+    }
+
+    @Test fun postRoundTripWithMultiByteBody() {
+        val body = """{"name":"Кофе"}"""
+        val raw = LanSyncProtocol.buildRequest("POST", "/v1/bundle", "000000", body)
+        // Declared length is bytes, not characters.
+        assertTrue(raw.contains("Content-Length: ${body.toByteArray(Charsets.UTF_8).size}"))
+        val request = LanSyncProtocol.parseRequest(raw)
+        assertTrue(request.ok)
+        assertEquals("POST", request.method)
+        assertEquals(body, request.body)
+    }
+
+    @Test fun codeAbsentFromRequestWhenEmpty() {
+        val raw = LanSyncProtocol.buildRequest("GET", "/v1/hello", "", "")
+        assertFalse(raw.contains(LanSync.CODE_HEADER))
+        assertEquals("", LanSyncProtocol.parseRequest(raw).code)
+    }
+
+    @Test fun partialBodyIsIncomplete() {
+        val raw = LanSyncProtocol.buildRequest("POST", "/v1/bundle", "1", """{"a":1}""")
+        val cut = raw.dropLast(3)
+        val request = LanSyncProtocol.parseRequest(cut)
+        assertFalse(request.ok)
+        assertFalse(request.complete)
+        assertTrue(request.required > cut.toByteArray(Charsets.UTF_8).size)
+    }
+
+    @Test fun partialHeadersAreIncomplete() {
+        val request = LanSyncProtocol.parseRequest("GET /v1/hello HTTP/1.1\r\nHost: x\r\n")
+        assertFalse(request.ok)
+        assertTrue(request.error.isEmpty())
+    }
+
+    @Test fun malformedRequestsRejected() {
+        assertTrue(LanSyncProtocol.parseRequest("NONSENSE\r\n\r\n").error.isNotEmpty())
+        assertTrue(LanSyncProtocol.parseRequest("GET / HTTP/1.1\r\nContent-Length: abc\r\n\r\n").error.isNotEmpty())
+        assertTrue(LanSyncProtocol.parseRequest("PUT /x HTTP/1.1\r\n\r\n").error.isNotEmpty())
+        assertTrue(LanSyncProtocol.parseRequest("GET x HTTP/1.1\r\n\r\n").error.isNotEmpty())
+        assertTrue(LanSyncProtocol.parseRequest("GET /x HTTP/2.0\r\n\r\n").error.isNotEmpty())
+    }
+
+    @Test fun oversizedDeclaredBodyRejected() {
+        val raw = "POST /v1/bundle HTTP/1.1\r\nContent-Length: ${LanSync.MAX_BODY_BYTES + 1}\r\n\r\n"
+        assertTrue(LanSyncProtocol.parseRequest(raw).error.isNotEmpty())
+    }
+
+    @Test fun headerLookupIgnoresCase() {
+        val headers = "GET / HTTP/1.1\r\nX-Phantom-Code: 998877\r\n"
+        assertEquals("998877", LanSyncProtocol.headerValue(headers, "x-phantom-code"))
+        assertEquals("", LanSyncProtocol.headerValue(headers, "x-absent"))
+    }
+
+    // --- responses ---
+
+    @Test fun responseRoundTrip() {
+        val raw = LanSyncProtocol.buildResponse(200, """{"ok":true}""")
+        val response = LanSyncProtocol.parseResponse(raw)
+        assertTrue(response.ok)
+        assertEquals(200, response.status)
+        assertEquals("""{"ok":true}""", response.body)
+    }
+
+    @Test fun errorResponsesParse() {
+        val response = LanSyncProtocol.parseResponse(LanSyncProtocol.buildResponse(403, """{"error":"forbidden"}"""))
+        assertTrue(response.ok)
+        assertEquals(403, response.status)
+    }
+
+    @Test fun brokenResponsesRejected() {
+        assertTrue(LanSyncProtocol.parseResponse("garbage").error.isNotEmpty())
+        assertTrue(LanSyncProtocol.parseResponse("HTTP/1.1\r\n\r\n").error.isNotEmpty())
+        assertTrue(LanSyncProtocol.parseResponse("HTTP/1.1 abc OK\r\n\r\n").error.isNotEmpty())
+        assertTrue(LanSyncProtocol.parseResponse("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nshort").error.isNotEmpty())
+    }
+
+    @Test fun statusTextsMatchTheDesktop() {
+        assertEquals("OK", LanSyncProtocol.statusText(200))
+        assertEquals("Forbidden", LanSyncProtocol.statusText(403))
+        assertEquals("Payload Too Large", LanSyncProtocol.statusText(413))
+        assertEquals("Internal Server Error", LanSyncProtocol.statusText(500))
+    }
+}

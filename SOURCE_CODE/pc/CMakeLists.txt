@@ -472,6 +472,16 @@ set(PROJECT_SOURCES
         include/configs/export/MobileBundle.h
         src/configs/export/MobileBundle.cpp
         src/ui/phantom/DialogExportMobile.cpp
+        # LAN sync: the bundle's other direction, the transport and the dialog
+        include/configs/import/BundleImporter.h
+        src/configs/import/BundleImporter.cpp
+        include/sync/LanSyncProtocol.h
+        src/sync/LanSyncProtocol.cpp
+        include/sync/LanSyncService.h
+        src/sync/LanSyncService.cpp
+        include/ui/phantom/DialogLanSync.h
+        src/ui/phantom/DialogLanSync.cpp
+        src/ui/mainWindow/mainwindow_sync.cpp
         src/ui/mainWindow/mainwindow_pipeline.cpp
         src/ui/mainWindow/mainwindow_import.cpp
         src/ui/group/GroupPhantomSection.cpp

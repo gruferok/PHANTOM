@@ -8262,4 +8262,126 @@ Your local edits are overwritten on each update.</source>
         <translation>остановлен — %1</translation>
     </message>
 </context>
+  <context>
+    <name>DialogLanSync</name>
+    <message>
+        <source>Add by address</source>
+        <translation>Добавить по адресу</translation>
+    </message>
+    <message>
+        <source>Address</source>
+        <translation>Адрес</translation>
+    </message>
+    <message>
+        <source>Allow sync for 2 minutes</source>
+        <translation>Разрешить синхронизацию на 2 минуты</translation>
+    </message>
+    <message>
+        <source>Code shown on that device:</source>
+        <translation>Код на том устройстве:</translation>
+    </message>
+    <message>
+        <source>Code the other device enters</source>
+        <translation>Код, который введёт другое устройство</translation>
+    </message>
+    <message>
+        <source>Device</source>
+        <translation>Устройство</translation>
+    </message>
+    <message>
+        <source>Devices on this network</source>
+        <translation>Устройства в этой сети</translation>
+    </message>
+    <message>
+        <source>Enter the address as host:port, for example 192.168.1.5:41234.</source>
+        <translation>Введите адрес в виде host:port, например 192.168.1.5:41234.</translation>
+    </message>
+    <message>
+        <source>Failed: %1</source>
+        <translation>Не удалось: %1</translation>
+    </message>
+    <message>
+        <source>Get from that device</source>
+        <translation>Забрать с того устройства</translation>
+    </message>
+    <message>
+        <source>Last result</source>
+        <translation>Последний результат</translation>
+    </message>
+    <message>
+        <source>Name</source>
+        <translation>Имя</translation>
+    </message>
+    <message>
+        <source>New code</source>
+        <translation>Новый код</translation>
+    </message>
+    <message>
+        <source>Or</source>
+        <translation>Или</translation>
+    </message>
+    <message>
+        <source>PC</source>
+        <translation>ПК</translation>
+    </message>
+    <message>
+        <source>Send to that device</source>
+        <translation>Отправить на то устройство</translation>
+    </message>
+    <message>
+        <source>Sync over the local network</source>
+        <translation>Синхронизация по локальной сети</translation>
+    </message>
+    <message>
+        <source>That device's code</source>
+        <translation>Код того устройства</translation>
+    </message>
+    <message>
+        <source>That is not a valid address.</source>
+        <translation>Это не похоже на адрес.</translation>
+    </message>
+    <message>
+        <source>That is not a valid port.</source>
+        <translation>Это не похоже на порт.</translation>
+    </message>
+    <message>
+        <source>The name the other device shows in its list.</source>
+        <translation>Имя, которое увидит другое устройство в своём списке.</translation>
+    </message>
+    <message>
+        <source>This device</source>
+        <translation>Это устройство</translation>
+    </message>
+    <message>
+        <source>What happened, in order.</source>
+        <translation>Что произошло, по порядку.</translation>
+    </message>
+    <message>
+        <source>added by address</source>
+        <translation>добавлено по адресу</translation>
+    </message>
+    <message>
+        <source>address:port, for a network that blocks discovery</source>
+        <translation>адрес:порт, для сети, где не работают объявления</translation>
+    </message>
+    <message>
+        <source>open, %1 s left</source>
+        <translation>открыто, осталось %1 с</translation>
+    </message>
+    <message>
+        <source>phone</source>
+        <translation>телефон</translation>
+    </message>
+  </context>
+  <context>
+    <name>MainWindow</name>
+    <message>
+        <source>Sync over the local network...</source>
+        <translation>Синхронизация по локальной сети...</translation>
+    </message>
+    <message>
+        <source>Exchange subscriptions, route profiles and service checks with PHANTOM on another PC or on a phone in the same local network. Nothing leaves the network.</source>
+        <translation>Обмен подписками, профилями маршрутизации и проверками с PHANTOM на другом ПК или на телефоне в той же локальной сети. За пределы сети ничего не уходит.</translation>
+    </message>
+  </context>
 </TS>

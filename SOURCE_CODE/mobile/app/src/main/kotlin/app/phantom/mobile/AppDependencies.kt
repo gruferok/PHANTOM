@@ -13,9 +13,11 @@ import app.phantom.data.repo.SubscriptionRepo
 import app.phantom.data.repo.TransactionRunner
 import app.phantom.service.PhantomRuntime
 import app.phantom.sub.SubscriptionUpdater
+import app.phantom.sub.bundle.BundleExporter
 import app.phantom.sub.bundle.BundleImporter
 import app.phantom.sub.fetch.SubscriptionFetcher
 import app.phantom.sub.route.RemoteRouteUpdater
+import kotlinx.coroutines.flow.first
 import okhttp3.OkHttpClient
 
 /**
@@ -53,6 +55,19 @@ class AppDependencies(context: Context, val runtime: PhantomRuntime) {
         runner = transactionRunner,
         setActiveRoute = { settings.setActiveRoute(it) },
     )
+
+    /** Writes this phone's configuration for LAN sync — the mirror of [bundleImporter]. */
+    val bundleExporter = BundleExporter(
+        identityRepo = identities,
+        subscriptionRepo = subscriptions,
+        serverRepo = runtime.servers,
+        routeRepo = runtime.routes,
+        checkRepo = checks,
+        activeRouteId = { settings.activeRouteId.first() },
+    )
+
+    /** The name and id LAN sync announces; kept in their own preferences, not in settings. */
+    val syncIdentity = LanSyncIdentity(context.getSharedPreferences("lan_sync", Context.MODE_PRIVATE))
 
     /** `phantom://remoteroute/…` entries (spec 9.1): downloads and parses a remote profile's body. */
     val remoteRouteUpdater = RemoteRouteUpdater(httpClient, runtime.routes)

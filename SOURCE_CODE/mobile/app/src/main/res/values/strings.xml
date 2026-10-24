@@ -61,10 +61,38 @@
     <string name="more_identities_hint">Как приложение представляется серверу подписки</string>
     <string name="more_import">Импорт</string>
     <string name="more_import_hint">Из буфера обмена, QR-кода или файла</string>
+    <string name="more_sync">Синхронизация</string>
+    <string name="more_sync_hint">Обмен настройками с другим устройством в этой сети</string>
     <string name="more_log">Журнал</string>
     <string name="more_log_hint">События и лог ядра — для диагностики</string>
     <string name="more_settings">Настройки</string>
     <string name="more_settings_hint">Сеть, DNS, watchdog, о приложении</string>
+
+    <!-- Синхронизация по локальной сети -->
+    <string name="sync_title">Синхронизация</string>
+    <string name="sync_intro">Обмен подписками, профилями маршрутизации и проверками с PHANTOM на другом телефоне или компьютере в этой же сети. Интернет не нужен, данные не покидают сеть.</string>
+    <string name="sync_this_device">Это устройство</string>
+    <string name="sync_device_name">Имя устройства</string>
+    <string name="sync_device_name_hint">Так вас видят другие устройства в списке</string>
+    <string name="sync_save_name">Сохранить имя</string>
+    <string name="sync_your_code">Ваш код</string>
+    <string name="sync_code_hint">Назовите его вслух — или нажмите «Разрешить на 2 минуты», чтобы не вводить код на другом устройстве.</string>
+    <string name="sync_window_open">Приём разрешён ещё %1$d с — любое устройство в сети может забрать или прислать пакет.</string>
+    <string name="sync_allow_two_minutes">Разрешить на 2 минуты</string>
+    <string name="sync_new_code">Новый код</string>
+    <string name="sync_remote_code">Код другого устройства</string>
+    <string name="sync_remote_code_label">Код</string>
+    <string name="sync_remote_code_hint">Шесть цифр с экрана «Синхронизация» другого устройства</string>
+    <string name="sync_devices">Устройства в сети</string>
+    <string name="sync_no_devices">Пока никого. Откройте синхронизацию на другом устройстве в этой же сети — оно появится здесь через пару секунд.</string>
+    <string name="sync_pull">Забрать настройки</string>
+    <string name="sync_push">Отправить свои</string>
+    <string name="sync_by_address">Добавить по адресу</string>
+    <string name="sync_address">Адрес</string>
+    <string name="sync_port">Порт</string>
+    <string name="sync_address_hint">Нужно, если точка доступа блокирует широковещательные объявления: адрес и порт видны на другом устройстве.</string>
+    <string name="sync_add_address">Добавить</string>
+    <string name="sync_log">Журнал обмена</string>
 
     <!-- ui.servers -->
     <string name="servers_title">Серверы</string>

@@ -1,5 +1,9 @@
 #include "include/ui/mainwindow.h"
 
+// MainWindow holds a std::unique_ptr<Sync::LanSyncService>, and ~MainWindow below
+// deletes it: the complete type has to be visible where that happens.
+#include "include/sync/LanSyncService.h"
+
 #include "include/ui/mainWindow/MainWindowInternal.h"
 // Full definition: MainWindow's destructor lives here and destroys the unique_ptr.
 #include "include/ui/mainWindow/TestRunner.h"

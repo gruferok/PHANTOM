@@ -35,3 +35,13 @@ add_executable(SpeedFloorPlanTest
 )
 target_include_directories(SpeedFloorPlanTest PRIVATE ${CMAKE_SOURCE_DIR})
 add_test(NAME SpeedFloorPlanTest COMMAND SpeedFloorPlanTest)
+
+# LAN sync: the wire format two applications share. Plain C++ on purpose — the
+# Kotlin side is held to the same definition by its own test, and neither needs a
+# framework to run.
+add_executable(LanSyncProtocolTest
+    LanSyncProtocolTest.cpp
+    ../src/sync/LanSyncProtocol.cpp
+)
+target_include_directories(LanSyncProtocolTest PRIVATE ${CMAKE_SOURCE_DIR})
+add_test(NAME LanSyncProtocolTest COMMAND LanSyncProtocolTest)

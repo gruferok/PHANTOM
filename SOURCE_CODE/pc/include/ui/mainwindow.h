@@ -52,6 +52,9 @@ namespace Configs_sys {
 
 class TrayProfileSelector;
 class TestRunner;
+namespace Sync {
+    class LanSyncService;
+}
 class QToolButton;
 class QPushButton;
 
@@ -313,6 +316,18 @@ private slots:
     // PHANTOM Mobile. Implemented in src/ui/mainWindow/mainwindow_import.cpp.
     void on_menu_export_mobile_triggered();
 
+    // LAN sync (both directions, PC and phone on one network). Implemented in
+    // src/ui/mainWindow/mainwindow_sync.cpp.
+    void on_menu_lan_sync_triggered();
+
+    // The bundle this machine hands to a syncing peer: the same one "Export to
+    // phone" writes, with everything selected.
+    [[nodiscard]] QJsonObject build_sync_bundle();
+
+    // Merges a bundle a peer sent. Returns an empty string on success, a sentence
+    // otherwise - the network layer reports it back to the other device verbatim.
+    QString import_sync_bundle(const QJsonObject &bundle);
+
     void on_profilesTableView_doubleClicked(const QModelIndex &index);
 
     void on_profilesTableView_customContextMenuRequested(const QPoint &pos);
@@ -335,6 +350,9 @@ private:
     //
     QThreadPool *parallelCoreCallPool = new QThreadPool(this);
     std::unique_ptr<TestRunner> testRunner;
+    // LAN sync. Created on first use and kept afterwards: a device on the network
+    // must be able to start a sync with this machine without the dialog being open.
+    std::unique_ptr<Sync::LanSyncService> lanSync;
     //
     Configs_sys::CoreProcess *core_process = nullptr;
     QMutex coreProcessMutex;

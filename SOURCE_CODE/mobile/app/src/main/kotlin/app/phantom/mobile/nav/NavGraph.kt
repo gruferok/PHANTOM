@@ -51,6 +51,7 @@ import app.phantom.mobile.ui.servers.ServersScreen
 import app.phantom.mobile.ui.settings.SettingsScreen
 import app.phantom.mobile.ui.subs.SubscriptionEditScreen
 import app.phantom.mobile.ui.subs.SubscriptionsScreen
+import app.phantom.mobile.ui.sync.SyncScreen
 import app.phantom.mobile.ui.theme.PhIcons
 import app.phantom.mobile.ui.theme.PhantomColors
 import kotlinx.coroutines.launch
@@ -71,6 +72,7 @@ object Routes {
     const val CHECK_EDIT = "checks/{id}"
     const val LOG = "log"
     const val SETTINGS = "settings"
+    const val SYNC = "sync"
     const val IMPORT = "import"
     const val IMPORT_PREVIEW = "import/preview"
     const val AUTO_MODES = "auto"
@@ -202,6 +204,7 @@ fun NavGraph(
 
                 composable(Routes.LOG) { LogScreen(nav = navController, deps = dependencies) }
                 composable(Routes.SETTINGS) { SettingsScreen(nav = navController, deps = dependencies) }
+                composable(Routes.SYNC) { SyncScreen(nav = navController, deps = dependencies) }
 
                 composable(Routes.IMPORT) {
                     ImportScreen(nav = navController, deps = dependencies, pendingText = pendingImportText, onPendingConsumed = onPendingImportConsumed)
