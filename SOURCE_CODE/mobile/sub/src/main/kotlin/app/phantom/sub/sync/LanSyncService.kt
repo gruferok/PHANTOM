@@ -1,6 +1,5 @@
 package app.phantom.sub.sync
 
-import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -91,6 +90,13 @@ class LanSyncService(
     /** Addresses the user typed in, kept apart so the expiry sweep cannot forget them. */
     private val manual = mutableMapOf<String, LanSyncPeer>()
 
+    /**
+     * Sockets a peer opened on us, so stop() can close them: an accepted connection lives in a
+     * child coroutine of [scope], not in [jobs], and would otherwise sit in a blocking read until
+     * its own timeout after the screen is gone.
+     */
+    private val connections = java.util.Collections.synchronizedSet(mutableSetOf<Socket>())
+
     fun start() {
         if (running.value) return
         val server = try {
@@ -135,6 +141,8 @@ class LanSyncService(
         jobs.clear()
         // Close after cancelling, so a loop blocked in accept()/receive() is woken by the cancel
         // rather than by an exception it would report as a failure.
+        for (socket in connections.toList()) runCatching { socket.close() }
+        connections.clear()
         runCatching { datagramSocket?.close() }
         runCatching { serverSocket?.close() }
         datagramSocket = null
@@ -279,6 +287,7 @@ class LanSyncService(
             }
             // One request per connection: the client closes as soon as it has its answer, and a
             // peer that opens many connections costs one coroutine each rather than a stuck queue.
+            connections.add(socket)
             scope.launch(Dispatchers.IO) { serve(socket) }
         }
     }
@@ -329,48 +338,13 @@ class LanSyncService(
         } catch (e: IOException) {
             say("Соединение прервалось: ${e.message}")
         } finally {
+            connections.remove(socket)
             runCatching { socket.close() }
         }
     }
 
-    /**
-     * Reads one request: headers first, then exactly the number of body bytes the headers
-     * declared. Parsing once to learn the length and then reading to it is what keeps a 16 MB
-     * push cheap — re-parsing the whole buffer on every chunk would be quadratic in its size.
-     */
-    private fun readRequest(socket: Socket): LanSyncRequest {
-        val input = socket.getInputStream()
-        val buffer = ByteArrayOutputStream()
-        val chunk = ByteArray(8192)
-
-        // Phase one: the headers, and with them the size the whole message needs.
-        var required = -1L
-        while (required < 0) {
-            val count = input.read(chunk)
-            if (count < 0) return LanSyncRequest(error = "connection closed early")
-            buffer.write(chunk, 0, count)
-            if (buffer.size() > LanSync.MAX_HEADER_BYTES + LanSync.MAX_BODY_BYTES) {
-                return LanSyncRequest(error = "message too large")
-            }
-            val parsed = LanSyncProtocol.parseRequest(buffer.toByteArray())
-            when {
-                parsed.error.isNotEmpty() -> return parsed
-                parsed.complete -> return parsed
-                else -> required = parsed.required
-            }
-        }
-
-        // Phase two: the body. `buffer.size()` only grows, so this terminates.
-        while (buffer.size() < required) {
-            val count = input.read(chunk)
-            if (count < 0) return LanSyncRequest(error = "connection closed early")
-            buffer.write(chunk, 0, count)
-            if (buffer.size() > LanSync.MAX_HEADER_BYTES + LanSync.MAX_BODY_BYTES) {
-                return LanSyncRequest(error = "message too large")
-            }
-        }
-        return LanSyncProtocol.parseRequest(buffer.toByteArray())
-    }
+    /** One request, read by [LanSyncProtocol.readMessage] — the same reader its tests exercise. */
+    private fun readRequest(socket: Socket): LanSyncRequest = LanSyncProtocol.readMessage(socket.getInputStream())
 
     // --- pulling and pushing ---
 

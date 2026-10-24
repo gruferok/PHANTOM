@@ -1,5 +1,8 @@
 package app.phantom.sub.sync
 
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
 import kotlin.random.Random
 
 /**
@@ -171,6 +174,55 @@ object LanSyncProtocol {
             code = sanitizeCode(headerValue(headers, LanSync.CODE_HEADER)),
             body = body,
         )
+    }
+
+    /**
+     * Reads one message from a socket: headers first, then exactly the number of body bytes the
+     * headers declared. Two phases rather than re-parsing the whole buffer on every chunk, which
+     * would be quadratic in the size of a body that may legally be 16 MB.
+     *
+     * Returns as soon as the message is complete, or with [LanSyncRequest.error] set — a closed
+     * connection before the message ends included. A peer that stops sending is the caller's
+     * socket timeout, not this function's business.
+     */
+    fun readMessage(input: InputStream): LanSyncRequest {
+        val buffer = ByteArrayOutputStream()
+        val chunk = ByteArray(8192)
+        val limit = LanSync.MAX_HEADER_BYTES + LanSync.MAX_BODY_BYTES
+
+        var required = -1L
+        while (required < 0) {
+            val count = try {
+                input.read(chunk)
+            } catch (e: IOException) {
+                return LanSyncRequest(error = e.message ?: "read failed")
+            }
+            if (count < 0) return LanSyncRequest(error = "connection closed early")
+            buffer.write(chunk, 0, count)
+            if (buffer.size() > limit) return LanSyncRequest(error = "message too large")
+
+            val parsed = parseRequest(buffer.toByteArray())
+            when {
+                parsed.error.isNotEmpty() -> return parsed
+                parsed.complete -> return parsed
+                // `required` is zero while the header block itself is unfinished: keep
+                // reading headers rather than treating that as "no body to wait for".
+                parsed.required > 0 -> required = parsed.required
+            }
+        }
+
+        // The buffer only grows, so this terminates; the body is not re-parsed on the way.
+        while (buffer.size() < required) {
+            val count = try {
+                input.read(chunk)
+            } catch (e: IOException) {
+                return LanSyncRequest(error = e.message ?: "read failed")
+            }
+            if (count < 0) return LanSyncRequest(error = "connection closed early")
+            buffer.write(chunk, 0, count)
+            if (buffer.size() > limit) return LanSyncRequest(error = "message too large")
+        }
+        return parseRequest(buffer.toByteArray())
     }
 
     fun buildResponse(status: Int, body: String): String {

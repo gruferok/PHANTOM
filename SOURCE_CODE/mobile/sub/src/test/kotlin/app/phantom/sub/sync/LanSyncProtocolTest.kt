@@ -1,5 +1,8 @@
 package app.phantom.sub.sync
 
+import java.io.ByteArrayInputStream
+import java.io.IOException
+import java.io.InputStream
 import kotlin.random.Random
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -131,6 +134,50 @@ class LanSyncProtocolTest {
         assertEquals("", LanSyncProtocol.headerValue(headers, "x-absent"))
     }
 
+    // --- reading a message off a socket ---
+
+    @Test fun readMessageInOneGo() {
+        val raw = LanSyncProtocol.buildRequest("POST", "/v1/bundle", "1", """{"a":1}""")
+        val request = LanSyncProtocol.readMessage(ByteArrayInputStream(raw.toByteArray(Charsets.UTF_8)))
+        assertTrue(request.ok)
+        assertEquals("""{"a":1}""", request.body)
+        assertEquals("1", request.code)
+    }
+
+    @Test fun readMessageSurvivesOneByteAtATime() {
+        // The worst real case: TCP handing over a byte per read, header terminator included.
+        val body = """{"name":"\u041a\u043e\u0444\u0435"}"""
+        val raw = LanSyncProtocol.buildRequest("POST", "/v1/bundle", "42", body)
+        val request = LanSyncProtocol.readMessage(DribbleInputStream(raw.toByteArray(Charsets.UTF_8)))
+        assertTrue(request.ok)
+        assertEquals(body, request.body)
+        assertEquals("42", request.code)
+    }
+
+    @Test fun readMessageReportsAClosedConnection() {
+        val raw = LanSyncProtocol.buildRequest("POST", "/v1/bundle", "1", """{"a":"0123456789"}""")
+        val bytes = raw.toByteArray(Charsets.UTF_8)
+        // Everything but the last few body bytes: the peer hung up mid-message.
+        val request = LanSyncProtocol.readMessage(ByteArrayInputStream(bytes.copyOfRange(0, bytes.size - 4)))
+        assertFalse(request.ok)
+        assertTrue(request.error.isNotEmpty())
+    }
+
+    @Test fun readMessageRefusesAnOversizedDeclaredBody() {
+        val raw = "POST /v1/bundle HTTP/1.1\r\nContent-Length: ${LanSync.MAX_BODY_BYTES + 1}\r\n\r\n"
+        val request = LanSyncProtocol.readMessage(ByteArrayInputStream(raw.toByteArray(Charsets.UTF_8)))
+        assertFalse(request.ok)
+        assertEquals("body too large", request.error)
+    }
+
+    @Test fun readMessageReturnsAGetWithNoBodyAtOnce() {
+        val raw = LanSyncProtocol.buildRequest("GET", "/v1/hello", "", "")
+        val request = LanSyncProtocol.readMessage(DribbleInputStream(raw.toByteArray(Charsets.UTF_8)))
+        assertTrue(request.ok)
+        assertEquals("GET", request.method)
+        assertEquals("", request.body)
+    }
+
     // --- responses ---
 
     @Test fun responseRoundTrip() {
@@ -159,5 +206,19 @@ class LanSyncProtocolTest {
         assertEquals("Forbidden", LanSyncProtocol.statusText(403))
         assertEquals("Payload Too Large", LanSyncProtocol.statusText(413))
         assertEquals("Internal Server Error", LanSyncProtocol.statusText(500))
+    }
+}
+
+/** A stream that hands out one byte per read, so the reader's buffering is exercised honestly. */
+private class DribbleInputStream(private val data: ByteArray) : InputStream() {
+    private var position = 0
+
+    override fun read(): Int = if (position >= data.size) -1 else data[position++].toInt() and 0xFF
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        if (position >= data.size) return -1
+        if (len == 0) return 0
+        b[off] = data[position++]
+        return 1
     }
 }
