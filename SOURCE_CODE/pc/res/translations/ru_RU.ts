@@ -3961,6 +3961,10 @@ https://matsuridayo.github.io/n-configuration/#vpn-tun</translation>
         <source>The chain works through this hop: %1 ms.</source>
         <translation>Через это звено цепочка работает: %1 мс.</translation>
     </message>
+    <message>
+        <source>No hop worked: %1 servers were tried, the last one failed with: %2</source>
+        <translation>Ни одно звено не подошло: проверено серверов — %1, последняя ошибка: %2</translation>
+    </message>
 </context>
 <context>
     <name>EditCustom</name>

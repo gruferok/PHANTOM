@@ -295,6 +295,7 @@ void EditChain::beginAutoPick(const int groupID) {
     }
 
     autoPickTotal_ = pendingCandidates_.size();
+    lastProbeError_.clear();
     // Which row the pick fills is said in every progress line: a selection
     // lingers, and replacing a hop the user did not mean to touch is not
     // something to discover afterwards.
@@ -306,8 +307,15 @@ void EditChain::beginAutoPick(const int groupID) {
 
 void EditChain::tryNextAutoPickCandidate() {
     if (pendingCandidates_.isEmpty()) {
-        setBusy(false, tr("No hop worked: %1 servers were tried and the chain answered through none of "
-                          "them.").arg(autoPickTotal_));
+        // The last reason is kept: "nothing worked" alone would hide the case
+        // where nothing could even be tried (the core was busy, a hop had been
+        // deleted meanwhile).
+        setBusy(false, lastProbeError_.isEmpty()
+                           ? tr("No hop worked: %1 servers were tried and the chain answered through "
+                                "none of them.").arg(autoPickTotal_)
+                           : tr("No hop worked: %1 servers were tried, the last one failed with: %2")
+                                 .arg(autoPickTotal_)
+                                 .arg(lastProbeError_));
         return;
     }
 
@@ -327,6 +335,7 @@ void EditChain::tryNextAutoPickCandidate() {
                                                              const QString &error) {
         if (guard == nullptr) return;
         guard->recordChainMarker(candidateID, ok, latencyMs, error);
+        if (!ok) guard->lastProbeError_ = error;
         if (guard->closing_) return;
         if (ok) {
             guard->applyAutoPickHop(candidateID);

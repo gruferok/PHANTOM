@@ -56,6 +56,7 @@ private:
     int autoPickRow_ = -1; // -1: append as the exit hop
     int autoPickTotal_ = 0;
     QString autoPickTarget_; // "row N" or "a new exit hop", for the progress line
+    QString lastProbeError_; // why the most recent candidate failed, for the final line
     bool busy_ = false;
     // Set once the dialog is saving: a check still in flight must not rewrite the
     // list behind the profile that has just been stored.
