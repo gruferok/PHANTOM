@@ -1,0 +1,96 @@
+{
+  "version": 1,
+  "exportedAt": "2026-09-23T12:00:00Z",
+  "identities": [
+    {
+      "key": "i1",
+      "name": "v2RayTun (Android)",
+      "userAgent": {"mode": "custom", "value": "v2raytun/android"},
+      "hwid": {"mode": "custom", "value": "0000DEADBEEF0000"},
+      "os": {"mode": "custom", "value": "Android"},
+      "osVersion": {"mode": "custom", "value": "12"},
+      "model": {"mode": "custom", "value": "Test Phone TP-1"},
+      "extraHeaders": [["x-test-client", "phantom-fixture"]],
+      "urlParams": [["client", "test"]]
+    }
+  ],
+  "subscriptions": [
+    {
+      "name": "Provider A",
+      "url": "https://sub.example.com/api/sub/TESTTOKEN0000000001",
+      "identity": "i1",
+      "autoUpdateHours": 12
+    },
+    {
+      "name": "Provider B",
+      "url": "https://panel.example.org/sub/b?token=FAKETOKEN0002",
+      "autoUpdateHours": 24
+    }
+  ],
+  "servers": [
+    {
+      "key": "s1",
+      "name": "NL rule server",
+      "link": "vless://00000000-0000-4000-8000-000000000001@nl.example.net:443?type=tcp&security=reality&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=0123abcd&sni=www.example.com&fp=chrome&flow=xtls-rprx-vision#NL%20rule%20server"
+    }
+  ],
+  "routeProfiles": [
+    {
+      "name": "Default",
+      "final": "proxy",
+      "rules": [
+        {"name": "dns", "protocol": ["dns"], "action": "hijack-dns"},
+        {"name": "private", "ipIsPrivate": true, "outbound": "direct"},
+        {"name": "direct domains", "domainSuffix": ["example.ru", "yandex.ru", "gosuslugi.ru"], "outbound": "direct"},
+        {"name": "AI Studio", "domainSuffix": ["aistudio.google.com", "generativelanguage.googleapis.com", "alkalimakersuite-pa.clients6.google.com"], "outbound": "proxy"},
+        {"name": "ru-blocked", "ruleSet": ["geoip-ru-blocked", "geoip-ru-blocked-community"], "outbound": "proxy"},
+        {"name": "ru", "ruleSet": ["geoip-ru"], "outbound": "direct"},
+        {"name": "via rule server", "domain": ["rule-target.example.com"], "outbound": "server:s1"}
+      ],
+      "skipped": ["process_path_regex (?i)^J:\\\\vr2\\\\.*"],
+      "active": true
+    }
+  ],
+  "serviceChecks": [
+    {
+      "name": "Google AI Studio",
+      "url": "https://generativelanguage.googleapis.com/v1beta/models",
+      "method": "GET",
+      "headers": [["x-goog-api-key", "FAKE-API-KEY-0000"]],
+      "body": "",
+      "rules": [
+        {"match": "body_contains", "value": "User location is not supported", "header": "", "verdict": "region_blocked"},
+        {"match": "body_contains", "value": "API_KEY_INVALID", "header": "", "verdict": "ok"},
+        {"match": "status_equals", "value": "200", "header": "", "verdict": "ok"}
+      ],
+      "defaultVerdict": "unknown",
+      "timeoutMs": 8000,
+      "authSapisid": "",
+      "authOrigin": ""
+    },
+    {
+      "name": "Google AI Studio (session)",
+      "url": "https://alkalimakersuite-pa.clients6.google.com/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/ListModels",
+      "method": "POST",
+      "headers": [
+        ["Cookie", "SAPISID=FAKESAPISID0000; __Secure-3PAPISID=FAKESAPISID0000"],
+        ["X-Goog-Api-Key", "FAKE-PAGE-KEY-0000"],
+        ["X-Goog-AuthUser", "0"],
+        ["X-User-Agent", "grpc-web-javascript/0.1"],
+        ["Content-Type", "application/json+protobuf"]
+      ],
+      "body": "[]",
+      "rules": [
+        {"match": "body_contains", "value": "Region not supported", "header": "", "verdict": "region_blocked"},
+        {"match": "body_contains", "value": "CREDENTIALS_MISSING", "header": "", "verdict": "unknown"},
+        {"match": "status_equals", "value": "401", "header": "", "verdict": "unknown"},
+        {"match": "status_equals", "value": "200", "header": "", "verdict": "ok"}
+      ],
+      "defaultVerdict": "unknown",
+      "timeoutMs": 8000,
+      "authSapisid": "FAKESAPISID0000",
+      "authOrigin": "https://aistudio.google.com"
+    }
+  ],
+  "autoModes": []
+}

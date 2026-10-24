@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Window theme: dark from the very first frame, so there is no grey flash before Compose
+         draws; system bars are transparent (MainActivity enables edge-to-edge). -->
+    <style name="Theme.Phantom" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/phantom_void</item>
+        <item name="android:colorBackground">@color/phantom_void</item>
+        <item name="android:colorAccent">@color/phantom_pink</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>

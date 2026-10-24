@@ -1,0 +1,1 @@
+vless://00000000-0000-0000-0000-000000000005@a.example.com:443?type=ws&security=tls&sni=a.example.com&fp=chrome&path=%2Fws&host=a.example.com#Name

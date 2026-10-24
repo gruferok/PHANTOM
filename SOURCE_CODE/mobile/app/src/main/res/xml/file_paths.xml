@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FileProvider paths for "Поделиться логом" (спец. 11): only the zip export
+     directory LogExporter.zip() writes into is exposed, nothing else under cache. -->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path name="logs-export" path="logs-export/" />
+</paths>
