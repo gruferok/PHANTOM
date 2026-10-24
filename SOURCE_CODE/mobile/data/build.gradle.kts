@@ -29,6 +29,9 @@ kotlin { jvmToolchain(21) }
 dependencies {
     implementation(project(":coreapi"))
     implementation(project(":config"))
+    // Markers are stored here but defined by :checks (stage ids and the sort comparator); `api`
+    // so a caller that receives a marker does not have to depend on :checks itself.
+    api(project(":checks"))
 
     implementation(libs.room.runtime)
     implementation(libs.room.ktx)

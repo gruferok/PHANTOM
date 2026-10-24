@@ -104,6 +104,26 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    /**
+     * The reference server of the "без подписки" tab. A subscription keeps its own on
+     * [app.phantom.data.entity.SubscriptionEntity.referenceServerId]; that tab has no row to
+     * keep it on, and the desktop has the same gap for a group without a subscription row.
+     */
+    val manualReferenceServerId: Flow<Long?> = store.data.map { it[Keys.MANUAL_REFERENCE_SERVER_ID] }
+
+    suspend fun setManualReferenceServerId(id: Long?) {
+        store.edit { prefs ->
+            if (id == null) prefs.remove(Keys.MANUAL_REFERENCE_SERVER_ID) else prefs[Keys.MANUAL_REFERENCE_SERVER_ID] = id
+        }
+    }
+
+    /** The selected order of the servers list, as [app.phantom.checks.ServerSort] spells it. */
+    val serverSort: Flow<String> = store.data.map { it[Keys.SERVER_SORT] ?: "" }
+
+    suspend fun setServerSort(sort: String) {
+        store.edit { prefs -> prefs[Keys.SERVER_SORT] = sort }
+    }
+
     /** The install's HWID: 16 hex chars from 8 random bytes, generated once and reused after. */
     suspend fun installHwid(): String {
         store.data.map { it[Keys.INSTALL_HWID] }.firstOrNull()?.let { return it }
@@ -139,6 +159,8 @@ class SettingsStore(private val context: Context) {
         val WATCHDOG_ENABLED = booleanPreferencesKey("watchdog_enabled")
         val WATCHDOG_INTERVAL_MIN = intPreferencesKey("watchdog_interval_min")
         val WATCHDOG_CHECK_ID = longPreferencesKey("watchdog_check_id")
+        val MANUAL_REFERENCE_SERVER_ID = longPreferencesKey("manual_reference_server_id")
+        val SERVER_SORT = stringPreferencesKey("server_sort")
     }
 
     private companion object {

@@ -23,4 +23,11 @@ data class SubscriptionEntity(
     val total: Long = 0,
     val expire: Long = 0,
     val order: Int = 0,
+    /**
+     * The server this group trusts as its yardstick for chained tests ("how fast is this address
+     * *through* a known-good server"). It may belong to **any** subscription — the desktop lets a
+     * group point at a profile of another group for exactly this reason — so it is a soft
+     * reference: a deleted server simply leaves `null` worth of meaning behind.
+     */
+    val referenceServerId: Long? = null,
 )

@@ -1234,6 +1234,10 @@ namespace Configs {
             int xrayHopCount = 0;
             bool hasCustomFullConfig = false;
             int coreTransitions = 0;
+            // The hops that forced Xray, named for the error message: "too many
+            // transitions" on its own leaves the user guessing which link to
+            // re-import as sing-box, and the answer is usually one of them.
+            QStringList xrayHopNames;
         };
 
         QString chainScanError(const chainScan &scan) {
@@ -1261,7 +1265,15 @@ namespace Configs {
             if (scan.xrayFullConfigCount == 1 && scan.hopCount > 1 && scan.xrayFullConfigIdx != scan.hopCount - 1)
                 return "A custom Xray full config runs on this PC, so it must be the first hop (top of the chain editor)";
             if (scan.coreTransitions > 2)
-                return "Too many core transitions, the valid sequence is: (optional sing-box chain)->(optional xray chain)->(optional sing-box chain)";
+            {
+                QString message = "Too many core transitions, the valid sequence is: "
+                                  "(optional sing-box chain)->(optional xray chain)->(optional sing-box chain)";
+                if (!scan.xrayHopNames.isEmpty())
+                    message += ". Hops that need Xray: " + scan.xrayHopNames.join(", ") +
+                               " — a VLESS hop Xray was chosen for only because of a setting can be "
+                               "re-imported as sing-box (Settings → Core → VLESS via Xray: \"XHTTP only\")";
+                return message;
+            }
             return {};
         }
 
@@ -1318,6 +1330,8 @@ namespace Configs {
                 }
                 if (ent->outbound != nullptr && ent->outbound->IsXray()) {
                     scan.xrayHopCount++;
+                    scan.xrayHopNames << (ent->outbound->name.isEmpty() ? QString::number(ent->id)
+                                                                        : ent->outbound->name);
                 }
                 if (isCustomFullConfig(ent)) scan.hasCustomFullConfig = true;
                 ents.append(ent);

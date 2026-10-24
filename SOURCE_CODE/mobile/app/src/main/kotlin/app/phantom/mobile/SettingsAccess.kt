@@ -20,6 +20,8 @@ interface SettingsAccess {
     val mtu: Flow<Int>
     val ipv6: Flow<Boolean>
     val manualWatchdog: Flow<ManualWatchdogConfig>
+    val manualReferenceServerId: Flow<Long?>
+    val serverSort: Flow<String>
 
     suspend fun setSelection(selection: Selection?)
     suspend fun setActiveRoute(id: Long?)
@@ -30,6 +32,8 @@ interface SettingsAccess {
     suspend fun setMtu(mtu: Int): Boolean
     suspend fun setIpv6(enabled: Boolean)
     suspend fun setManualWatchdog(config: ManualWatchdogConfig)
+    suspend fun setManualReferenceServerId(id: Long?)
+    suspend fun setServerSort(sort: String)
     suspend fun installHwid(): String
 }
 
@@ -41,6 +45,8 @@ class StoreSettingsAccess(private val store: SettingsStore) : SettingsAccess {
     override val mtu: Flow<Int> get() = store.mtu
     override val ipv6: Flow<Boolean> get() = store.ipv6
     override val manualWatchdog: Flow<ManualWatchdogConfig> get() = store.manualWatchdog
+    override val manualReferenceServerId: Flow<Long?> get() = store.manualReferenceServerId
+    override val serverSort: Flow<String> get() = store.serverSort
 
     override suspend fun setSelection(selection: Selection?) = store.setSelection(selection)
     override suspend fun setActiveRoute(id: Long?) = store.setActiveRoute(id)
@@ -49,5 +55,7 @@ class StoreSettingsAccess(private val store: SettingsStore) : SettingsAccess {
     override suspend fun setMtu(mtu: Int): Boolean = store.setMtu(mtu)
     override suspend fun setIpv6(enabled: Boolean) = store.setIpv6(enabled)
     override suspend fun setManualWatchdog(config: ManualWatchdogConfig) = store.setManualWatchdog(config)
+    override suspend fun setManualReferenceServerId(id: Long?) = store.setManualReferenceServerId(id)
+    override suspend fun setServerSort(sort: String) = store.setServerSort(sort)
     override suspend fun installHwid(): String = store.installHwid()
 }

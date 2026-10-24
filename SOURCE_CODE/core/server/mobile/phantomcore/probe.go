@@ -25,7 +25,10 @@ import (
 )
 
 const (
-	probeTag            = "probe"
+	probeTag = "probe"
+	// detourTag names the second outbound of a chained probe (the group's
+	// reference server); it is only ever dialed by probeTag.
+	detourTag           = "probe-detour"
 	maxConcurrentProbes = 16
 	httpProbeBodyLimit  = 262144
 	defaultProbeTimeout = 10 * time.Second
@@ -36,10 +39,13 @@ const (
 // probeSlots caps the probes in flight: each one is a whole box, maybe Xray too.
 var probeSlots = make(chan struct{}, maxConcurrentProbes)
 
-// probeSpec is probeJson: {"outbound": <sing-box outbound>, "xray": <xray config> | null}.
+// probeSpec is probeJson: {"outbound": <sing-box outbound>, "xray": <xray config> | null,
+// "detour": <sing-box outbound> | null}. `detour` is optional and makes the probe measure a
+// chain: the address is reached through the second outbound, exactly as the app will reach it.
 type probeSpec struct {
 	Outbound json.RawMessage `json:"outbound"`
 	Xray     json.RawMessage `json:"xray"`
+	Detour   json.RawMessage `json:"detour"`
 }
 
 type probeEnv struct {
@@ -69,7 +75,13 @@ func openProbe(probeJson string) (*probeEnv, error) {
 			<-probeSlots
 		}
 	}()
-	env, err := buildProbeFunc(outbound, spec.Xray)
+	var detour map[string]any
+	if hasXray(spec.Detour) {
+		if err := json.Unmarshal(spec.Detour, &detour); err != nil || detour == nil {
+			return nil, E.New("probe has an unreadable detour outbound")
+		}
+	}
+	env, err := buildProbeFunc(outbound, detour, spec.Xray)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +92,12 @@ func openProbe(probeJson string) (*probeEnv, error) {
 // buildProbeFunc is buildProbe; tests swap it to inject failures.
 var buildProbeFunc = buildProbe
 
-func buildProbe(outbound map[string]any, xrayJson json.RawMessage) (*probeEnv, error) {
+func buildProbe(outbound map[string]any, detour map[string]any, xrayJson json.RawMessage) (*probeEnv, error) {
+	if detour != nil && hasXray(xrayJson) {
+		// The Xray leg of a probe is a local socks inbound: pointing it through a
+		// detour would send 127.0.0.1 through the reference, not the server.
+		return nil, E.New("chained probes are sing-box only: this server is built by Xray")
+	}
 	platform := runningPlatform()
 	env := &probeEnv{}
 	if hasXray(xrayJson) {
@@ -98,15 +115,7 @@ func buildProbe(outbound map[string]any, xrayJson json.RawMessage) (*probeEnv, e
 			return nil, err
 		}
 	}
-	config, err := json.Marshal(map[string]any{
-		"log": map[string]any{"disabled": true},
-		"outbounds": []any{
-			outbound,
-			map[string]any{"type": "direct", "tag": "direct"},
-		},
-		// auto_detect_interface is what makes sing-box dialers call protect().
-		"route": map[string]any{"final": probeTag, "auto_detect_interface": platform != nil},
-	})
+	config, err := json.Marshal(probeConfig(outbound, detour, platform != nil))
 	if err != nil {
 		env.closeXray()
 		return nil, err
@@ -135,6 +144,27 @@ func buildProbe(outbound map[string]any, xrayJson json.RawMessage) (*probeEnv, e
 	}
 	env.box, env.cancel = box, cancel
 	return env, nil
+}
+
+// probeConfig assembles the throwaway box a probe runs in: the measured outbound, the reference
+// it is dialed through when one was given, and a direct fallback. route.final is the probe itself,
+// so nothing else can be measured by accident.
+func probeConfig(outbound map[string]any, detour map[string]any, autoDetect bool) map[string]any {
+	outbounds := []any{outbound}
+	if detour != nil {
+		// The detour outbound is created first in the list only for readability; sing-box
+		// resolves detours by tag, and refuses a missing one at start.
+		detour["tag"] = detourTag
+		outbound["detour"] = detourTag
+		outbounds = append(outbounds, detour)
+	}
+	outbounds = append(outbounds, map[string]any{"type": "direct", "tag": "direct"})
+	return map[string]any{
+		"log":       map[string]any{"disabled": true},
+		"outbounds": outbounds,
+		// auto_detect_interface is what makes sing-box dialers call protect().
+		"route": map[string]any{"final": probeTag, "auto_detect_interface": autoDetect},
+	}
 }
 
 func (e *probeEnv) close() {

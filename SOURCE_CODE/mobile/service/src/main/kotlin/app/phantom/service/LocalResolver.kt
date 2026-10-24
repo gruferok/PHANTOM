@@ -37,25 +37,34 @@ internal class LocalResolver : LocalDNSTransport {
             signal.cancel()
             done.countDown()
         }
-        DnsResolver.getInstance().rawQuery(
-            null,
-            message,
-            DnsResolver.FLAG_NO_RETRY,
-            DIRECT,
-            signal,
-            object : DnsResolver.Callback<ByteArray> {
-                override fun onAnswer(answer: ByteArray, rcode: Int) {
-                    if (rcode == 0) ctx.rawSuccess(answer) else ctx.errorCode(rcode)
-                    done.countDown()
-                }
+        try {
+            DnsResolver.getInstance().rawQuery(
+                null,
+                message,
+                DnsResolver.FLAG_NO_RETRY,
+                DIRECT,
+                signal,
+                object : DnsResolver.Callback<ByteArray> {
+                    override fun onAnswer(answer: ByteArray, rcode: Int) {
+                        if (rcode == 0) ctx.rawSuccess(answer) else ctx.errorCode(rcode)
+                        done.countDown()
+                    }
 
-                override fun onError(error: DnsResolver.DnsException) {
-                    val cause = error.cause
-                    if (cause is ErrnoException) ctx.errnoCode(cause.errno) else ctx.errorCode(RCODE_SERVFAIL)
-                    done.countDown()
-                }
-            },
-        )
+                    override fun onError(error: DnsResolver.DnsException) {
+                        val cause = error.cause
+                        if (cause is ErrnoException) ctx.errnoCode(cause.errno) else ctx.errorCode(RCODE_SERVFAIL)
+                        done.countDown()
+                    }
+                },
+            )
+        } catch (e: Exception) {
+            // rawQuery throws on a message it cannot parse (and the platform has thrown
+            // IllegalArgumentException for other reasons). Letting it escape the core's own
+            // callback leaves the query unanswered instead of failed, which is how a DNS
+            // lookup ends up pinned until something else times out.
+            ctx.errorCode(RCODE_SERVFAIL)
+            return
+        }
         if (!done.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)) ctx.errorCode(RCODE_SERVFAIL)
     }
 

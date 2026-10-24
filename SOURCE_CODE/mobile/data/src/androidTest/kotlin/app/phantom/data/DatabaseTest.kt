@@ -9,6 +9,7 @@ import app.phantom.config.model.CoreKind
 import app.phantom.config.model.ServerSpec
 import app.phantom.data.entity.CheckResultEntity
 import app.phantom.data.entity.ServerEntity
+import app.phantom.data.entity.ServerMarkerEntity
 import app.phantom.data.entity.ServiceCheckEntity
 import app.phantom.data.entity.SubscriptionEntity
 import kotlinx.coroutines.runBlocking
@@ -98,5 +99,41 @@ class DatabaseTest {
 
         assertEquals("renamed", db.servers().getById(serverId)?.name)
         assertTrue(db.checkResults().getForServer(serverId).isNotEmpty())
+    }
+
+    @Test
+    fun markersFollowTheirServerAndSurviveASubscriptionUpdate() = runTest {
+        val subId = db.subscriptions().insert(SubscriptionEntity(name = "a", url = "https://a"))
+        val serverId = db.servers().insert(server(subId, key = "k1"))
+        db.serverMarkers().upsert(
+            ServerMarkerEntity(
+                serverId = serverId,
+                stageId = "reference_speed",
+                passed = true,
+                measuredAt = 1L,
+                dlBps = 12_000_000,
+            ),
+        )
+
+        // A subscription merge updates the row in place, so the marker must survive it.
+        val existing = db.servers().getById(serverId)!!
+        db.servers().applyMerge(listOf(existing.copy(name = "renamed")), emptyList())
+        assertEquals(12_000_000, db.serverMarkers().getForServer(serverId).single().dlBps)
+
+        // …and go away with the server, never outliving what they measured.
+        db.servers().deleteById(serverId)
+        assertTrue(db.serverMarkers().getForServer(serverId).isEmpty())
+    }
+
+    @Test
+    fun aSubscriptionKeepsAReferenceServerFromAnyOtherGroup() = runTest {
+        val other = db.subscriptions().insert(SubscriptionEntity(name = "other", url = "https://other"))
+        val foreign = db.servers().insert(server(other, key = "k2"))
+        val mine = db.subscriptions().insert(SubscriptionEntity(name = "mine", url = "https://mine", referenceServerId = foreign))
+
+        assertEquals(foreign, db.subscriptions().getById(mine)!!.referenceServerId)
+        // No foreign key on the reference: it is a hint, not an ownership claim.
+        db.servers().deleteById(foreign)
+        assertEquals(foreign, db.subscriptions().getById(mine)!!.referenceServerId)
     }
 }

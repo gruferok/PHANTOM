@@ -16,9 +16,11 @@ import app.phantom.data.repo.AutoModeRepo
 import app.phantom.data.repo.CheckRepo
 import app.phantom.data.repo.RoomCheckRepo
 import app.phantom.data.repo.RoomAutoModeRepo
+import app.phantom.data.repo.RoomMarkerRepo
 import app.phantom.data.repo.RoomRouteRepo
 import app.phantom.data.repo.RoomServerRepo
 import app.phantom.data.repo.RouteRepo
+import app.phantom.data.repo.MarkerRepo
 import app.phantom.data.repo.ServerRepo
 import app.phantom.service.log.CoreLogBuffer
 import app.phantom.service.log.EventLog
@@ -47,12 +49,15 @@ import okhttp3.OkHttpClient
 class PhantomRuntime private constructor(context: Context) {
     private val app = context.applicationContext
 
-    val database: PhantomDatabase = Room.databaseBuilder(app, PhantomDatabase::class.java, DATABASE_NAME).build()
+    val database: PhantomDatabase = Room.databaseBuilder(app, PhantomDatabase::class.java, DATABASE_NAME)
+        .addMigrations(PhantomDatabase.MIGRATION_1_2)
+        .build()
     val settings = SettingsStore(app)
     val servers: ServerRepo = RoomServerRepo(database.servers())
     val routes: RouteRepo = RoomRouteRepo(database.routeProfiles())
     val autoModes: AutoModeRepo = RoomAutoModeRepo(database.autoModes())
     val checks: CheckRepo = RoomCheckRepo(database.serviceChecks(), database.checkResults())
+    val markers: MarkerRepo = RoomMarkerRepo(database.serverMarkers())
 
     val coreLog = CoreLogBuffer()
     val events = EventLog(File(app.filesDir, "logs"))
