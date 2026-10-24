@@ -38,12 +38,15 @@
     **Статус 2026-10-24 (сделано частично, пункт остаётся открытым):**
     - Ядро выбирается по возможностям, а не по типу ссылки: `Configs::useXrayVless`
       (`src/configs/common/utils.cpp:50`) отдаёт Xray только за XHTTP и за VLESS с ненулевым
-      `encryption`/`extra`; новая настройка `xray_vless_preference` (по умолчанию `XhttpOnly`,
-      `include/global/Const.hpp:68`, комбобокс уже был в `dialog_basic_settings.ui`) позволяет
-      вернуть прежнее поведение. В результате reality+vision/grpc VLESS импортируется
-      outbound'ом sing-box, и цепочка `hy2 → vless → hy2` больше не пересекает границу ядер
-      вообще. Отказ при трёх переходах теперь называет Xray-звенья по имени
-      (`generate.cpp`, `chainScan::xrayHopNames`), а не общий лимит.
+      `encryption`/`extra`. Настройка `xray_vless_preference` была и раньше, но её значение по
+      умолчанию сменилось с `XhttpAndReality` на `XhttpOnly`
+      (`include/database/SettingsRepo.h:376`): именно импорт reality по умолчанию в Xray и
+      заставлял цепочку `hy2 → vless → hy2` пересекать границу ядер дважды. Вернуть прежнее
+      поведение можно тем же комбобоксом (`Settings → Core → Xray VLESS Preference`).
+      В результате reality+vision/grpc VLESS импортируется outbound'ом sing-box, и такая
+      цепочка больше не пересекает границу ядер вообще. Отказ при трёх переходах теперь
+      называет Xray-звенья по имени (`generate.cpp`, `chainScan::xrayHopNames`), а не общий
+      лимит.
     - Мобильное приложение собирает цепочные пробы только для sing-box звеньев
       (`ConfigGenerator.probeForChain`), а Xray-звено честно отказывает с причиной вместо
       ложного «не прошёл».
