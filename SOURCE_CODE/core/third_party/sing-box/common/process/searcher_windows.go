@@ -43,6 +43,12 @@ type windowsSearcher struct {
 	tcp6   map[netip.AddrPort]uint32
 	tcp6At time.Time
 	paths  map[uint32]cachedPath
+
+	// Table readers and the clock, so the caching above can be tested without
+	// touching the real TCP table (searcher_windows_test.go).
+	fetchTCP4 func() ([]winiphlpapi.MibTcpRowOwnerPid, error)
+	fetchTCP6 func() ([]winiphlpapi.MibTcp6RowOwnerPid, error)
+	now       func() time.Time
 }
 
 type cachedPath struct {
@@ -55,7 +61,12 @@ func NewSearcher(_ Config) (Searcher, error) {
 	if err != nil {
 		return nil, E.Cause(err, "init win32 api")
 	}
-	return &windowsSearcher{paths: make(map[uint32]cachedPath)}, nil
+	return &windowsSearcher{
+		paths:     make(map[uint32]cachedPath),
+		fetchTCP4: winiphlpapi.GetExtendedTcpTable,
+		fetchTCP6: winiphlpapi.GetExtendedTcp6Table,
+		now:       time.Now,
+	}, nil
 }
 
 func initWin32API() error {
@@ -122,33 +133,45 @@ func (s *windowsSearcher) findPid(network string, source netip.AddrPort) (uint32
 
 func (s *windowsSearcher) lookupLocked(source netip.AddrPort, is4 bool, forceReload bool) (uint32, bool, error) {
 	if is4 {
-		if forceReload || s.tcp4 == nil || time.Since(s.tcp4At) > tableTTL {
-			table, err := winiphlpapi.GetExtendedTcpTable()
+		if forceReload || s.tcp4 == nil || s.now().Sub(s.tcp4At) > tableTTL {
+			table, err := s.fetchTCP4()
 			if err != nil {
 				return 0, false, err
 			}
-			index := make(map[netip.AddrPort]uint32, len(table))
-			for _, row := range table {
-				index[netip.AddrPortFrom(winiphlpapi.DwordToAddr(row.DwLocalAddr), winiphlpapi.DwordToPort(row.DwLocalPort))] = row.DwOwningPid
-			}
-			s.tcp4, s.tcp4At = index, time.Now()
+			s.tcp4, s.tcp4At = indexTCP4(table), s.now()
 		}
 		pid, ok := s.tcp4[source]
 		return pid, ok, nil
 	}
-	if forceReload || s.tcp6 == nil || time.Since(s.tcp6At) > tableTTL {
-		table, err := winiphlpapi.GetExtendedTcp6Table()
+	if forceReload || s.tcp6 == nil || s.now().Sub(s.tcp6At) > tableTTL {
+		table, err := s.fetchTCP6()
 		if err != nil {
 			return 0, false, err
 		}
-		index := make(map[netip.AddrPort]uint32, len(table))
-		for _, row := range table {
-			index[netip.AddrPortFrom(netip.AddrFrom16(row.UcLocalAddr), winiphlpapi.DwordToPort(row.DwLocalPort))] = row.DwOwningPid
-		}
-		s.tcp6, s.tcp6At = index, time.Now()
+		s.tcp6, s.tcp6At = indexTCP6(table), s.now()
 	}
 	pid, ok := s.tcp6[source]
 	return pid, ok, nil
+}
+
+// indexTCP4 keys one table snapshot by the only thing the table can answer:
+// the local address and port. Destination is left out because Windows rows
+// carry it, but the lookup never receives a unique one (the router's cache is
+// per connection, this one is per local port).
+func indexTCP4(table []winiphlpapi.MibTcpRowOwnerPid) map[netip.AddrPort]uint32 {
+	index := make(map[netip.AddrPort]uint32, len(table))
+	for _, row := range table {
+		index[netip.AddrPortFrom(winiphlpapi.DwordToAddr(row.DwLocalAddr), winiphlpapi.DwordToPort(row.DwLocalPort))] = row.DwOwningPid
+	}
+	return index
+}
+
+func indexTCP6(table []winiphlpapi.MibTcp6RowOwnerPid) map[netip.AddrPort]uint32 {
+	index := make(map[netip.AddrPort]uint32, len(table))
+	for _, row := range table {
+		index[netip.AddrPortFrom(netip.AddrFrom16(row.UcLocalAddr), winiphlpapi.DwordToPort(row.DwLocalPort))] = row.DwOwningPid
+	}
+	return index
 }
 
 // processPath memoises getProcessPath: opening the process and reading its image
@@ -156,7 +179,7 @@ func (s *windowsSearcher) lookupLocked(source netip.AddrPort, is4 bool, forceRel
 // reused by a different program.
 func (s *windowsSearcher) processPath(pid uint32) (string, error) {
 	s.mu.Lock()
-	if entry, ok := s.paths[pid]; ok && time.Since(entry.at) < pathTTL {
+	if entry, ok := s.paths[pid]; ok && s.now().Sub(entry.at) < pathTTL {
 		s.mu.Unlock()
 		return entry.path, nil
 	}
@@ -172,7 +195,7 @@ func (s *windowsSearcher) processPath(pid uint32) (string, error) {
 		// map is enough — every entry is one cache miss away from being rebuilt.
 		s.paths = make(map[uint32]cachedPath)
 	}
-	s.paths[pid] = cachedPath{path: path, at: time.Now()}
+	s.paths[pid] = cachedPath{path: path, at: s.now()}
 	s.mu.Unlock()
 	return path, nil
 }
