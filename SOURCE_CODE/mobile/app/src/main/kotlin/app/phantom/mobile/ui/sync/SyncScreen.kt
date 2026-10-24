@@ -58,6 +58,7 @@ fun SyncScreen(
     val deviceName by vm.deviceName.collectAsStateWithLifecycle()
     val remoteCode by vm.remoteCode.collectAsStateWithLifecycle()
     val log by vm.log.collectAsStateWithLifecycle()
+    val running by vm.running.collectAsStateWithLifecycle()
 
     var nameDraft by remember(deviceName) { mutableStateOf(deviceName) }
     var address by remember { mutableStateOf("") }
@@ -73,6 +74,10 @@ fun SyncScreen(
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+
+            if (!running) {
+                InfoBanner(text = stringResource(R.string.sync_not_running), tone = BannerTone.ERROR)
+            }
 
             SectionHeader(text = stringResource(R.string.sync_this_device))
             PhCard {

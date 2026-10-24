@@ -71,6 +71,7 @@
     <!-- Синхронизация по локальной сети -->
     <string name="sync_title">Синхронизация</string>
     <string name="sync_intro">Обмен подписками, профилями маршрутизации и проверками с PHANTOM на другом телефоне или компьютере в этой же сети. Интернет не нужен, данные не покидают сеть.</string>
+    <string name="sync_not_running">Не удалось открыть порты: возможно, на телефоне уже работает другая синхронизация. Закройте экран и откройте снова.</string>
     <string name="sync_this_device">Это устройство</string>
     <string name="sync_device_name">Имя устройства</string>
     <string name="sync_device_name_hint">Так вас видят другие устройства в списке</string>
