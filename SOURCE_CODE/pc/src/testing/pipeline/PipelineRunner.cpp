@@ -1,14 +1,13 @@
 #include "include/testing/pipeline/PipelineRunner.h"
 
-#include "include/database/BlacklistRepo.h"
 #include "include/database/GroupRoles.h"
 #include "include/database/GroupsRepo.h"
-#include "include/database/PoolSourcesRepo.h"
 #include "include/database/ProfilesRepo.h"
 #include "include/database/SettingsRepo.h"
 #include "include/database/entities/Group.h"
 #include "include/database/entities/PipelinePlan.h"
 #include "include/global/Configs.hpp"
+#include "include/global/Const.hpp"
 #include "include/global/Utils.hpp"
 #include "include/ui/mainWindow/TestRunner.h"
 
@@ -26,19 +25,87 @@
 
 namespace Configs {
     namespace {
-        // Files profiles into another group. The batching this needs at pool
-        // size - and the "already there" case, which is what filing survivors
-        // asks for when the run is on the group they belong in - both live in
-        // the repository, so this is only the run's own guard rail.
-        void moveProfiles(const std::shared_ptr<Group>& from, int toGroupID, const QList<int>& profileIDs) {
-            if (profileIDs.isEmpty() || toGroupID < 0 || from == nullptr) return;
-            dataManager->profilesRepo->MoveProfilesToGroup(profileIDs, toGroupID);
-        }
-
         // A clean sweep with nothing to vouch for the connection is not a verdict,
         // it is a symptom - see the long note at the end of Run(). Ten is the
         // smallest group the argument holds for.
         constexpr int kCleanSweepFloor = 10;
+
+        ProfileTestMarker makeMarker(const QString& stageID, const int testedProfileID,
+                                     const bool passed, const QString& reason) {
+            ProfileTestMarker marker;
+            marker.stage_id = stageID;
+            marker.passed = passed;
+            marker.reason = reason;
+            marker.measured_at = QDateTime::currentSecsSinceEpoch();
+            const auto tested = dataManager->profilesRepo->GetProfile(testedProfileID);
+            if (tested == nullptr) return marker;
+
+            const bool latencyStage = stageID == QLatin1String(TestMarkerIDs::DirectPing) ||
+                                      stageID == QLatin1String(TestMarkerIDs::ChainPing) ||
+                                      stageID == QLatin1String(TestMarkerIDs::MaxLatency) ||
+                                      stageID == QLatin1String(TestMarkerIDs::ReferencePreflight);
+            if (latencyStage && tested->latency > 0) marker.latency_ms = tested->latency;
+
+            const bool speedStage = stageID == QLatin1String(TestMarkerIDs::MinSpeed) ||
+                                    stageID == QLatin1String(TestMarkerIDs::ReferenceSpeed) ||
+                                    stageID == QLatin1String(TestMarkerIDs::ReferencePreflight);
+            // Zero can mean "this direction was not requested", so only a
+            // positive rate is displayed as a metric. The pass/fail verdict is
+            // independent and still covers a measured zero.
+            if (speedStage && tested->dl_bps > 0) marker.dl_bps = tested->dl_bps;
+            if (speedStage && tested->ul_bps > 0) marker.ul_bps = tested->ul_bps;
+            return marker;
+        }
+
+        bool recordStageMarkers(const QString& stageID, const StageResult& outcome, const bool rescue,
+                                const QHash<int, int>& rescuedChains) {
+            QList<QPair<int, ProfileTestMarker>> entries;
+            QSet<QString> seen;
+            const auto add = [&entries, &seen](const int profileID, const int testedProfileID,
+                                               const QString& markerStage, const bool passed,
+                                               const QString& reason) {
+                if (profileID < 0 || testedProfileID < 0) return;
+                const QString key = QStringLiteral("%1:%2").arg(profileID).arg(markerStage);
+                if (seen.contains(key)) return;
+                seen.insert(key);
+                entries.append(qMakePair(profileID,
+                                         makeMarker(markerStage, testedProfileID, passed, reason)));
+            };
+
+            if (rescue) {
+                for (const int candidateID : outcome.relocate) {
+                    const int chainID = outcome.chainOf.value(candidateID, candidateID);
+                    add(candidateID, chainID, stageID, true, {});
+                    if (chainID != candidateID) add(chainID, chainID, stageID, true, {});
+                }
+                for (const int candidateID : outcome.keep) {
+                    if (outcome.undecided.contains(candidateID)) continue;
+                    const int chainID = outcome.chainOf.value(candidateID, candidateID);
+                    const auto reason = outcome.reasons.value(candidateID,
+                                                              QObject::tr("no response through the reference server"));
+                    add(candidateID, chainID, stageID, false, reason);
+                    if (chainID != candidateID) add(chainID, chainID, stageID, false, reason);
+                }
+            } else {
+                const auto record = [&](const int profileID, const bool passed) {
+                    if (outcome.undecided.contains(profileID)) return;
+                    const auto reason = passed ? QString() : outcome.reasons.value(profileID);
+                    add(profileID, profileID, stageID, passed, reason);
+                    const int candidateID = rescuedChains.value(profileID, -1);
+                    if (candidateID < 0) return;
+                    add(candidateID, profileID, stageID, passed, reason);
+                    if (stageID == QLatin1String(TestMarkerIDs::MinSpeed)) {
+                        const auto chain = dataManager->profilesRepo->GetProfile(profileID);
+                        const bool measured = chain != nullptr && (chain->dl_bps > 0 || chain->ul_bps > 0);
+                        add(candidateID, profileID, QLatin1String(TestMarkerIDs::ReferenceSpeed), measured,
+                            measured ? QString() : reason);
+                    }
+                };
+                for (const int profileID : outcome.keep) record(profileID, true);
+                for (const int profileID : outcome.reject) record(profileID, false);
+            }
+            return dataManager->profilesRepo->SaveTestMarkersBatch(entries);
+        }
 
         // v2: reject timing "as soon as known".
         //
@@ -153,71 +220,13 @@ namespace Configs {
             filed_.insert(profileID);
             fresh.append(profileID);
         }
-        if (fresh.isEmpty()) return 0;
 
-        // The ban goes first, while the profiles still exist: it is built from the
-        // server's identity, and a deleted row has no identity left to read.
-        QString blacklistNote;
-        if (plan_->blacklist_rejected && owner_ != nullptr) {
-            const bool isPool = owner_->id == dataManager->settingsRepo->pool_group_id;
-            if (!isPool && owner_->url.isEmpty()) {
-                if (!saidPoolHasNoSubscription_) {
-                    saidPoolHasNoSubscription_ = true;
-                    if (log_) {
-                        log_(QObject::tr("blacklist skipped: \"%1\" is not a subscription")
-                                 .arg(owner_->name));
-                    }
-                }
-            } else {
-                const auto profiles = dataManager->profilesRepo->GetProfileBatch(fresh);
-                const auto source = QStringLiteral("pipeline:%1").arg(plan_->name);
-                // Each row carries the profile's own rejection reason (design 3.4);
-                // the batch verdict is only the fallback for a profile whose stage
-                // gave none.
-                const int added = dataManager->blacklistRepo->AddBatch(
-                    owner_->id, profiles, reasons, QObject::tr("rejected by the test plan"), source);
-                if (added > 0 && log_) {
-                    log_(QObject::tr("Blacklisted %1 rejected server(s) in \"%2\".")
-                             .arg(added)
-                             .arg(owner_->name));
-                }
-                blacklistNote = QObject::tr("blacklisted");
-            }
-        }
-
-        QString where;
-        if (plan_->delete_rejected) {
-            QList<int> doomed = fresh;
-            if (log_) log_(QObject::tr("Deleting %1 rejected profiles.").arg(doomed.size()));
-            dataManager->profilesRepo->BatchDeleteProfiles(doomed);
-            where = QObject::tr("deleted");
-        } else {
-            const int quarantineID =
-                runner_.ensureGroup(owner_, &Group::quarantine_group_id, QObject::tr("quarantine"));
-            if (quarantineID < 0) {
-                // Nowhere to put them, so they are still in the source group.
-                // Stamping them anyway would have the pool refuse to re-admit
-                // servers that were never actually quarantined - and they must not
-                // be remembered as filed either, or the final pass would skip them.
-                if (log_) log_(QObject::tr("Could not create the quarantine group; nothing was moved."));
-                for (const int profileID : fresh) filed_.remove(profileID);
-                return 0;
-            }
-            moveProfiles(group_, quarantineID, fresh);
-            // Stamp when each was rejected. The pool reads this to decide whether
-            // a source may bring the server back yet; without the stamp every
-            // refresh would re-admit the whole graveyard and re-test it.
-            dataManager->poolSourcesRepo->MarkQuarantinedBatch(fresh, QDateTime::currentSecsSinceEpoch());
-            if (log_) log_(QObject::tr("Moved %1 rejected profiles to quarantine.").arg(fresh.size()));
-            where = QObject::tr("quarantine");
-        }
-
-        if (!blacklistNote.isEmpty()) where += QStringLiteral(" · ") + blacklistNote;
+        // Testing is deliberately non-destructive. The durable per-stage
+        // markers are written by recordStageMarkers; this class now only
+        // de-duplicates the human-readable report across the legacy timings.
         for (const int profileID : fresh) {
             filedOrder_.append(profileID);
-            report_.destinations.insert(profileID, where);
-            // Carried over so a caller that files in batches still ends with one
-            // reason per profile in the report.
+            report_.destinations.insert(profileID, QObject::tr("kept in place · marked"));
             if (reasons.contains(profileID) && !report_.reasons.contains(profileID)) {
                 report_.reasons.insert(profileID, reasons.value(profileID));
             }
@@ -227,35 +236,79 @@ namespace Configs {
 
     bool PipelineRunner::referenceIsAlive(const std::shared_ptr<Group>& group, QString& reason) {
         const int referenceID = group->reference_profile_id;
-        // No reference is not a failure: it only means the chained retry has
-        // nothing to route through, and that stage says so for itself.
         if (referenceID < 0) return true;
 
         const auto reference = dataManager->profilesRepo->GetProfile(referenceID);
         if (reference == nullptr) {
-            // Most often a subscription update that re-created the server under
-            // a new id before the updater learned to follow it. Said with the
-            // way out, because the fix is in the group, not in the servers.
-            reason = QObject::tr("the reference server (id %1) no longer exists - it was deleted, most "
-                                 "likely by a subscription update. Pick a new one: select a server "
-                                 "and use \"Set as subscription reference\".")
+            reason = QObject::tr("the reference server (id %1) no longer exists. Pick a new one; it may "
+                                 "belong to any group.")
                          .arg(referenceID);
             return false;
         }
 
-        QSemaphore finished;
-        testRunner_->runUrlTests({referenceID}, [&finished] { finished.release(); });
-        finished.acquire();
+        auto urlReported = std::make_shared<std::atomic<bool>>(false);
+        QSemaphore pingFinished;
+        testRunner_->runUrlTests(
+            {referenceID}, [&pingFinished] { pingFinished.release(); },
+            [urlReported, referenceID](const int profileID) {
+                if (profileID == referenceID) urlReported->store(true);
+            });
+        pingFinished.acquire();
 
-        const auto refreshed = dataManager->profilesRepo->GetProfile(referenceID);
-        if (refreshed != nullptr && refreshed->latency > 0) return true;
+        const auto afterPing = dataManager->profilesRepo->GetProfile(referenceID);
+        if (!urlReported->load()) {
+            reason = QObject::tr("the reference server could not be measured, so this run has no fresh "
+                                 "connection check to trust");
+            return false;
+        }
+        if (afterPing == nullptr || afterPing->latency <= 0) {
+            reason = QObject::tr("the reference server did not answer, so the connection itself is suspect");
+            const auto marker = makeMarker(QLatin1String(TestMarkerIDs::ReferencePreflight), referenceID,
+                                           false, reason);
+            dataManager->profilesRepo->SaveTestMarker(referenceID, marker);
+            return false;
+        }
 
-        // Everything downstream is measured against a working connection. If
-        // the reference is down, the likeliest explanation is that the local
-        // link is down - and running on would condemn the whole subscription
-        // for it. Refusing to run is the safe answer.
-        reason = QObject::tr("the reference server did not answer, so the connection itself is suspect");
-        return false;
+        // Ping alone does not establish a usable yardstick: a route can answer
+        // a tiny request and still be unable to carry the chained traffic. Use
+        // the ordinary simple-download endpoint and require a fresh measurement.
+        TestRunner::SpeedTestOptions speed;
+        speed.mode = TestConfig::SIMPLEDL;
+        auto speedReported = std::make_shared<std::atomic<bool>>(false);
+        QSemaphore speedFinished;
+        testRunner_->runSpeedTests(
+            {referenceID}, speed, [&speedFinished] { speedFinished.release(); },
+            [speedReported, referenceID](const int profileID) {
+                if (profileID == referenceID) speedReported->store(true);
+            });
+        speedFinished.acquire();
+
+        if (!speedReported->load()) {
+            reason = QObject::tr("the reference server answered ping, but its download speed could not "
+                                 "be measured; no stale speed result was accepted");
+            return false;
+        }
+        const auto afterSpeed = dataManager->profilesRepo->GetProfile(referenceID);
+        const bool hasThroughput = afterSpeed != nullptr &&
+                                   (afterSpeed->dl_bps > 0 || afterSpeed->ul_bps > 0);
+        if (!hasThroughput) {
+            reason = QObject::tr("the reference server answered ping but transferred no measurable data, "
+                                 "so it is not a working speed reference");
+            const auto marker = makeMarker(QLatin1String(TestMarkerIDs::ReferencePreflight), referenceID,
+                                           false, reason);
+            dataManager->profilesRepo->SaveTestMarker(referenceID, marker);
+            return false;
+        }
+
+        QList<QPair<int, ProfileTestMarker>> markers;
+        markers.append(qMakePair(referenceID,
+                                 makeMarker(QLatin1String(TestMarkerIDs::ReferencePreflight), referenceID,
+                                            true, {})));
+        markers.append(qMakePair(referenceID,
+                                 makeMarker(QLatin1String(TestMarkerIDs::ReferenceSpeed), referenceID,
+                                            true, {})));
+        dataManager->profilesRepo->SaveTestMarkersBatch(markers);
+        return true;
     }
 
     int PipelineRunner::ensureGroup(const std::shared_ptr<Group>& group, int Group::*field, const QString& suffix) {
@@ -282,47 +335,16 @@ namespace Configs {
         return parent != nullptr ? parent : group;
     }
 
-    void PipelineRunner::fileResults(const std::shared_ptr<Group>& group,
-                                     const std::shared_ptr<Group>& owner,
-                                     const std::shared_ptr<PipelinePlan>& plan,
+    void PipelineRunner::fileResults(const std::shared_ptr<Group>&,
+                                     const std::shared_ptr<Group>&,
+                                     const std::shared_ptr<PipelinePlan>&,
                                      PipelineReport& report,
                                      RejectFiler& filer,
-                                     const std::function<void(const QString&)>& log) {
-        if (!report.relocated.isEmpty()) {
-            moveProfiles(group, owner->chain_group_id, report.relocated);
-        }
-
-        // v2: through the filer, which skips whatever an earlier timing already
-        // filed. With reject_timing "end" - the default - this is still the one and
-        // only call, and it does exactly what the code here used to do inline.
+                                     const std::function<void(const QString&)>&) {
+        // Survivors, rejects and rescued candidates all remain in their source
+        // groups. Their markers, rather than auxiliary-group membership, are
+        // now the result of the run.
         filer.File(report.rejected, report.reasons);
-
-        if (report.survivors.isEmpty()) return;
-
-        // Only the pool files its survivors somewhere else. A subscription's
-        // group is the user's own list, and the code that refreshes it knows
-        // nothing about auxiliary groups - a server moved out would simply be
-        // downloaded back in on the next update, leaving one copy in each and a
-        // fresh duplicate after every run. The pool is different: it is machine
-        // -managed from end to end, and its refresh does know where its
-        // survivors went.
-        if (owner->id != dataManager->settingsRepo->pool_group_id) return;
-
-        // Survivors leave the group they were tested in. That is what makes the
-        // source group mean "not judged yet": whatever is left in the pool after
-        // a run is exactly what arrived since the last one, so re-running the
-        // plan on it tests the new arrivals and nothing else.
-        //
-        // A run on the survivors group itself is the case this must not disturb:
-        // there the destination is the group being run, moveProfiles sees it and
-        // does nothing, and the survivors simply stay where they are.
-        const int aliveID = ensureGroup(owner, &Group::alive_group_id, QObject::tr("alive"));
-        if (aliveID < 0 || aliveID == group->id) return;
-        moveProfiles(group, aliveID, report.survivors);
-        // A server that has just passed the whole plan is not serving a
-        // sentence, whatever an older run decided about it.
-        dataManager->poolSourcesRepo->ClearQuarantineBatch(report.survivors);
-        if (log) log(QObject::tr("Moved %1 surviving profiles to the alive group.").arg(report.survivors.size()));
     }
 
     PipelineReport PipelineRunner::Run(const std::shared_ptr<Group>& group,
@@ -340,11 +362,18 @@ namespace Configs {
             return report;
         }
 
+        if ((plan->delete_rejected || plan->blacklist_rejected) && log) {
+            log(QObject::tr("Legacy delete/blacklist options in this plan are ignored: testing keeps "
+                            "every address in place and records markers instead."));
+        }
+
         QString reason;
-        if (!referenceIsAlive(group, reason)) {
+        const bool referenceReady = referenceIsAlive(group, reason);
+        const bool cancelledDuringPreflight = stopRequested && stopRequested();
+        if (cancelledDuringPreflight || !referenceReady) {
             report.aborted = true;
-            report.abortReason = reason;
-            if (log) log(QObject::tr("Run cancelled: %1").arg(reason));
+            report.abortReason = cancelledDuringPreflight ? QObject::tr("cancelled") : reason;
+            if (log) log(QObject::tr("Run cancelled: %1").arg(report.abortReason));
             if (progress.finished) progress.finished();
             return report;
         }
@@ -356,22 +385,10 @@ namespace Configs {
         const auto owner = filingOwner(group);
         const bool isPool = (owner != nullptr && owner->id == dataManager->settingsRepo->pool_group_id);
 
-        // v2: when this run files what it rejects.
-        //
-        // "As soon as known" is the one mode that cannot be undone, and the only
-        // thing in the whole design that vouches for the connection being sound is
-        // the reference server. Without one, the mode is quietly the wrong tool, so
-        // it is downgraded to "after each stage" - which at least leaves the
-        // per-stage clean-sweep guard able to stop the run before the filing.
-        QString timing = RejectTiming::Sanitise(plan->reject_timing);
-        if (timing == RejectTiming::Immediate && group->reference_profile_id < 0) {
-            timing = RejectTiming::Stage;
-            if (log) {
-                log(QObject::tr("No reference server, so rejects are filed after each stage instead of "
-                                "as soon as they are known: immediate filing cannot be undone, and the "
-                                "reference is the only thing that vouches for the connection."));
-            }
-        }
+        // Legacy timing only controls when report rows are coalesced now. It has
+        // no destructive side effect; durable stage markers are committed after
+        // each trusted stage regardless of this setting.
+        const QString timing = RejectTiming::Sanitise(plan->reject_timing);
 
         RejectFiler filer(*this, group, owner, plan, report, log);
 
@@ -539,6 +556,9 @@ namespace Configs {
             // Before anything else touches the report: this stops the filer's thread
             // and flushes the tail, so from here on only this thread is writing.
             if (immediate != nullptr) immediate->Finish();
+            // The filtering update below removes rejected chains from this map;
+            // marker recording still needs their original candidate ids.
+            const QHash<int, int> markerChains = rescuedChains;
 
             PipelineReport::StageReport stageReport;
             stageReport.stageID = stage->id();
@@ -559,8 +579,9 @@ namespace Configs {
                 // rejected set is replaced rather than added to.
                 rejected = outcome.keep;
                 report.relocated += outcome.relocate;
+                const QSet<int> rescuedCandidates(outcome.relocate.begin(), outcome.relocate.end());
                 for (auto it = outcome.chainOf.constBegin(); it != outcome.chainOf.constEnd(); ++it) {
-                    rescuedChains.insert(it.value(), it.key());
+                    if (rescuedCandidates.contains(it.key())) rescuedChains.insert(it.value(), it.key());
                 }
             } else {
                 // Chains and plain survivors come back mixed; only the plain
@@ -573,20 +594,20 @@ namespace Configs {
                     if (!rescuedChains.contains(profileID)) alive.append(profileID);
                 }
                 rejected += outcome.reject;
-                QList<int> deadChains;
                 for (const int profileID : outcome.reject) {
                     const int candidateID = rescuedChains.value(profileID, -1);
                     if (candidateID < 0) continue;
                     rejected.removeAll(profileID);
                     rescuedChains.remove(profileID);
-                    deadChains.append(profileID);
                     report.relocated.removeAll(candidateID);
                     rejected.append(candidateID);
                     reasons.insert(candidateID, QObject::tr("through the reference: %1")
                                                     .arg(outcome.reasons.value(profileID)));
                     reasons.remove(profileID);
                 }
-                if (!deadChains.isEmpty()) dataManager->profilesRepo->BatchDeleteProfiles(deadChains);
+                // Failed helpers stay in the chain group with their markers;
+                // testing never deletes a profile. They are removed only from
+                // this run's later stages, not from the user's database.
             }
 
             // The stage found its own instrument broken. Nothing it decided can
@@ -659,8 +680,15 @@ namespace Configs {
                 break;
             }
 
-            // v2: the filing boundary. Held back while a rescue stage is still to
-            // come; otherwise everything rejected so far and not yet filed goes now.
+            // Only trusted, completed stage outcomes become durable markers.
+            // Guards above deliberately break before this point, so an outage or
+            // a broken service check cannot be persisted as a per-server verdict.
+            if (recordStageMarkers(stage->id(), outcome, rescue, markerChains) && progress.markersChanged) {
+                progress.markersChanged();
+            }
+
+            // The legacy filing boundary now records report entries only; the
+            // markers above are the verdict, and no profile is deleted or moved.
             if (timing != RejectTiming::End && !rescueStillToCome) {
                 filer.File(rejected, reasons);
             }

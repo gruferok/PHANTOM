@@ -6,10 +6,8 @@
 
 class QTableWidget;
 
-// Shows what a pipeline run did and offers to undo the part that removed
-// things. A filter that cannot be inspected or reversed is one nobody should
-// point at a subscription they depend on, so the report is part of the feature
-// rather than a nicety bolted on after it.
+// Shows the per-stage and per-profile outcome of a non-destructive run. All
+// listed profiles remain in their groups; the markers are the durable verdict.
 class DialogPipelineReport : public QDialog {
     Q_OBJECT
 
@@ -19,7 +17,6 @@ public:
 private:
     void buildStageTable(QTableWidget* table) const;
     void buildRejectedTable(QTableWidget* table) const;
-    void restoreSelected();
 
     Configs::PipelineReport report_;
     QTableWidget* rejectedTable_ = nullptr;

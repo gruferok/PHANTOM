@@ -6,6 +6,7 @@
 #include <QNetworkRequest>
 #include <QTimer>
 #include <QFile>
+#include <QSaveFile>
 #include <QApplication>
 #include <QMap>
 #include <QStringList>
@@ -171,7 +172,16 @@ namespace Configs_network {
     QString NetworkRequestHelper::DownloadAsset(const QString &url, const QString &fileName) {
         QNetworkRequest request;
         QNetworkAccessManager accessManager;
+        accessManager.setTransferTimeout(60000);
         request.setUrl(url);
+
+        const auto filePath = Configs::GetBasePath() + "/" + fileName;
+        QSaveFile output(filePath);
+        // Never fall back to truncating the installed asset in place. commit() below performs
+        // the replacement only after a complete response has reached the temporary file.
+        output.setDirectWriteFallback(false);
+        if (!output.open(QIODevice::WriteOnly)) return QObject::tr("Could not open file.");
+
         if (Configs::dataManager->settingsRepo->net_use_proxy || Configs::dataManager->settingsRepo->spmode_system_proxy) {
             if (Configs::dataManager->settingsRepo->started_id < 0) {
                 return QObject::tr("Request with proxy but no profile started.");
@@ -208,48 +218,61 @@ namespace Configs_network {
                 GetMainWindow()->UpdateDataView();
             });
         });
+
+        constexpr qint64 maxAssetBytes = 512LL * 1024 * 1024;
+        qint64 bytesWritten = 0;
+        QString writeError;
+        auto drainReply = [&] {
+            if (!writeError.isEmpty()) return;
+            while (_reply->bytesAvailable() > 0) {
+                const QByteArray chunk = _reply->read(1024 * 1024);
+                if (chunk.isEmpty()) break;
+                bytesWritten += chunk.size();
+                if (bytesWritten > maxAssetBytes) {
+                    writeError = QObject::tr("Download failed: response exceeds %1 bytes.").arg(maxAssetBytes);
+                    _reply->abort();
+                    return;
+                }
+                if (output.write(chunk) != chunk.size()) {
+                    writeError = QObject::tr("Could not write file.");
+                    _reply->abort();
+                    return;
+                }
+            }
+        };
+
         QEventLoop loop;
+        connect(_reply, &QNetworkReply::readyRead, &loop, drainReply);
         connect(_reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
         loop.exec();
+        drainReply(); // finished may be the last signal; do not leave its final bytes buffered
         runOnUiThread([=]
         {
             GetMainWindow()->setDownloadReport({}, false);
             GetMainWindow()->UpdateDataView(true);
         });
-        auto netErr = _reply->error();
+        const auto netErr = _reply->error();
         const QString netErrStr = _reply->errorString();
         const int httpStatus = _reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        const QByteArray body = _reply->readAll();
         _reply->deleteLater();
 
+        if (!writeError.isEmpty()) {
+            output.cancelWriting();
+            return writeError;
+        }
         if (netErr != QNetworkReply::NetworkError::NoError) {
+            output.cancelWriting();
             return netErrStr;
         }
-
         if (httpStatus != 0 && (httpStatus < 200 || httpStatus >= 300)) {
+            output.cancelWriting();
             return QObject::tr("Download failed: server returned HTTP status %1.").arg(httpStatus);
         }
-        if (body.isEmpty()) {
+        if (bytesWritten == 0) {
+            output.cancelWriting();
             return QObject::tr("Download failed: the server returned an empty response.");
         }
-
-        const auto filePath = Configs::GetBasePath() + "/" + fileName;
-        const auto tmpPath = filePath + ".tmp";
-        QFile tmp(tmpPath);
-        if (!tmp.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            return QObject::tr("Could not open file.");
-        }
-        if (tmp.write(body) != body.size() || !tmp.flush()) {
-            tmp.close();
-            tmp.remove();
-            return QObject::tr("Could not write file.");
-        }
-        tmp.close();
-        QFile::remove(filePath);
-        if (!tmp.rename(filePath)) {
-            tmp.remove();
-            return QObject::tr("Could not save downloaded file.");
-        }
+        if (!output.commit()) return QObject::tr("Could not save downloaded file.");
         return "";
     }
 

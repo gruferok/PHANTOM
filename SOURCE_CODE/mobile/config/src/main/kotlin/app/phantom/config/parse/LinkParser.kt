@@ -98,6 +98,20 @@ internal data class ParsedUrl(
     val fragment: String?,
 )
 
+private fun parsePort(value: String): Int? =
+    value.toIntOrNull()?.takeIf { it in 1..65535 }
+
+private fun isIpv6Literal(value: String): Boolean {
+    if (!value.contains(':')) return false
+    // A colon makes InetAddress parse a numeric IPv6 literal rather than perform a DNS hostname
+    // lookup. Do not use this helper for ordinary hostnames.
+    return try {
+        java.net.InetAddress.getByName(value) is java.net.Inet6Address
+    } catch (e: java.net.UnknownHostException) {
+        false
+    }
+}
+
 /** Minimal share-link parser: query values keep the first occurrence of a repeated key, like Qt's QUrlQuery. */
 internal fun parseUrl(link: String): ParsedUrl? {
     val schemeSep = link.indexOf("://")
@@ -134,23 +148,29 @@ internal fun parseUrl(link: String): ParsedUrl? {
     var host = hostPort
     var port: Int? = null
     if (host.startsWith("[")) {
-        // IPv6 literal, e.g. [::1]:443
+        // IPv6 literal, e.g. [::1]:443. A bracketed host must end at ']' or carry
+        // nothing after it except a valid port; silently accepting a malformed suffix
+        // used to turn a bad link into a connection to a different/default endpoint.
         val end = host.indexOf(']')
-        if (end > 0) {
-            val afterBracket = host.substring(end + 1)
-            host = host.substring(1, end)
-            if (afterBracket.startsWith(":")) port = afterBracket.substring(1).toIntOrNull()
+        if (end <= 1) return null
+        val afterBracket = host.substring(end + 1)
+        host = host.substring(1, end)
+        if (!isIpv6Literal(host)) return null
+        if (afterBracket.isNotEmpty()) {
+            if (!afterBracket.startsWith(":")) return null
+            port = parsePort(afterBracket.substring(1)) ?: return null
         }
     } else {
         val colonIdx = host.lastIndexOf(':')
         if (colonIdx >= 0) {
-            val p = host.substring(colonIdx + 1).toIntOrNull()
-            if (p != null) {
-                port = p
-                host = host.substring(0, colonIdx)
-            }
+            // IPv6 literals must be bracketed. More than one colon is not a host:port
+            // authority and accepting it produced nonsense hosts and ports.
+            if (host.indexOf(':') != colonIdx) return null
+            port = parsePort(host.substring(colonIdx + 1)) ?: return null
+            host = host.substring(0, colonIdx)
         }
     }
+    if (host.isEmpty() || host.contains('[') || host.contains(']') || host.any { it.isWhitespace() }) return null
 
     val query = LinkedHashMap<String, String>()
     if (rawQuery.isNotEmpty()) {

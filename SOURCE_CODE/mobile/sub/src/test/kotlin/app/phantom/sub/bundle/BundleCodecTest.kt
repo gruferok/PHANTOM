@@ -40,4 +40,27 @@ class BundleCodecTest {
         val padded = "phantom://bundle/" + payload + "=".repeat((4 - payload.length % 4) % 4)
         assertEquals(b, BundleCodec.decode(padded).getOrThrow())
     }
+
+    @Test fun malformedGzipReturnsFailureInsteadOfThrowing() {
+        val payload = java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString("this is not gzip".toByteArray(Charsets.UTF_8))
+        assertTrue(BundleCodec.decode("phantom://bundle/$payload").isFailure)
+    }
+
+    @Test fun gzipExpansionIsBounded() {
+        val compressed = java.io.ByteArrayOutputStream()
+        java.util.zip.GZIPOutputStream(compressed).use { output ->
+            output.write(ByteArray(MAX_BUNDLE_JSON_BYTES + 1))
+        }
+        val payload = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(compressed.toByteArray())
+        val result = BundleCodec.decode("phantom://bundle/$payload")
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull()?.message?.contains("exceeds") == true)
+    }
+
+    @Test fun rawJsonIsBoundedBeforeParsing() {
+        val result = BundleCodec.decode("x".repeat(MAX_BUNDLE_JSON_BYTES + 1))
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull()?.message?.contains("exceeds") == true)
+    }
 }

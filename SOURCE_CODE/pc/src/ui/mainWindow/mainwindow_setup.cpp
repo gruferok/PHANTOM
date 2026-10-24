@@ -5,6 +5,9 @@
 #include "include/ui/mainWindow/TestRunner.h"
 
 #include <QMenu>
+#include <QSet>
+
+#include <algorithm>
 
 #include "include/configs/sub/GroupUpdater.hpp"
 #include "include/configs/sub/RouteUpdater.hpp"
@@ -542,6 +545,13 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
             action.method = GroupSortMethod::ByName;
         } else if (logicalIndex == ProfilesTableModel::ColTestResult) {
             action.method = GroupSortMethod::ByTestResult;
+        } else if (logicalIndex == ProfilesTableModel::ColTestMarkers) {
+            action.method = GroupSortMethod::ByTestMarker;
+            if (const auto group = Configs::dataManager->groupsRepo->CurrentGroup()) {
+                action.marker_id = group->marker_sort_by.isEmpty()
+                                       ? QLatin1String(Configs::TestMarkerIDs::ReferenceSpeed)
+                                       : group->marker_sort_by;
+            }
         } else if (logicalIndex == ProfilesTableModel::ColTraffic) {
             action.method = GroupSortMethod::ByTraffic;
         } else {
@@ -550,6 +560,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
         runOnNewThread([=, this] {
             auto currGroup = Configs::dataManager->groupsRepo->CurrentGroup();
             if (currGroup == nullptr) return;
+            if (action.method == GroupSortMethod::ByTestMarker) currGroup->marker_sort_by = action.marker_id;
+            else currGroup->marker_sort_by.clear();
             if (!currGroup->SortProfiles(action)) {
                 runOnUiThread([=] {
                     MessageBoxWarning("Action already in progress", "A sort action is already in progress");
@@ -607,6 +619,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
             runOnNewThread([=, this] {
                 auto currGroup = Configs::dataManager->groupsRepo->CurrentGroup();
                 if (currGroup == nullptr) return;
+                currGroup->marker_sort_by.clear();
                 if (!currGroup->SortProfiles(action)) {
                     runOnUiThread([=] {
                         MessageBoxWarning("Action already in progress", "A sort action is already in progress");
@@ -682,6 +695,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
             runOnNewThread([=, this] {
                 auto currGroup = Configs::dataManager->groupsRepo->CurrentGroup();
                 if (currGroup == nullptr) return;
+                currGroup->marker_sort_by.clear();
                 if (!currGroup->SortProfiles(action)) {
                     runOnUiThread([=] {
                         MessageBoxWarning("Action already in progress", "A sort action is already in progress");
@@ -693,6 +707,68 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
                     refresh_proxy_list({}, true);
                     });
                 });
+            return;
+        }
+        if (columnIndex == ProfilesTableModel::ColTestMarkers) {
+            QMenu menu(this);
+            auto* sortByLabel = menu.addAction(tr("Sort by marker (live):"));
+            sortByLabel->setEnabled(false);
+
+            const auto addMarkerAction = [&](const QString& markerID, const QString& label) {
+                auto* action = menu.addAction(label);
+                action->setData(markerID);
+                action->setCheckable(true);
+                action->setChecked(group->marker_sort_by == markerID);
+            };
+            addMarkerAction(QLatin1String(Configs::TestMarkerIDs::ReferenceSpeed), tr("Reference speed"));
+
+            QSet<QString> stages;
+            const auto profiles = Configs::dataManager->profilesRepo->GetProfileBatch(group->Profiles());
+            for (const auto& profile : profiles) {
+                if (profile == nullptr) continue;
+                const auto markers = profile->TestMarkers();
+                for (auto it = markers.constBegin(); it != markers.constEnd(); ++it) stages.insert(it.key());
+            }
+            stages.remove(QLatin1String(Configs::TestMarkerIDs::ReferenceSpeed));
+            QStringList sortedStages(stages.begin(), stages.end());
+            std::sort(sortedStages.begin(), sortedStages.end(), [](const QString& a, const QString& b) {
+                return Configs::ProfileTestMarkerDisplayName(a).localeAwareCompare(
+                           Configs::ProfileTestMarkerDisplayName(b)) < 0;
+            });
+            for (const auto& stage : sortedStages) {
+                addMarkerAction(stage, Configs::ProfileTestMarkerDisplayName(stage));
+            }
+
+            menu.addSeparator();
+            auto* disable = menu.addAction(tr("Disable live marker sorting"));
+            disable->setData(QString());
+
+            auto* chosen = menu.exec(header->mapToGlobal(pos));
+            if (chosen == nullptr) return;
+            const QString markerID = chosen->data().toString();
+            group->marker_sort_by = markerID;
+            if (markerID.isEmpty()) {
+                refresh_proxy_list();
+                return;
+            }
+
+            GroupSortAction action;
+            action.method = GroupSortMethod::ByTestMarker;
+            action.marker_id = markerID;
+            const int groupID = group->id;
+            runOnNewThread([=, this] {
+                auto currGroup = Configs::dataManager->groupsRepo->GetGroup(groupID);
+                if (currGroup == nullptr) return;
+                currGroup->marker_sort_by = action.marker_id;
+                if (!currGroup->SortProfiles(action)) {
+                    runOnUiThread([=] {
+                        MessageBoxWarning("Action already in progress", "A sort action is already in progress");
+                    });
+                    return;
+                }
+                Configs::dataManager->groupsRepo->Save(currGroup);
+                runOnUiThread([=, this] { refresh_proxy_list({}, true); });
+            });
             return;
         }
         if (columnIndex == ProfilesTableModel::ColTraffic) {
@@ -726,6 +802,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
             runOnNewThread([=, this] {
                 auto currGroup = Configs::dataManager->groupsRepo->CurrentGroup();
                 if (currGroup == nullptr) return;
+                currGroup->marker_sort_by.clear();
                 if (!currGroup->SortProfiles(action)) {
                     runOnUiThread([=] {
                         MessageBoxWarning("Action already in progress", "A sort action is already in progress");
@@ -1093,6 +1170,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
         for (const auto &ent: ents) {
             ent->ClearTestResults();
         }
+        Configs::dataManager->profilesRepo->ClearTestMarkersBatch(entIDs);
         Configs::dataManager->profilesRepo->SaveBatch(ents);
         if (auto group = Configs::dataManager->groupsRepo->GetGroup(ents.first()->gid); group &&
             group->calculated_column_width.size() > ProfilesTableModel::ColTestResult)

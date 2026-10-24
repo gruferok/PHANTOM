@@ -887,11 +887,14 @@ namespace Subscription {
     // Identity first - it is what the diff and the blacklist trust - and the
     // exact name only when no identity matches, since providers rotate keys
     // and ports under an unchanged name far more often than the reverse.
-    void rebindReference(const std::shared_ptr<Configs::Group> &group, const ReferenceMemo &memo) {
+    void rebindReference(const std::shared_ptr<Configs::Group> &group, const int sourceGroupID,
+                         const ReferenceMemo &memo) {
         if (group == nullptr || memo.key.isEmpty()) return;
         if (Configs::dataManager->profilesRepo->GetProfile(group->reference_profile_id) != nullptr) return;
 
-        const auto profiles = Configs::dataManager->profilesRepo->GetProfileBatch(group->Profiles());
+        const auto source = Configs::dataManager->groupsRepo->GetGroup(sourceGroupID);
+        if (source == nullptr) return;
+        const auto profiles = Configs::dataManager->profilesRepo->GetProfileBatch(source->Profiles());
         int found = -1;
         for (const auto &ent : profiles) {
             if (ent == nullptr || ent->outbound == nullptr) continue;
@@ -970,24 +973,38 @@ namespace Subscription {
         // Only a group that really emptied makes "everything below is new" true.
         bool cleared = false;
 
-        // Before anything below can delete it.
-        const auto referenceMemo = rememberReference(group);
+        // Before anything below can delete a reference. With cross-group
+        // references, refreshing a donor group must rebind every group that
+        // borrowed one of its servers, not only the donor itself.
+        QHash<int, ReferenceMemo> referenceMemos;
+        if (group != nullptr) {
+            for (const int ownerID : Configs::dataManager->groupsRepo->GetAllGroupIds()) {
+                const auto owner = Configs::dataManager->groupsRepo->GetGroup(ownerID);
+                if (owner == nullptr || owner->reference_profile_id < 0) continue;
+                const auto reference = Configs::dataManager->profilesRepo->GetProfile(owner->reference_profile_id);
+                if (reference == nullptr || reference->gid != group->id) continue;
+                const auto memo = rememberReference(owner);
+                if (!memo.key.isEmpty()) referenceMemos.insert(ownerID, memo);
+            }
+        }
 
         if (group != nullptr) {
             group->sub_last_update = QDateTime::currentMSecsSinceEpoch() / 1000;
             group->info = sub_user_info;
             Configs::dataManager->groupsRepo->Save(group);
-            //
-            for (int i = 0; i < group->profiles.size(); i++) {
-                auto ent = Configs::dataManager->profilesRepo->GetProfile(group->profiles[i]);
+            // Work from one membership snapshot: marker sorting and UI updates
+            // may run while this refresh is being prepared.
+            const auto currentProfiles = group->Profiles();
+            for (int i = 0; i < currentProfiles.size(); i++) {
+                auto ent = Configs::dataManager->profilesRepo->GetProfile(currentProfiles[i]);
                 if (ent == nullptr || ent->type != "autoselector") continue;
-                sticky << qMakePair(i, group->profiles[i]);
-                stickyIDs.insert(group->profiles[i]);
+                sticky << qMakePair(i, currentProfiles[i]);
+                stickyIDs.insert(currentProfiles[i]);
             }
             if (Configs::dataManager->settingsRepo->sub_clear) {
                 MW_show_log(QObject::tr("Clearing servers..."));
                 QList<int> clear_ids;
-                for (int id : group->profiles) {
+                for (int id : currentProfiles) {
                     if (!stickyIDs.contains(id)) clear_ids << id;
                 }
                 const auto outcome = deleteProfiles(clear_ids);
@@ -1129,20 +1146,22 @@ namespace Subscription {
                     disturbed << oldEnt->id;
                 }
 
-                // sort according to order in remote
-                const auto previousOrder = group->profiles;
-                group->profiles.clear();
+                // Sort according to order in remote, then publish the complete
+                // list under the group lock rather than exposing a half rebuild.
+                const auto previousOrder = group->Profiles();
+                QList<int> updatedProfiles;
                 for (const auto &ent: rawUpdater->updated_order) {
                     auto it = supersededBy.find(ent.get());
                     if (it != supersededBy.end()) {
-                        group->profiles.append(it.value());
+                        updatedProfiles.append(it.value());
                     } else {
-                        group->profiles.append(ent->id);
+                        updatedProfiles.append(ent->id);
                     }
                 }
                 for (const auto &[position, id] : sticky) {
-                    group->profiles.insert(std::min<qsizetype>(position, group->profiles.size()), id);
+                    updatedProfiles.insert(std::min<qsizetype>(position, updatedProfiles.size()), id);
                 }
+                group->ReplaceProfiles(updatedProfiles);
                 Configs::dataManager->groupsRepo->Save(group);
 
                 // cleanup
@@ -1163,16 +1182,20 @@ namespace Subscription {
                 // Nothing rebuilds group->profiles from the rows; a survivor left
                 // out here is orphaned for good.
                 QString notice_kept;
+                auto keptProfiles = group->Profiles();
                 for (int id : outcome.kept) {
-                    if (group->HasProfile(id)) continue;
+                    if (keptProfiles.contains(id)) continue;
                     const auto position = previousOrder.indexOf(id);
-                    group->profiles.insert(position < 0 ? group->profiles.size()
-                                                        : std::min<qsizetype>(position, group->profiles.size()), id);
+                    keptProfiles.insert(position < 0 ? keptProfiles.size()
+                                                     : std::min<qsizetype>(position, keptProfiles.size()), id);
                     if (auto ent = Configs::dataManager->profilesRepo->GetProfile(id); ent != nullptr) {
                         notice_kept += "[=] " + ent->outbound->DisplayTypeAndName() + "\n";
                     }
                 }
-                if (!outcome.kept.isEmpty()) Configs::dataManager->groupsRepo->Save(group);
+                if (!outcome.kept.isEmpty()) {
+                    group->ReplaceProfiles(keptProfiles);
+                    Configs::dataManager->groupsRepo->Save(group);
+                }
 
                 change_text = "\n" + QObject::tr("Added %1 profiles:\n%2\nUpdated %3 profiles:\n%4\nDeleted %5 Profiles:\n%6")
                                          .arg(only_out.length())
@@ -1196,7 +1219,9 @@ namespace Subscription {
             }
 
             MW_show_log("<<<<<<<< " + QObject::tr("Change of %1:").arg(group->name) + "\n" + change_text);
-            rebindReference(group, referenceMemo);
+            for (auto it = referenceMemos.constBegin(); it != referenceMemos.constEnd(); ++it) {
+                rebindReference(Configs::dataManager->groupsRepo->GetGroup(it.key()), group->id, it.value());
+            }
             if (showDiff && Configs::dataManager->settingsRepo->sub_show_change_popup) {
                 // Manual refresh: surface the same diff in a popup, not just the log.
                 const auto diffTitle = QObject::tr("Change of %1").arg(group->name);

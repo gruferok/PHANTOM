@@ -9,9 +9,12 @@
 #include "include/ui/mainWindow/TestRunner.h"
 
 #include <QMutex>
+#include <QMutexLocker>
 #include <QSemaphore>
 #include <QSet>
 #include <QStringList>
+
+#include <memory>
 
 namespace Configs {
     namespace {
@@ -36,6 +39,12 @@ namespace Configs {
         // verdict, for the same reason a cancelled latency sweep is not one -
         // which is why only reported rows are judged at all (see verdictFor).
         constexpr qint64 kSpeedFailed = -1;
+
+        struct SweepState {
+            QMutex mutex;
+            QSet<int> decided;
+            int done = 0;
+        };
     } // namespace
 
     QString MinSpeedStage::displayName() const {
@@ -52,11 +61,13 @@ namespace Configs {
         if (minDlMbps <= 0 && minUlMbps <= 0) {
             result.note = QObject::tr("no floor is configured, so nothing was measured against one");
             result.keep = candidates;
+            for (const int profileID : candidates) result.undecided.insert(profileID);
             return result;
         }
 
         if (candidates.isEmpty() || ctx.testRunner == nullptr) {
             result.keep = candidates;
+            for (const int profileID : candidates) result.undecided.insert(profileID);
             return result;
         }
 
@@ -94,6 +105,7 @@ namespace Configs {
                               .arg(maxCandidates);
             if (ctx.log) ctx.log(QObject::tr("Speed floor skipped: %1.").arg(result.note));
             result.keep = candidates;
+            for (const int profileID : candidates) result.undecided.insert(profileID);
             return result;
         }
 
@@ -114,9 +126,7 @@ namespace Configs {
         // still being measured. The final lists below are still built from one
         // authoritative pass over every candidate, so a verdict reached here and a
         // verdict in the report can never disagree.
-        QMutex mu;
-        QSet<int> decided;
-        int done = 0;
+        auto sweep = std::make_shared<SweepState>();
         const int total = candidates.size();
 
         // Answers the one question for one profile, or an empty string for "keep".
@@ -126,7 +136,7 @@ namespace Configs {
         // a measured zero - a test that finished without error having moved no
         // data - and not "never measured". Reading it as the latter passed
         // exactly the servers that carry nothing at all.
-        const auto verdictFor = [&](const int profileID) -> QString {
+        const auto verdictFor = [minDlMbps, effectiveUlFloor, dlFloorBps, ulFloorBps](const int profileID) -> QString {
             const auto profile = dataManager->profilesRepo->GetProfile(profileID);
             // Gone from under us - a run filing as it goes may already have
             // deleted it. Nothing to judge and nothing to file.
@@ -151,21 +161,23 @@ namespace Configs {
             return {};
         };
 
+        const auto progress = ctx.progress;
+        const auto onRejected = ctx.onRejected;
         QSemaphore finished;
         ctx.testRunner->runSpeedTests(
             candidates, opts, [&finished] { finished.release(); },
-            [&](const int profileID) {
+            [sweep, progress, onRejected, verdictFor, total](const int profileID) {
                 int reported = 0;
                 {
-                    QMutexLocker lock(&mu);
-                    if (decided.contains(profileID)) return;
-                    decided.insert(profileID);
-                    reported = ++done;
+                    QMutexLocker lock(&sweep->mutex);
+                    if (sweep->decided.contains(profileID)) return;
+                    sweep->decided.insert(profileID);
+                    reported = ++sweep->done;
                 }
-                if (ctx.progress) ctx.progress(reported, total);
-                if (!ctx.onRejected) return;
+                if (progress) progress(reported, total);
+                if (!onRejected) return;
                 if (const auto reason = verdictFor(profileID); !reason.isEmpty()) {
-                    ctx.onRejected(profileID, reason);
+                    onRejected(profileID, reason);
                 }
             });
         // The sweep runs on threads of its own; waiting here is what keeps the
@@ -182,13 +194,14 @@ namespace Configs {
         // of what was measured now.
         QSet<int> measured;
         {
-            QMutexLocker lock(&mu);
-            measured = decided;
+            QMutexLocker lock(&sweep->mutex);
+            measured = sweep->decided;
         }
         int unmeasured = 0;
         for (const int profileID : candidates) {
             if (!measured.contains(profileID)) {
                 ++unmeasured;
+                result.undecided.insert(profileID);
                 result.keep.append(profileID);
                 continue;
             }

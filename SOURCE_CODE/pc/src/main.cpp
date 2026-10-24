@@ -422,7 +422,9 @@ int main(int argc, char* argv[]) {
 
     // QLocalServer
     QLocalServer server(qApp);
-    server.setSocketOptions(QLocalServer::WorldAccessOption);
+    // Launch hand-off is private to this desktop user; WorldAccessOption allowed other local
+    // users to inject phantom/file URLs into this process.
+    server.setSocketOptions(QLocalServer::UserAccessOption);
     if (!server.listen(serverName)) {
         qWarning() << "Failed to start QLocalServer! Error:" << server.errorString();
         Logging::Shutdown();
@@ -435,6 +437,8 @@ int main(int argc, char* argv[]) {
         // url per line. Only whole lines are handled as they arrive; the tail, which
         // carries no trailing newline, is flushed once the peer is done.
         auto pending = std::make_shared<QByteArray>();
+        auto oversized = std::make_shared<bool>(false);
+        constexpr qsizetype maxPayloadBytes = 1024 * 1024;
         auto handleLine = [](const QString &line) {
             if (line.startsWith("phantom://")) {
                 Deeplink_Submit(line);
@@ -442,8 +446,19 @@ int main(int argc, char* argv[]) {
                 LaunchFiles_Submit({QUrl(line).toLocalFile()});
             }
         };
-        auto readPayload = [s, pending, handleLine](bool last) {
-            pending->append(s->readAll());
+        auto readPayload = [s, pending, oversized, handleLine, maxPayloadBytes](bool last) {
+            if (*oversized) {
+                s->readAll();
+                return;
+            }
+            const QByteArray incoming = s->readAll();
+            if (incoming.size() > maxPayloadBytes - pending->size()) {
+                *oversized = true;
+                pending->clear();
+                s->abort();
+                return;
+            }
+            pending->append(incoming);
             while (true) {
                 const auto at = pending->indexOf('\n');
                 if (at < 0) break;

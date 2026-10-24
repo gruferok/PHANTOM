@@ -150,9 +150,9 @@ class ImportViewModel(
             is ImportUiState.RemoteRoutesConfirm -> {
                 // Skip URLs already imported: a retry after a partial failure must not duplicate
                 // the profiles that made it in before the error.
-                val known = routes.observeAll().first().mapNotNull { it.remoteUrl }.toSet()
+                val known = routes.observeAll().first().mapNotNull { it.remoteUrl }.toMutableSet()
                 for (entry in current.entries) {
-                    if (entry.url in known) continue
+                    if (!known.add(entry.url)) continue
                     val id = routes.insert(RouteProfileEntity(name = entry.name, route = RouteSpec(emptyList()), remoteUrl = entry.url, autoUpdate = true))
                     runCatching { updateRemoteRoute(id) }
                 }
@@ -171,16 +171,20 @@ class ImportViewModel(
     }
 
     private suspend fun applyServers(links: List<String>) {
-        val existingByKey = servers.observeAll().first().filter { it.subscriptionId == null }.associateBy { it.identityKey }
+        val existingByKey = servers.observeAll().first().filter { it.subscriptionId == null }.associateBy { it.identityKey }.toMutableMap()
         for (link in links) {
             val parsed = LinkParser.parse(link) as? ParseResult.Ok ?: continue
             val key = IdentityKey.of(parsed.spec)
             val existing = existingByKey[key]
-            if (existing != null) {
-                servers.update(existing.copy(name = parsed.spec.name, link = link, spec = parsed.spec))
+            val stored = if (existing != null) {
+                existing.copy(name = parsed.spec.name, link = link, spec = parsed.spec).also { servers.update(it) }
             } else {
-                servers.insert(ServerEntity(subscriptionId = null, name = parsed.spec.name, link = link, spec = parsed.spec, identityKey = key))
+                val entity = ServerEntity(subscriptionId = null, name = parsed.spec.name, link = link, spec = parsed.spec, identityKey = key)
+                entity.copy(id = servers.insert(entity))
             }
+            // The unique(subscriptionId, identityKey) SQLite index does not deduplicate NULL
+            // subscription ids, so repeated links in one paste must update this in-call map too.
+            existingByKey[key] = stored
         }
     }
 

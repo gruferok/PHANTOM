@@ -98,6 +98,23 @@ class RuleSetManagerTest {
         assertNotNull(dao.byName[realName]?.lastError)
     }
 
+    @Test fun oversizedDownloadDoesNotReplaceOldFile() = runTest {
+        val oldFile = tmp.newFile("$realName.srs")
+        oldFile.writeText("old-bytes")
+        val dao = FakeRuleSetFileDao(
+            mutableMapOf(realName to RuleSetFileEntity(name = realName, url = "https://old", localPath = oldFile.absolutePath, downloadedAt = 111L)),
+        )
+        server.enqueue(MockResponse().setBody("123456789").removeHeader("Content-Length"))
+        val manager = RuleSetManager(tmp.root, dao, redirectingClient(server), { null }, maxResponseBytes = 8)
+
+        val result = manager.ensure(listOf(realName))
+
+        assertTrue(result.isEmpty())
+        assertEquals("old-bytes", oldFile.readText())
+        assertNotNull(dao.byName[realName]?.lastError)
+        assertTrue(tmp.root.listFiles().orEmpty().none { it.name.endsWith(".tmp") })
+    }
+
     @Test fun unknownNameIsSkipped() = runTest {
         val dao = FakeRuleSetFileDao()
         val manager = RuleSetManager(tmp.root, dao, redirectingClient(server)) { null }

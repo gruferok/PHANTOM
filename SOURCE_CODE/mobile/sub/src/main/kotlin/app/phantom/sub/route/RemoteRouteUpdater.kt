@@ -1,8 +1,10 @@
 package app.phantom.sub.route
 
+import app.phantom.config.io.readBytesLimited
 import app.phantom.config.route.RouteSpec
 import app.phantom.data.repo.RouteRepo
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -20,9 +22,11 @@ import okhttp3.Request
  * editor (task 12/14) is expected to warn about that, not this class.
  */
 class RemoteRouteUpdater(
-    private val http: OkHttpClient,
+    http: OkHttpClient,
     private val repo: RouteRepo,
+    private val maxBodyBytes: Int = 16 * 1024 * 1024,
 ) {
+    private val http = http.newBuilder().callTimeout(20, TimeUnit.SECONDS).build()
     /** Returns the rule count of the profile after the update. */
     suspend fun update(profileId: Long): Result<Int> {
         val profile = repo.getById(profileId)
@@ -47,8 +51,13 @@ class RemoteRouteUpdater(
             val request = Request.Builder().url(url).build()
             http.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@use Result.failure(IOException("HTTP ${response.code}"))
-                val text = response.body?.string()
-                if (text.isNullOrEmpty()) Result.failure(IOException("empty response")) else Result.success(text)
+                val responseBody = response.body ?: return@use Result.failure(IOException("empty response"))
+                if (responseBody.contentLength() > maxBodyBytes) {
+                    return@use Result.failure(IOException("route profile exceeds $maxBodyBytes bytes"))
+                }
+                val bytes = responseBody.byteStream().use { it.readBytesLimited(maxBodyBytes) }
+                val text = bytes.toString(Charsets.UTF_8)
+                if (text.isEmpty()) Result.failure(IOException("empty response")) else Result.success(text)
             }
         } catch (e: IOException) {
             Result.failure(e)

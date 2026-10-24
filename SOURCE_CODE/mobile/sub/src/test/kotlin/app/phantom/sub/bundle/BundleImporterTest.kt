@@ -220,6 +220,60 @@ class BundleImporterTest {
         assertEquals(1, runner.runCount)
     }
 
+    @Test fun activeRouteIsPublishedAfterCommitNotInsideTransaction() = runTest {
+        var insideTransaction = false
+        val checkingRunner = object : TransactionRunner {
+            override suspend fun <T> run(block: suspend () -> T): T {
+                insideTransaction = true
+                return try {
+                    runner.run(block)
+                } finally {
+                    insideTransaction = false
+                }
+            }
+        }
+        var published = false
+        val importer = BundleImporter(identityRepo, subscriptionRepo, serverRepo, routeRepo, checkRepo, checkingRunner) { id ->
+            assertTrue("active route escaped the transaction before commit", !insideTransaction)
+            activeRouteId = id
+            published = true
+        }
+
+        importer.apply(fixture)
+
+        assertTrue(published)
+        assertTrue(activeRouteId != null)
+    }
+
+    @Test fun duplicateRouteNamesInOneBundleAreImportedOnce() = runTest {
+        val first = BundleRouteProfile(name = "Duplicate", final = "direct", rules = emptyList())
+        val second = BundleRouteProfile(name = "Duplicate", final = "proxy", rules = emptyList())
+        val bundle = Bundle(version = 1, exportedAt = "now", routeProfiles = listOf(first, second))
+
+        val preview = importer().apply(bundle)
+
+        assertEquals(1, routeRepo.byId.size)
+        assertEquals("direct", routeRepo.byId.values.single().route.final)
+        assertEquals(listOf("Duplicate"), preview.newRoutes)
+        assertTrue(preview.warnings.any { it.contains("Duplicate") })
+    }
+
+    @Test fun duplicateRuleServersInOneBundleAreImportedOnce() = runTest {
+        val link = "vless://uuid@example.com:443?type=tcp"
+        val bundle = Bundle(
+            version = 1,
+            exportedAt = "now",
+            servers = listOf(
+                BundleServer(key = "first", name = "One", link = link),
+                BundleServer(key = "second", name = "Two", link = link),
+            ),
+        )
+
+        importer().apply(bundle)
+
+        assertEquals(1, serverRepo.byId.size)
+    }
+
     @Test fun failureDuringApplyChecksRollsBackEverything() = runTest {
         // FakeTransactionRunner snapshots every fake repo before running the block and restores
         // them if it throws — the same all-or-nothing contract Room's withTransaction gives the
@@ -243,6 +297,7 @@ class BundleImporterTest {
         assertTrue(routeRepo.byId.isEmpty())
         assertTrue(serverRepo.byId.isEmpty())
         assertTrue(checkRepo.checks.isEmpty())
+        assertNull("a rolled-back route must not leak into DataStore", activeRouteId)
     }
 }
 

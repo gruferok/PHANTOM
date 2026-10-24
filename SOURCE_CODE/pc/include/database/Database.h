@@ -49,7 +49,8 @@ namespace Configs {
         [[nodiscard]] bool any() const { return profiles || routes || settings || icons; }
     };
 
-    // Max bound parameters per statement (SQLite default SQLITE_MAX_VARIABLE_NUMBER is 999).
+    // Bound-parameter budget for generated statements. The bundled SQLite 3.49 defaults to
+    // 32766 variables (older SQLite used 999); 1500 stays conservative and works with either.
     constexpr int BATCH_LIMIT_WRITE = 1500;
     constexpr int BATCH_LIMIT_READ = 4096;
     // Run WAL checkpoint after this many write operations (exec or batch chunk).

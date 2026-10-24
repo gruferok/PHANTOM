@@ -34,7 +34,7 @@ namespace Configs
 
     class Group {
     public:
-        QMutex mutex;
+        mutable QMutex mutex;
         int id = -1;
         bool archive = false;
         bool skip_auto_update = false;
@@ -97,6 +97,9 @@ namespace Configs
         trafficBy traffic_sort_by = trafficBy::total;
         typeBy type_sort_by = typeBy::byType;
         testShowItems test_items_to_show = testShowItems::all;
+        // Selected dynamic marker sort. Runtime UI state; markers themselves are
+        // persisted by ProfilesRepo. Empty means ordinary manual sorting.
+        QString marker_sort_by;
         // Memory only, not persisted. Pairs of (profileID, row as displayed).
         QList<std::pair<int, int>> selectedProfilesIdIdxPairs;
 
@@ -105,6 +108,10 @@ namespace Configs
         void clearCalculatedColumnWidth();
 
         [[nodiscard]] QList<int> Profiles() const;
+
+        // Atomically replace membership order (subscription refresh/deserialize).
+        // Duplicate ids are collapsed at their first position.
+        void ReplaceProfiles(const QList<int>& IDs);
 
         bool SortProfiles(GroupSortAction method);
 

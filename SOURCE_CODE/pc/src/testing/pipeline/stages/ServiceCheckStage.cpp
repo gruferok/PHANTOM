@@ -59,6 +59,7 @@ namespace Configs {
             result.note = QObject::tr("the stage is enabled but no check is selected");
             if (ctx.log) ctx.log(QObject::tr("Service checks skipped: %1.").arg(result.note));
             result.keep = candidates;
+            for (const int profileID : candidates) result.undecided.insert(profileID);
             return result;
         }
 
@@ -99,7 +100,10 @@ namespace Configs {
             while (ctx.pauseRequested && ctx.pauseRequested() && (!ctx.stopRequested || !ctx.stopRequested())) {
                 QThread::msleep(100);
             }
-            if (ctx.stopRequested && ctx.stopRequested()) break;
+            if (ctx.stopRequested && ctx.stopRequested()) {
+                for (const int profileID : surviving) result.undecided.insert(profileID);
+                break;
+            }
 
             const auto stored = dataManager->serviceChecksRepo->GetCheck(checkID);
             if (stored == nullptr) {
@@ -108,6 +112,7 @@ namespace Configs {
                 // everyone and report a clean run, which is indistinguishable
                 // from a stage that actually approved them.
                 ++missing;
+                for (const int profileID : surviving) result.undecided.insert(profileID);
                 continue;
             }
 
@@ -118,6 +123,7 @@ namespace Configs {
             const auto resolved = BrowserSession::Resolve(*stored, ctx.stopRequested);
             if (resolved.cancelled || stopped(ctx)) {
                 result.keep = candidates;
+                for (const int profileID : candidates) result.undecided.insert(profileID);
                 return result;
             }
             if (!resolved.error.isEmpty()) {
@@ -161,14 +167,14 @@ namespace Configs {
             // the same whichever timing the plan uses.
             std::function<void(int, const ServiceTestDriver::Outcome&)> immediate;
             if (ctx.onRejected) {
-                immediate = [&ctx, &check, rejectUnreachable](const int profileID,
-                                                              const ServiceTestDriver::Outcome& outcome) {
+                immediate = [onRejected = ctx.onRejected, check, rejectUnreachable](
+                                const int profileID, const ServiceTestDriver::Outcome& outcome) {
                     if (outcome.verdict == Verdict::RegionBlocked) {
-                        ctx.onRejected(profileID, QObject::tr("%1: region not supported").arg(check->name));
+                        onRejected(profileID, QObject::tr("%1: region not supported").arg(check->name));
                         return;
                     }
                     if (rejectUnreachable && outcome.verdict == Verdict::Unreachable) {
-                        ctx.onRejected(profileID, QObject::tr("%1: could not be reached").arg(check->name));
+                        onRejected(profileID, QObject::tr("%1: could not be reached").arg(check->name));
                     }
                 };
             }
@@ -193,6 +199,12 @@ namespace Configs {
 
             QList<int> stillGood;
             for (const int profileID : surviving) {
+                if (!outcomes.contains(profileID)) {
+                    ++notAsked;
+                    result.undecided.insert(profileID);
+                    stillGood.append(profileID);
+                    continue;
+                }
                 const auto outcome = outcomes.value(profileID);
 
                 if (outcome.verdict == Verdict::RegionBlocked) {
@@ -206,6 +218,7 @@ namespace Configs {
                         result.Reject(profileID, QObject::tr("%1: could not be reached").arg(check->name));
                         continue;
                     }
+                    result.undecided.insert(profileID);
                 }
                 if (outcome.status >= 400) {
                     result.Reject(profileID, QObject::tr("%1: check failed with HTTP status %2").arg(check->name).arg(outcome.status));
@@ -226,6 +239,7 @@ namespace Configs {
                 // has proved nothing, and proving nothing is not grounds to
                 // throw a server away.
                 if (outcome.verdict == Verdict::Unknown) {
+                    result.undecided.insert(profileID);
                     ++noVerdict;
                     ++undecided;
                     if (outcome.status == 200 || outcome.status == 0) {

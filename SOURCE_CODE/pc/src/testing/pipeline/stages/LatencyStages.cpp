@@ -4,7 +4,12 @@
 #include "include/global/Configs.hpp"
 #include "include/ui/mainWindow/TestRunner.h"
 
+#include <QMutex>
+#include <QMutexLocker>
 #include <QSemaphore>
+#include <QSet>
+
+#include <memory>
 
 namespace Configs {
     namespace {
@@ -31,6 +36,7 @@ namespace Configs {
         StageResult result;
         if (candidates.isEmpty() || ctx.testRunner == nullptr) {
             result.keep = candidates;
+            for (const int profileID : candidates) result.undecided.insert(profileID);
             return result;
         }
 
@@ -47,22 +53,39 @@ namespace Configs {
         // stopped but not joined, so one more result can land after this function
         // has returned, and the copy is what keeps that call from reading a
         // destroyed local. The runner's end of the callback tolerates it.
-        std::function<void(int)> immediate;
-        if (ctx.onRejected) {
-            immediate = [onRejected = ctx.onRejected](const int profileID) {
-                if (latencyOf(profileID) < 0) {
+        auto measuredMutex = std::make_shared<QMutex>();
+        auto measured = std::make_shared<QSet<int>>();
+        const auto onRejected = ctx.onRejected;
+        QSemaphore finished;
+        ctx.testRunner->runUrlTests(
+            candidates, [&finished] { finished.release(); },
+            [measuredMutex, measured, onRejected](const int profileID) {
+                {
+                    QMutexLocker lock(measuredMutex.get());
+                    measured->insert(profileID);
+                }
+                if (onRejected && latencyOf(profileID) < 0) {
                     onRejected(profileID, QObject::tr("no response on a direct probe"));
                 }
-            };
+            });
+        finished.acquire();
+        QSet<int> measuredSnapshot;
+        {
+            QMutexLocker lock(measuredMutex.get());
+            measuredSnapshot = *measured;
         }
 
-        QSemaphore finished;
-        ctx.testRunner->runUrlTests(candidates, [&finished] { finished.release(); }, immediate);
-        finished.acquire();
-
         for (const int profileID : candidates) {
+            // A result left by an earlier run is not evidence that this sweep
+            // reached the profile. Only onResult establishes freshness.
+            if (!measuredSnapshot.contains(profileID)) {
+                result.undecided.insert(profileID);
+                result.keep.append(profileID);
+                continue;
+            }
             const int latency = latencyOf(profileID);
             if (latency > 0 || latency == kLatencyUnmeasured) {
+                if (latency == kLatencyUnmeasured) result.undecided.insert(profileID);
                 result.keep.append(profileID);
                 continue;
             }
@@ -83,14 +106,16 @@ namespace Configs {
         if (ceiling <= 0) {
             result.note = QObject::tr("no ceiling is configured, so nothing was measured against one");
             result.keep = candidates;
+            for (const int profileID : candidates) result.undecided.insert(profileID);
             return result;
         }
 
         for (const int profileID : candidates) {
             const int latency = latencyOf(profileID);
-            // Unmeasured profiles pass: this stage judges speed, and it has no
-            // measurement to judge. Reachability was the previous stage's job.
+            // Unmeasured profiles pass the filter, but are not marked as having
+            // passed this test. Reachability was the previous stage's job.
             if (latency <= 0 || latency <= ceiling) {
+                if (latency <= 0) result.undecided.insert(profileID);
                 result.keep.append(profileID);
                 continue;
             }

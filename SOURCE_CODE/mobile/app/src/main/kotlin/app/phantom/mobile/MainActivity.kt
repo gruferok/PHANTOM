@@ -19,8 +19,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import app.phantom.config.io.readBytesLimited
 import app.phantom.mobile.nav.NavGraph
 import app.phantom.mobile.ui.theme.PhantomTheme
+import app.phantom.sub.bundle.MAX_BUNDLE_JSON_BYTES
 import app.phantom.service.PhantomVpnService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -158,6 +160,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun readUri(uri: android.net.Uri): String? = runCatching {
-        contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+        contentResolver.openInputStream(uri)?.use { input ->
+            input.readBytesLimited(MAX_BUNDLE_JSON_BYTES).toString(Charsets.UTF_8)
+        }
     }.getOrNull()
 }

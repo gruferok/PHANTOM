@@ -34,6 +34,10 @@ bool MainWindow::pipeline_request_stop() {
     if (!pipelineRunning.load()) return false;
     pipelineStop.store(true);
     pipelinePaused.store(false);
+    // Stage loops poll the flag, but a URL/speed sweep (including reference
+    // preflight) also needs its own cancellation or Stop waits for the whole
+    // network timeout before the flag is observed.
+    if (testRunner != nullptr) testRunner->stop();
     return true;
 }
 
@@ -118,6 +122,20 @@ void MainWindow::run_pipeline_for(const std::shared_ptr<Configs::Group> &group) 
         progress.advanced = [this](int done, int total) {
             dataViewHtmlGenerator_.setPipelineProgress(done, total);
             UpdateDataView();
+        };
+        progress.markersChanged = [this, group] {
+            // Called on the pipeline worker after a committed marker batch. If
+            // this group has a live marker sort selected, keep that ordering in
+            // effect as new results arrive instead of only redrawing the cells.
+            if (!group->marker_sort_by.isEmpty()) {
+                GroupSortAction action;
+                action.method = GroupSortMethod::ByTestMarker;
+                action.marker_id = group->marker_sort_by;
+                if (group->SortProfiles(action)) Configs::dataManager->groupsRepo->Save(group);
+            }
+            // The worker may have changed row order, so allow the model to
+            // replace its id list; a plain dataChanged would repaint the old order.
+            runOnUiThread([this] { refresh_proxy_list({}, true); });
         };
         progress.finished = [this] {
             dataViewHtmlGenerator_.clearPipeline();

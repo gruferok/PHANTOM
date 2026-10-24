@@ -27,6 +27,10 @@
 #include "include/configs/outbounds/xrayVless.h"
 
 #include "include/global/CountryHelper.hpp"
+#include "include/database/entities/ProfileTestMarker.h"
+
+#include <QHash>
+#include <QMutex>
 
 namespace Configs {
     class Profile {
@@ -68,6 +72,15 @@ namespace Configs {
         void SetLatency(int ms);
 
         [[nodiscard]] QString DisplayTestResult() const;
+
+        // Marker access is snapshot-based: pipeline workers may record a result
+        // while the table is painting another one.
+        [[nodiscard]] QHash<QString, ProfileTestMarker> TestMarkers() const;
+        [[nodiscard]] ProfileTestMarker TestMarker(const QString& stageID) const;
+        [[nodiscard]] bool HasTestMarker(const QString& stageID) const;
+        void SetTestMarker(const ProfileTestMarker& marker);
+        void ClearTestMarkers();
+        [[nodiscard]] QString DisplayTestMarkers() const;
 
         [[nodiscard]] QColor DisplayLatencyColor() const;
 
@@ -165,6 +178,10 @@ namespace Configs {
         [[nodiscard]] Configs::extracore *ExtraCore() const {
             return dynamic_cast<Configs::extracore *>(outbound.get());
         };
+
+    private:
+        mutable QMutex testMarkersMutex_;
+        QHash<QString, ProfileTestMarker> testMarkers_;
     };
     class ProfileFilter {
     public:

@@ -1,11 +1,13 @@
 package phantomcore
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 const directProbe = `{"outbound":{"type":"direct","tag":"p"}}`
@@ -66,6 +68,14 @@ func TestHttpProbeReturnsBodyAndHeaders(t *testing.T) {
 func TestUrlTestUnreachableIsError(t *testing.T) {
 	if _, err := UrlTest(directProbe, "http://127.0.0.1:1/", 1000); err == nil {
 		t.Fatal("expected an error for a closed port")
+	}
+}
+
+func TestProbeHTTPClientDoesNotRetainIdleConnections(t *testing.T) {
+	client := outboundHTTPClient(context.Background(), nil, time.Second)
+	transport, ok := client.Transport.(*http.Transport)
+	if !ok || !transport.DisableKeepAlives {
+		t.Fatal("throwaway probe clients must not retain idle sockets and goroutines")
 	}
 }
 

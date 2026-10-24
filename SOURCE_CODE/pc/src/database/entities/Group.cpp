@@ -3,14 +3,12 @@
 #include "include/database/ProfilesRepo.h"
 #include "include/global/Configs.hpp"
 
+#include <mutex>
+
 namespace Configs
 {
     void Group::clearCalculatedColumnWidth() {
         calculated_column_width.clear();
-    }
-
-    QList<int> Group::Profiles() const {
-        return profiles;
     }
 
     double bitrateToBps(const QString& str)
@@ -32,15 +30,40 @@ namespace Configs
     }
 
     bool Group::SortProfiles(GroupSortAction sortAction) {
-        if (!mutex.tryLock()) {
-            return false;
-        }
+        if (!mutex.tryLock()) return false;
+        std::unique_lock<QMutex> locker(mutex, std::adopt_lock);
         auto allProfs = dataManager->profilesRepo->GetProfileBatch(profiles); // to warm up the cache
         switch (sortAction.method) {
             case GroupSortMethod::Raw: {
                 break;
             }
             case GroupSortMethod::ById: {
+                break;
+            }
+            case GroupSortMethod::ByTestMarker: {
+                if (sortAction.marker_id.isEmpty()) break;
+                QHash<int, std::shared_ptr<Profile>> byID;
+                for (const auto& profile : allProfs) {
+                    if (profile != nullptr) byID.insert(profile->id, profile);
+                }
+                std::ranges::stable_sort(profiles, [&](const int a, const int b) {
+                    const auto profA = byID.value(a);
+                    const auto profB = byID.value(b);
+                    ProfileTestMarker markerA;
+                    ProfileTestMarker markerB;
+                    const ProfileTestMarker* aPtr = nullptr;
+                    const ProfileTestMarker* bPtr = nullptr;
+                    if (profA != nullptr && profA->HasTestMarker(sortAction.marker_id)) {
+                        markerA = profA->TestMarker(sortAction.marker_id);
+                        aPtr = &markerA;
+                    }
+                    if (profB != nullptr && profB->HasTestMarker(sortAction.marker_id)) {
+                        markerB = profB->TestMarker(sortAction.marker_id);
+                        bPtr = &markerB;
+                    }
+                    return CompareProfileTestMarkers(aPtr, bPtr, sortAction.marker_id,
+                                                     sortAction.descending) < 0;
+                });
                 break;
             }
             case GroupSortMethod::ByAddress:
@@ -110,79 +133,6 @@ namespace Configs
                 break;
             }
         }
-        mutex.unlock();
         return true;
-    }
-
-    bool Group::AddProfile(int ID)
-    {
-        QMutexLocker locker(&mutex);
-        if (HasProfile(ID))
-        {
-            return false;
-        }
-        profiles.append(ID);
-        return true;
-    }
-
-    bool Group::AddProfileBatch(const QList<int>& IDs) {
-        QSet<int> currentProfiles;
-        for (const auto& profileID : profiles) {
-            currentProfiles.insert(profileID);
-        }
-        QMutexLocker locker(&mutex);
-        for (auto profileID : IDs) {
-            if (!currentProfiles.contains(profileID)) {
-                profiles.append(profileID);
-            }
-        }
-        return true;
-    }
-
-    bool Group::RemoveProfile(int ID)
-    {
-        QMutexLocker locker(&mutex);
-        if (!HasProfile(ID)) return false;
-        profiles.removeAll(ID);
-        return true;
-    }
-
-    bool Group::RemoveProfileBatch(const QList<int>& IDs) {
-        QSet<int> toDel;
-        for (auto ID : IDs) {
-            toDel.insert(ID);
-        }
-        QList<int> newIDs;
-        QMutexLocker locker(&mutex);
-        for (auto inID : profiles) {
-            if (!toDel.contains(inID)) {
-                newIDs.append(inID);
-            }
-        }
-        profiles = newIDs;
-        return true;
-    }
-
-    bool Group::SwapProfiles(int idx1, int idx2)
-    {
-        QMutexLocker locker(&mutex);
-        if (profiles.size() <= idx1 || profiles.size() <= idx2) return false;
-        profiles.swapItemsAt(idx1, idx2);
-        return true;
-    }
-
-    bool Group::EmplaceProfile(int idx, int newIdx)
-    {
-        QMutexLocker locker(&mutex);
-        if (profiles.size() <= idx || profiles.size() <= newIdx) return false;
-        profiles.insert(newIdx+1, profiles[idx]);
-        if (idx < newIdx) profiles.remove(idx);
-        else profiles.remove(idx+1);
-        return true;
-    }
-
-    bool Group::HasProfile(int ID) const
-    {
-        return profiles.contains(ID);
     }
 }

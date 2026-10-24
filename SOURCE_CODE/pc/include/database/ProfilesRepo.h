@@ -34,6 +34,10 @@ namespace Configs {
 
         // Load profiles for given ids (one SELECT IN chunk). Does not touch identity map.
         std::map<int, std::shared_ptr<Profile>> loadProfilesByIdsChunk(const QList<int>& ids) const;
+
+        // Attach persisted pipeline outcomes without replacing the Profile's
+        // ordinary test fields. Called only for newly materialised profiles.
+        void loadTestMarkers(const QList<std::shared_ptr<Profile>>& profiles) const;
         
         // Create tables if they don't exist
         void createTables() const;
@@ -89,6 +93,14 @@ namespace Configs {
         // Save profile to database (manual save, like old Save() method)
         // Only saves if profile has a valid ID (id >= 0)
         bool Save(const std::shared_ptr<Profile>& profile);
+
+        // Atomically replace one stage outcome per entry. Profiles remain in
+        // their groups; these writes are the pipeline's non-destructive verdict.
+        bool SaveTestMarkersBatch(const QList<QPair<int, ProfileTestMarker>>& entries);
+        bool SaveTestMarker(int profileID, const ProfileTestMarker& marker) {
+            return SaveTestMarkersBatch({qMakePair(profileID, marker)});
+        }
+        void ClearTestMarkersBatch(const QList<int>& profileIDs);
 
         // Update only the traffic field of the profile in the database (no existence check, just UPDATE).
         bool SaveTraffic(const std::shared_ptr<Profile>& profile);

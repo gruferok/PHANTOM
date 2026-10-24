@@ -42,9 +42,9 @@ GroupPhantomSection::GroupPhantomSection(QWidget* parent, QBoxLayout* layout, QW
 
     reference_ = new QComboBox(box);
     reference_->setToolTip(QObject::tr(
-        "A server trusted to be reachable. Servers that answer nothing directly are retried through "
-        "it, and a run is cancelled outright if it stops answering - which usually means the local "
-        "connection is down, not that every server died at once."));
+        "A fixed server from any group, trusted to be reachable and fast enough to carry traffic. "
+        "Servers that answer nothing directly are retried through it. Every run checks both a fresh "
+        "ping and a real download through the reference before judging candidates."));
     form->addRow(QObject::tr("Reference server"), reference_);
 
     identity_ = new QComboBox(box);
@@ -179,26 +179,13 @@ void GroupPhantomSection::fillReference(const std::shared_ptr<Configs::Group>& g
         reference_->addItem(prefix.isEmpty() ? label : prefix + " · " + label, profileID);
     };
 
-    const int poolID = Configs::dataManager->settingsRepo->pool_group_id;
-    if (group->id != poolID) {
-        // A subscription's reference must be one of its own servers: borrowing
-        // one from another group would silently tie the two together.
-        for (const int profileID : group->Profiles()) offer(profileID, {});
-    } else {
-        // The pool is the deliberate exception, and the reason the setting
-        // exists. Its own servers are untrusted keys being sifted, so measuring
-        // them against one of themselves proves nothing; the yardstick is meant
-        // to come from a subscription you actually pay for. The pool and the
-        // groups it fills are therefore the only ones left out.
-        for (const int groupID : Configs::dataManager->groupsRepo->GetAllGroupIds()) {
-            if (groupID == poolID || groupID == group->chain_group_id ||
-                groupID == group->quarantine_group_id || groupID == group->alive_group_id) {
-                continue;
-            }
-            const auto candidate = Configs::dataManager->groupsRepo->GetGroup(groupID);
-            if (candidate == nullptr) continue;
-            for (const int profileID : candidate->Profiles()) offer(profileID, candidate->name);
-        }
+    // Any fixed server may be the yardstick, regardless of which group owns it.
+    // The group name is always shown, including for same-group entries, so a
+    // cross-group choice remains visible when the dialog is reopened.
+    for (const int groupID : Configs::dataManager->groupsRepo->GetAllGroupIds()) {
+        const auto candidate = Configs::dataManager->groupsRepo->GetGroup(groupID);
+        if (candidate == nullptr) continue;
+        for (const int profileID : candidate->Profiles()) offer(profileID, candidate->name);
     }
     selectByData(reference_, group->reference_profile_id);
 }

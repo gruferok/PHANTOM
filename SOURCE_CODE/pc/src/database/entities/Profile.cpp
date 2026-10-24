@@ -1,7 +1,11 @@
 #include <include/database/entities/Profile.h>
 
 #include <QJsonDocument>
+#include <QMutexLocker>
 #include <QSet>
+#include <QStringList>
+
+#include <algorithm>
 
 #include "include/database/GroupsRepo.h"
 #include "include/global/Configs.hpp"
@@ -29,6 +33,51 @@ namespace Configs
         // or a cleared row would still carry a rate the speed stage would judge.
         dl_bps = 0;
         ul_bps = 0;
+        // Persistent markers are cleared by ProfilesRepo::ClearTestMarkersBatch,
+        // which publishes the in-memory clear only after its transaction commits.
+    }
+
+    QHash<QString, ProfileTestMarker> Profile::TestMarkers() const {
+        QMutexLocker lock(&testMarkersMutex_);
+        return testMarkers_;
+    }
+
+    ProfileTestMarker Profile::TestMarker(const QString& stageID) const {
+        QMutexLocker lock(&testMarkersMutex_);
+        return testMarkers_.value(stageID);
+    }
+
+    bool Profile::HasTestMarker(const QString& stageID) const {
+        QMutexLocker lock(&testMarkersMutex_);
+        return testMarkers_.contains(stageID);
+    }
+
+    void Profile::SetTestMarker(const ProfileTestMarker& marker) {
+        if (marker.stage_id.isEmpty()) return;
+        QMutexLocker lock(&testMarkersMutex_);
+        testMarkers_.insert(marker.stage_id, marker);
+    }
+
+    void Profile::ClearTestMarkers() {
+        QMutexLocker lock(&testMarkersMutex_);
+        testMarkers_.clear();
+    }
+
+    QString Profile::DisplayTestMarkers() const {
+        const auto markers = TestMarkers();
+        auto stages = markers.keys();
+        std::sort(stages.begin(), stages.end());
+        QStringList parts;
+        for (const auto& stage : stages) {
+            const auto& marker = markers[stage];
+            QString part = QString(marker.passed ? QStringLiteral("✓ ") : QStringLiteral("✗ ")) +
+                           ProfileTestMarkerDisplayName(stage);
+            if (marker.latency_ms >= 0) part += QStringLiteral(" %1 ms").arg(marker.latency_ms);
+            if (marker.dl_bps >= 0) part += QStringLiteral(" ↓%1/s").arg(ReadableSize(marker.dl_bps));
+            if (marker.ul_bps >= 0) part += QStringLiteral(" ↑%1/s").arg(ReadableSize(marker.ul_bps));
+            parts.append(part);
+        }
+        return parts.join(QStringLiteral(" · "));
     }
 
     void Profile::SetLatency(int ms) {

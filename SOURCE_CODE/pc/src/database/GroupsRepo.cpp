@@ -127,7 +127,7 @@ namespace Configs {
         json["auto_update_at"] = group->auto_update_at;
         json["auto_update_last"] = static_cast<qint64>(group->auto_update_last);
         json["column_width"] = QListInt2QJsonArray(group->column_width);
-        json["profiles"] = QListInt2QJsonArray(group->profiles);
+        json["profiles"] = QListInt2QJsonArray(group->Profiles());
         json["scroll_last_profile"] = group->scroll_last_profile;
         json["test_sort_by"] = static_cast<int>(group->test_sort_by);
         json["traffic_sort_by"] = static_cast<int>(group->traffic_sort_by);
@@ -165,7 +165,7 @@ namespace Configs {
         group->auto_update_at = json["auto_update_at"].toString();
         group->auto_update_last = json["auto_update_last"].toVariant().toLongLong();
         group->column_width = QJsonArray2QListInt(json["column_width"].toArray());
-        group->profiles = QJsonArray2QListInt(json["profiles"].toArray());
+        group->ReplaceProfiles(QJsonArray2QListInt(json["profiles"].toArray()));
         group->scroll_last_profile = json["scroll_last_profile"].toInt(-1);
         group->test_sort_by = static_cast<testBy>(json["test_sort_by"].toInt(0));
         group->traffic_sort_by = static_cast<trafficBy>(json["traffic_sort_by"].toInt(0));
@@ -178,7 +178,7 @@ namespace Configs {
     void GroupsRepo::saveToDatabase(const Group* group, int id) const {
         // Serialize lists to JSON strings
         QJsonArray columnWidthArray = QListInt2QJsonArray(group->column_width);
-        QJsonArray profilesArray = QListInt2QJsonArray(group->profiles);
+        QJsonArray profilesArray = QListInt2QJsonArray(group->Profiles());
         
         QJsonDocument columnWidthDoc(columnWidthArray);
         QJsonDocument profilesDoc(profilesArray);

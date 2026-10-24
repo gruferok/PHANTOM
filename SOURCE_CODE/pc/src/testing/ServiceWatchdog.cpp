@@ -1,12 +1,8 @@
 #include "include/testing/ServiceWatchdog.h"
 
-#include "include/database/GroupRoles.h"
-#include "include/database/GroupsRepo.h"
-#include "include/database/PoolSourcesRepo.h"
 #include "include/database/ProfilesRepo.h"
 #include "include/database/ServiceChecksRepo.h"
 #include "include/database/SettingsRepo.h"
-#include "include/database/entities/Group.h"
 #include "include/database/entities/Profile.h"
 #include "include/database/entities/ServiceCheck.h"
 #include "include/global/Configs.hpp"
@@ -65,37 +61,16 @@ namespace Configs {
             if (log) log(QObject::tr("switched to \"%1\".").arg(best->name));
         }
 
-        // Files the refused server out of the group of servers that passed the
-        // plan, so the next config built does not offer it again.
-        //
-        // Only ever from a group that holds survivors. A server sitting in an
-        // ordinary subscription is one the user put there, and moving it out
-        // from under them because one service said no is not this function's
-        // decision to make.
-        void demote(const int profileID, const std::function<void(const QString&)>& log) {
-            const auto profile = dataManager->profilesRepo->GetProfile(profileID);
-            if (profile == nullptr) return;
-
-            const auto relation = RelationOf(profile->gid);
-            if (relation.role != GroupRole::Alive || relation.parentID < 0) return;
-
-            auto from = dataManager->groupsRepo->GetGroup(profile->gid);
-            auto parent = dataManager->groupsRepo->GetGroup(relation.parentID);
-            if (from == nullptr || parent == nullptr) return;
-            const int quarantineID = parent->quarantine_group_id;
-            if (quarantineID < 0) return;
-            auto quarantine = dataManager->groupsRepo->GetGroup(quarantineID);
-            if (quarantine == nullptr) return;
-
-            from->RemoveProfile(profileID);
-            quarantine->AddProfile(profileID);
-            profile->gid = quarantineID;
-            dataManager->profilesRepo->Save(profile);
-            dataManager->groupsRepo->Save(from);
-            dataManager->groupsRepo->Save(quarantine);
-            dataManager->poolSourcesRepo->MarkQuarantined(profileID, QDateTime::currentSecsSinceEpoch());
-
-            if (log) log(QObject::tr("moved it to \"%1\".").arg(quarantine->name));
+        // Watchdog verdicts use the same non-destructive marker model as the
+        // pipeline. Steering the live selector is enough to protect the current
+        // connection; the user's profile must not disappear into quarantine.
+        void recordOutcome(const int profileID, const QString& checkName, const bool passed) {
+            ProfileTestMarker marker;
+            marker.stage_id = QLatin1String(TestMarkerIDs::ServiceWatchdog);
+            marker.passed = passed;
+            marker.measured_at = QDateTime::currentSecsSinceEpoch();
+            if (!passed) marker.reason = QObject::tr("%1 reported this exit as region-blocked").arg(checkName);
+            dataManager->profilesRepo->SaveTestMarker(profileID, marker);
         }
     } // namespace
 
@@ -182,6 +157,10 @@ namespace Configs {
         // it probes far more often than this does and will have moved already -
         // and treating silence as a refusal here would quarantine a server for a
         // request that happened to time out.
+        if (outcome.verdict == QLatin1String(Verdict::Ok)) {
+            recordOutcome(view.selectedProfileID, check->name, true);
+            return;
+        }
         if (outcome.verdict != QLatin1String(Verdict::RegionBlocked)) return;
 
         if (log) {
@@ -194,7 +173,7 @@ namespace Configs {
             blockedTags.insert(view.selectedTag);
             blocked = blockedTags;
         }
-        demote(view.selectedProfileID, log);
+        recordOutcome(view.selectedProfileID, check->name, false);
         steerAway(view, blocked, log);
     }
 } // namespace Configs

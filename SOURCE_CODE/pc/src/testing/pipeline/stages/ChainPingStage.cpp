@@ -7,8 +7,12 @@
 #include "include/global/Configs.hpp"
 #include "include/ui/mainWindow/TestRunner.h"
 
+#include <QMutex>
+#include <QMutexLocker>
 #include <QSemaphore>
 #include <QSet>
+
+#include <memory>
 
 namespace Configs {
     namespace {
@@ -59,6 +63,7 @@ namespace Configs {
                                       "to route through");
             if (ctx.log) ctx.log(QObject::tr("Chained retry skipped: %1.").arg(result.note));
             result.keep = candidates;
+            for (const int candidateID : candidates) result.undecided.insert(candidateID);
             return result;
         }
 
@@ -67,7 +72,22 @@ namespace Configs {
             result.note = QObject::tr("no group is set to hold the chains this stage builds");
             if (ctx.log) ctx.log(QObject::tr("Chained retry skipped: %1.").arg(result.note));
             result.keep = candidates;
+            for (const int candidateID : candidates) result.undecided.insert(candidateID);
             return result;
+        }
+
+        // Reuse the helper for the same candidate/reference pair. Pipeline runs
+        // are non-destructive, so creating a fresh helper every time would both
+        // duplicate rows and make a stale latency look like a fresh measurement.
+        QHash<int, int> existingChains;
+        if (const auto chainGroup = dataManager->groupsRepo->GetGroup(chainGroupID)) {
+            const auto helpers = dataManager->profilesRepo->GetProfileBatch(chainGroup->Profiles());
+            for (const auto& helper : helpers) {
+                if (helper == nullptr || helper->type != QStringLiteral("chain")) continue;
+                const auto chain = helper->Chain();
+                if (chain == nullptr || chain->list.size() != 2 || chain->list[0] != referenceID) continue;
+                existingChains.insert(chain->list[1], helper->id);
+            }
         }
 
         // A chain profile per candidate, all probed in one sweep. Building them
@@ -75,51 +95,87 @@ namespace Configs {
         // meant to produce, and the failures are cheap to drop.
         QList<int> chainIDs;
         QHash<int, int> chainToCandidate;
+        QSet<int> visited;
         for (const int candidateID : candidates) {
             if (ctx.stopRequested && ctx.stopRequested()) break;
+            visited.insert(candidateID);
             const auto candidate = dataManager->profilesRepo->GetProfile(candidateID);
-            if (candidate == nullptr || candidate->outbound == nullptr) continue;
+            if (candidate == nullptr || candidate->outbound == nullptr) {
+                result.undecided.insert(candidateID);
+                continue;
+            }
             // A chain cannot be a hop in another chain, so an already-chained
             // profile has nothing to gain here.
-            if (candidate->type == "chain") continue;
+            if (candidate->type == "chain") {
+                result.undecided.insert(candidateID);
+                continue;
+            }
+
+            const int existingID = existingChains.value(candidateID, -1);
+            if (existingID >= 0) {
+                chainIDs.append(existingID);
+                chainToCandidate.insert(existingID, candidateID);
+                continue;
+            }
 
             auto chainProfile = makeChainProfile(candidateID, referenceID, candidate->outbound->name);
-            if (chainProfile == nullptr) continue;
-            if (!dataManager->profilesRepo->AddProfile(chainProfile, chainGroupID)) continue;
+            if (chainProfile == nullptr || !dataManager->profilesRepo->AddProfile(chainProfile, chainGroupID)) {
+                result.undecided.insert(candidateID);
+                continue;
+            }
 
             chainIDs.append(chainProfile->id);
             chainToCandidate.insert(chainProfile->id, candidateID);
         }
 
+        for (const int candidateID : candidates) {
+            if (!visited.contains(candidateID)) result.undecided.insert(candidateID);
+        }
+
         if (chainIDs.isEmpty()) {
             result.keep = candidates;
+            for (const int candidateID : candidates) result.undecided.insert(candidateID);
             return result;
         }
 
+        auto reportedMutex = std::make_shared<QMutex>();
+        auto reported = std::make_shared<QSet<int>>();
         QSemaphore finished;
-        ctx.testRunner->runUrlTests(chainIDs, [&finished] { finished.release(); });
+        ctx.testRunner->runUrlTests(
+            chainIDs, [&finished] { finished.release(); },
+            [reportedMutex, reported](const int chainID) {
+                QMutexLocker lock(reportedMutex.get());
+                reported->insert(chainID);
+            });
         finished.acquire();
+        QSet<int> reportedSnapshot;
+        {
+            QMutexLocker lock(reportedMutex.get());
+            reportedSnapshot = *reported;
+        }
 
         QList<int> rescued;
-        QList<int> deadChains;
         for (const int chainID : chainIDs) {
-            const auto chainProfile = dataManager->profilesRepo->GetProfile(chainID);
             const int candidateID = chainToCandidate.value(chainID, -1);
-            const bool answered = chainProfile != nullptr && chainProfile->latency > 0;
-
-            if (!answered) {
-                // The chain proved nothing, so it is noise. Removing it keeps
-                // the chain group meaning "these actually work".
-                deadChains.append(chainID);
+            if (candidateID < 0) continue;
+            const bool wasReported = reportedSnapshot.contains(chainID);
+            if (!wasReported) {
+                result.undecided.insert(candidateID);
                 continue;
             }
-            if (candidateID < 0) continue;
-            rescued.append(candidateID);
+
             result.chainOf.insert(candidateID, chainID);
+            const auto chainProfile = dataManager->profilesRepo->GetProfile(chainID);
+            const bool answered = chainProfile != nullptr && chainProfile->latency > 0;
+            if (!answered) {
+                result.reasons.insert(candidateID, QObject::tr("no response through the reference server"));
+                continue; // a fresh failure; the original is kept and marked failed
+            }
+
+            rescued.append(candidateID);
             result.Relocate(candidateID,
                             QObject::tr("reachable only through the reference server; a chain was created"));
         }
-        if (!deadChains.isEmpty()) dataManager->profilesRepo->BatchDeleteProfiles(deadChains);
 
         const QSet<int> rescuedSet(rescued.begin(), rescued.end());
         for (const int candidateID : candidates) {

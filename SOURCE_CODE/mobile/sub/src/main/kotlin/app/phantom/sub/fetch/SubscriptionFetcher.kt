@@ -1,5 +1,6 @@
 package app.phantom.sub.fetch
 
+import app.phantom.config.io.readBytesLimited
 import app.phantom.sub.identity.IdentityResolver
 import app.phantom.sub.identity.ResolvedIdentity
 import java.io.IOException
@@ -23,7 +24,11 @@ sealed interface FetchResult {
  * servers" — as does a malformed URL or a header OkHttp itself refuses to send (it only accepts
  * US-ASCII; [IdentityResolver] already filters that, this is defense in depth).
  */
-class SubscriptionFetcher(direct: OkHttpClient, viaProxy: OkHttpClient? = null) {
+class SubscriptionFetcher(
+    direct: OkHttpClient,
+    viaProxy: OkHttpClient? = null,
+    private val maxBodyBytes: Int = 16 * 1024 * 1024,
+) {
     private val direct = direct.newBuilder()
         .callTimeout(TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .addNetworkInterceptor(OmitUserAgentInterceptor)
@@ -54,7 +59,15 @@ class SubscriptionFetcher(direct: OkHttpClient, viaProxy: OkHttpClient? = null) 
 
         response.use { resp ->
             if (!resp.isSuccessful) return@withContext FetchResult.Error("HTTP ${resp.code}")
-            val body = resp.body?.string().orEmpty()
+            val responseBody = resp.body ?: return@withContext FetchResult.Error("empty body")
+            if (responseBody.contentLength() > maxBodyBytes) {
+                return@withContext FetchResult.Error("subscription exceeds $maxBodyBytes bytes")
+            }
+            val body = try {
+                responseBody.byteStream().use { it.readBytesLimited(maxBodyBytes) }.toString(Charsets.UTF_8)
+            } catch (e: IOException) {
+                return@withContext FetchResult.Error(e.message ?: "could not read response")
+            }
             if (body.isBlank()) return@withContext FetchResult.Error("empty body")
             if (looksLikeHtml(body)) return@withContext FetchResult.Error("subscription format isn't supported")
             val userInfo = resp.header("subscription-userinfo")?.let(::parseUserInfo)

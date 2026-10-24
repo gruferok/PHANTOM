@@ -57,4 +57,14 @@ class SubscriptionFetcherTest {
     @Test fun malformedUrlIsError() = runTest {
         assertTrue(fetcher.fetch("not a url", ResolvedIdentity(null, emptyList(), emptyList())) is FetchResult.Error)
     }
+
+    @Test fun oversizedBodyIsErrorEvenWithoutContentLength() = runTest {
+        server.enqueue(MockResponse().setBody("123456789").removeHeader("Content-Length"))
+        val limited = SubscriptionFetcher(OkHttpClient(), maxBodyBytes = 8)
+
+        val result = limited.fetch(server.url("/").toString(), ResolvedIdentity(null, emptyList(), emptyList()))
+
+        assertTrue(result is FetchResult.Error)
+        assertTrue((result as FetchResult.Error).message.contains("exceeds"))
+    }
 }

@@ -1,6 +1,8 @@
 package app.phantom.sub.bundle
 
+import app.phantom.config.io.readBytesLimited
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.util.Base64
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
@@ -11,6 +13,10 @@ import kotlinx.serialization.json.Json
 private const val SUPPORTED_VERSION = 1
 
 private const val DEEP_LINK_PREFIX = "phantom://bundle/"
+
+// A deep link can arrive from any exported VIEW intent. Keep a small compressed payload from
+// expanding without bound in memory; genuine PC exports are JSON documents far below this cap.
+const val MAX_BUNDLE_JSON_BYTES = 16 * 1024 * 1024
 
 /** Thrown (wrapped in [Result.failure]) when a bundle's `version` is newer than this app supports (spec 9.1). */
 class UnsupportedBundleVersionException(message: String) : Exception(message)
@@ -26,6 +32,11 @@ object BundleCodec {
     fun decode(text: String): Result<Bundle> {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return Result.failure(IllegalArgumentException("empty input"))
+        // Cap raw JSON and the still-encoded deep link before Base64 or the JSON parser allocates
+        // another full-size copy. UTF-8 needs at least one byte per JVM char, so this is conservative.
+        if (trimmed.length > MAX_BUNDLE_JSON_BYTES) {
+            return Result.failure(IOException("bundle exceeds $MAX_BUNDLE_JSON_BYTES bytes"))
+        }
         return try {
             val jsonText = if (trimmed.startsWith(DEEP_LINK_PREFIX, ignoreCase = true)) {
                 val payload = trimmed.substring(DEEP_LINK_PREFIX.length)
@@ -45,6 +56,10 @@ object BundleCodec {
             Result.failure(e)
         } catch (e: IllegalArgumentException) {
             Result.failure(e)
+        } catch (e: IOException) {
+            // GZIPInputStream reports malformed/truncated gzip with ZipException (an
+            // IOException), not with either of the exception types above.
+            Result.failure(e)
         }
     }
 
@@ -62,7 +77,9 @@ object BundleCodec {
     }
 
     private fun gunzip(bytes: ByteArray): String =
-        GZIPInputStream(bytes.inputStream()).use { it.readBytes().toString(Charsets.UTF_8) }
+        GZIPInputStream(bytes.inputStream()).use { input ->
+            input.readBytesLimited(MAX_BUNDLE_JSON_BYTES).toString(Charsets.UTF_8)
+        }
 }
 
 /**

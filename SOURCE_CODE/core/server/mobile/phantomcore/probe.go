@@ -374,6 +374,10 @@ func HttpProbe(probeJson string, requestJson string) (out string, err error) {
 func outboundHTTPClient(ctx context.Context, outbound adapter.Outbound, timeout time.Duration) *http.Client {
 	return &http.Client{
 		Transport: &http.Transport{
+			// Every probe builds and destroys a new client. Keeping an idle connection alive
+			// here leaves its goroutine and socket behind after the probe box is gone; a zero
+			// IdleConnTimeout on a custom Transport would otherwise keep it indefinitely.
+			DisableKeepAlives: true,
 			DialContext: func(_ context.Context, network string, addr string) (net.Conn, error) {
 				return outbound.DialContext(ctx, "tcp", metadata.ParseSocksaddr(addr))
 			},

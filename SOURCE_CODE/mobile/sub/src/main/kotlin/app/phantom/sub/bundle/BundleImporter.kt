@@ -55,13 +55,18 @@ class BundleImporter(
     suspend fun apply(b: Bundle): ImportPreview {
         val preview = buildPreview(b)
 
-        runner.run {
+        val activeRouteId = runner.run {
             val identityIdByKey = applyIdentities(b)
             applySubscriptions(b, identityIdByKey)
             val serverIdByKey = applyRuleServers(b)
-            applyRouteProfiles(b, serverIdByKey)
+            val activeRouteId = applyRouteProfiles(b, serverIdByKey)
             applyChecks(b)
+            activeRouteId
         }
+        // DataStore is not part of Room's transaction. Writing it from inside the block used to
+        // leave an active id behind when a later write rolled the whole import back, and could
+        // wake the VPN before the new route was visible. Publish it only after a successful commit.
+        activeRouteId?.let { setActiveRoute(it) }
 
         return preview
     }
@@ -78,6 +83,9 @@ class BundleImporter(
         b.serviceChecks.duplicatesBy { it.name }.forEach { (dup, _) ->
             warnings += "Проверка «${dup.name}» встречается в пакете дважды — взята первая"
         }
+        b.routeProfiles.duplicatesBy { it.name }.forEach { (dup, _) ->
+            warnings += "Профиль «${dup.name}» встречается в пакете дважды — взят первый"
+        }
 
         val newSubs = mutableListOf<String>()
         val replacedSubs = mutableListOf<String>()
@@ -87,7 +95,7 @@ class BundleImporter(
 
         val newRoutes = mutableListOf<String>()
         val replacedRoutes = mutableListOf<String>()
-        for (route in b.routeProfiles) {
+        for (route in b.uniqueRouteProfiles()) {
             if (route.name in existingRouteNames) replacedRoutes += route.name else newRoutes += route.name
         }
 
@@ -120,7 +128,7 @@ class BundleImporter(
 
     /** Upserts identities by name, returning the bundle `key` -> stored id map for [applySubscriptions]. */
     private suspend fun applyIdentities(b: Bundle): Map<String, Long> {
-        val existingByName = identityRepo.observeAll().first().associateBy { it.name }
+        val existingByName = identityRepo.observeAll().first().associateBy { it.name }.toMutableMap()
         val idByKey = mutableMapOf<String, Long>()
         for (identity in b.identities) {
             val entity = IdentityEntity(
@@ -134,12 +142,16 @@ class BundleImporter(
                 urlParams = identity.urlParams,
             )
             val existing = existingByName[identity.name]
-            idByKey[identity.key] = if (existing != null) {
-                identityRepo.update(entity.copy(id = existing.id))
-                existing.id
+            val stored = if (existing != null) {
+                entity.copy(id = existing.id).also { identityRepo.update(it) }
             } else {
-                identityRepo.insert(entity)
+                val id = identityRepo.insert(entity)
+                entity.copy(id = id)
             }
+            idByKey[identity.key] = stored.id
+            // Include rows inserted earlier in this same bundle, not only rows that existed
+            // before apply() started; duplicate names must update one identity, not create two.
+            existingByName[identity.name] = stored
         }
         return idByKey
     }
@@ -172,53 +184,55 @@ class BundleImporter(
         val existingByIdentityKey = serverRepo.observeAll().first()
             .filter { it.subscriptionId == null && it.fromRules }
             .associateBy { it.identityKey }
+            .toMutableMap()
         val idByKey = mutableMapOf<String, Long>()
         for (server in b.servers) {
             val parsed = LinkParser.parse(server.link)
             if (parsed !is ParseResult.Ok) continue
             val identityKey = IdentityKey.of(parsed.spec)
             val existing = existingByIdentityKey[identityKey]
-            idByKey[server.key] = if (existing != null) {
-                serverRepo.update(existing.copy(name = server.name, link = server.link, spec = parsed.spec))
-                existing.id
+            val stored = if (existing != null) {
+                existing.copy(name = server.name, link = server.link, spec = parsed.spec).also { serverRepo.update(it) }
             } else {
-                serverRepo.insert(
-                    ServerEntity(
-                        subscriptionId = null,
-                        name = server.name,
-                        link = server.link,
-                        spec = parsed.spec,
-                        identityKey = identityKey,
-                        fromRules = true,
-                    ),
+                val entity = ServerEntity(
+                    subscriptionId = null,
+                    name = server.name,
+                    link = server.link,
+                    spec = parsed.spec,
+                    identityKey = identityKey,
+                    fromRules = true,
                 )
+                entity.copy(id = serverRepo.insert(entity))
             }
+            idByKey[server.key] = stored.id
+            existingByIdentityKey[identityKey] = stored
         }
         return idByKey
     }
 
     /** Upserts route profiles by name, rewriting each rule's `server:<key>` outbound to
      * `server:<id>` (spec 9.1); a key this bundle didn't resolve a server for falls back to
-     * `proxy` (already warned about in [buildPreview]). Marks the one `active` profile, if any,
-     * active via [setActiveRoute]. */
-    private suspend fun applyRouteProfiles(b: Bundle, serverIdByKey: Map<String, Long>) {
-        val existingByName = routeRepo.observeAll().first().associateBy { it.name }
+     * `proxy` (already warned about in [buildPreview]). Returns the one `active` profile's id, if
+     * any, for [apply] to publish after the database transaction commits. */
+    private suspend fun applyRouteProfiles(b: Bundle, serverIdByKey: Map<String, Long>): Long? {
+        val existingByName = routeRepo.observeAll().first().associateBy { it.name }.toMutableMap()
         var activeId: Long? = null
-        for (route in b.routeProfiles) {
+        for (route in b.uniqueRouteProfiles()) {
             val rules = route.rules.map { it.resolveServerOutbound(serverIdByKey) }
             val spec = RouteSpec(rules = rules, final = route.final)
             val existing = existingByName[route.name]
-            val id = if (existing != null) {
+            val stored = if (existing != null) {
                 // Only the rules/final/skipped a bundle actually carries are replaced; an existing
                 // profile's own remoteUrl/autoUpdate (task 13 step 3) is left as the user set it.
-                routeRepo.update(existing.copy(route = spec, skipped = route.skipped))
-                existing.id
+                existing.copy(route = spec, skipped = route.skipped).also { routeRepo.update(it) }
             } else {
-                routeRepo.insert(RouteProfileEntity(name = route.name, route = spec, skipped = route.skipped))
+                val entity = RouteProfileEntity(name = route.name, route = spec, skipped = route.skipped)
+                entity.copy(id = routeRepo.insert(entity))
             }
-            if (route.active) activeId = id
+            existingByName[route.name] = stored
+            if (route.active) activeId = stored.id
         }
-        activeId?.let { setActiveRoute(it) }
+        return activeId
     }
 
     /** Upserts service checks by name, repairing known-false rules on the way in (spec 8) so a
@@ -251,6 +265,8 @@ class BundleImporter(
 private fun Bundle.uniqueSubscriptions(): List<BundleSubscription> = subscriptions.distinctBy { it.url }
 
 private fun Bundle.uniqueChecks(): List<BundleCheck> = serviceChecks.distinctBy { it.name }
+
+private fun Bundle.uniqueRouteProfiles(): List<BundleRouteProfile> = routeProfiles.distinctBy { it.name }
 
 /** Every item whose [key] an earlier item already has, paired with that earlier item. */
 private fun <T, K> List<T>.duplicatesBy(key: (T) -> K): List<Pair<T, T>> {

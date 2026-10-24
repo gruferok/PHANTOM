@@ -93,7 +93,7 @@ RouteItem::RouteItem(QWidget *parent, const std::shared_ptr<Configs::RouteProfil
         auto group = Configs::dataManager->groupsRepo->GetGroup(groupID);
         if (!group) continue;
         const QString prefix = "[" + group->name + "] ";
-        for (int profileID : group->profiles) {
+        for (int profileID : group->Profiles()) {
             const auto it = idToName.constFind(profileID);
             if (it == idToName.constEnd()) continue;
             outboundMap[outboundMap.size()] = profileID;

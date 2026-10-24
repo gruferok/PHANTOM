@@ -29,6 +29,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
+import app.phantom.config.io.readBytesLimited
 import app.phantom.mobile.AppDependencies
 import app.phantom.mobile.R
 import app.phantom.mobile.nav.Routes
@@ -40,6 +41,7 @@ import app.phantom.mobile.ui.theme.IconTile
 import app.phantom.mobile.ui.theme.InfoBanner
 import app.phantom.mobile.ui.theme.PhCard
 import app.phantom.mobile.ui.theme.PhIcons
+import app.phantom.sub.bundle.MAX_BUNDLE_JSON_BYTES
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -84,7 +86,11 @@ fun ImportScreen(
                 // Off the main thread (review finding): a large *.phantom file or a slow content
                 // provider (a cloud-backed picker) would otherwise block the frame this runs on.
                 val text = withContext(Dispatchers.IO) {
-                    runCatching { context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { r -> r.readText() } }.getOrNull()
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            input.readBytesLimited(MAX_BUNDLE_JSON_BYTES).toString(Charsets.UTF_8)
+                        }
+                    }.getOrNull()
                 }
                 text?.let { t -> vm.onText(t, onClassified = goToPreview) }
             }

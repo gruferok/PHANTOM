@@ -195,7 +195,10 @@ func (m *Manager) Close() error {
 func (m *Manager) Outbounds() []adapter.Outbound {
 	m.access.RLock()
 	defer m.access.RUnlock()
-	return m.outbounds
+	// Callers iterate this slice while hot swaps create and retire outbounds.
+	// Returning the manager's backing array would race those append/remove
+	// operations even though taking the slice itself was locked.
+	return append([]adapter.Outbound(nil), m.outbounds...)
 }
 
 func (m *Manager) Outbound(tag string) (adapter.Outbound, bool) {
@@ -221,6 +224,14 @@ func (m *Manager) Remove(tag string) error {
 	if !found {
 		return os.ErrInvalid
 	}
+	// Refuse before mutating either index. Deleting first used to turn a
+	// dependency-order mistake into a dangling detour and an unreachable,
+	// unclosed outbound; leaving it registered lets the retirement sweeper retry
+	// after the dependent has been removed.
+	dependBy := m.dependByTag[tag]
+	if len(dependBy) > 0 {
+		return E.New("outbound[", tag, "] is depended by ", strings.Join(dependBy, ", "))
+	}
 	delete(m.outboundByTag, tag)
 	index := common.Index(m.outbounds, func(it adapter.Outbound) bool {
 		return it == outbound
@@ -237,10 +248,6 @@ func (m *Manager) Remove(tag string) error {
 		} else {
 			m.defaultOutbound = nil
 		}
-	}
-	dependBy := m.dependByTag[tag]
-	if len(dependBy) > 0 {
-		return E.New("outbound[", tag, "] is depended by ", strings.Join(dependBy, ", "))
 	}
 	dependencies := outbound.Dependencies()
 	for _, dependency := range dependencies {

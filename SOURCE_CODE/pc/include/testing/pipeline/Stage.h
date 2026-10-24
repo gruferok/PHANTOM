@@ -3,6 +3,7 @@
 #include <QHash>
 #include <QJsonObject>
 #include <QList>
+#include <QSet>
 #include <QString>
 
 #include <functional>
@@ -20,9 +21,14 @@ namespace Configs {
     // trust it.
     struct StageResult {
         QList<int> keep;     // survives into the next stage
-        QList<int> reject;   // quarantined
-        QList<int> relocate; // moved to the chain group
+        QList<int> reject;   // failed this stage; kept in its original group
+        QList<int> relocate; // rescued through a newly built chain
         QHash<int, QString> reasons;
+
+        // No fresh verdict for these inputs. They may remain in `keep`, but the
+        // runner must leave their marker absent rather than writing a false pass.
+        // Rescue stages use candidate ids here, just as in keep/relocate.
+        QSet<int> undecided;
 
         // Why the stage decided nothing, when it decided nothing. A stage that
         // silently passes everything through looks identical in the report to

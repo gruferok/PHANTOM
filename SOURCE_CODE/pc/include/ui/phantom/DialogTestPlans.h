@@ -67,12 +67,6 @@ private:
 
     QListWidget* list_ = nullptr;
     QLineEdit* name_ = nullptr;
-    QCheckBox* deleteRejected_ = nullptr;
-    // v2: also ban rejected servers in the subscription they came from.
-    QCheckBox* blacklistRejected_ = nullptr;
-    // v2: when rejects are filed - at the end, after each stage, or as soon as
-    // each verdict is known.
-    QComboBox* rejectTiming_ = nullptr;
     // Which plan a group left on "Default plan" runs. Applied on the spot
     // rather than on close: it is a choice between plans, so leaving two of
     // them ticked while the dialog is open would be a state with no meaning.

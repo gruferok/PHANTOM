@@ -2525,6 +2525,11 @@ namespace Configs {
 
     bool IsValid(const std::shared_ptr<Profile>& ent)
     {
+        if (ent == nullptr)
+        {
+            MW_show_log("Null ent in validator");
+            return false;
+        }
         if (ent->type == "autoselector")
         {
             const auto plan = PlanAutoSelector(ent);

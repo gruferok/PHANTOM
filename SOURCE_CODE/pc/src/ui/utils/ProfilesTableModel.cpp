@@ -3,8 +3,10 @@
 #include "include/database/entities/Profile.h"
 #include "include/configs/common/Outbound.h"
 #include <QApplication>
+#include <QDateTime>
 #include <QMimeData>
 #include <QPalette>
+#include <QStringList>
 #include <algorithm>
 
 #include "include/database/GroupsRepo.h"
@@ -116,6 +118,7 @@ QVariant ProfilesTableModel::data(const QModelIndex &index, int role) const {
         case ColTestResult: return profile->DisplayTestResult();
         case ColTraffic: return profile->DisplayTraffic();
         case ColSource: return sourceNameFor(profileId);
+        case ColTestMarkers: return profile->DisplayTestMarkers();
         default: return {};
         }
     }
@@ -123,6 +126,25 @@ QVariant ProfilesTableModel::data(const QModelIndex &index, int role) const {
         if (index.column() == ColType && Configs::dataManager->settingsRepo->show_config_security
             && profile->outbound && profile->outbound->GetSecurity().isDangerous()) {
             return tr("This config's traffic is not properly protected.");
+        }
+        if (index.column() == ColTestMarkers) {
+            const auto markers = profile->TestMarkers();
+            auto stages = markers.keys();
+            std::sort(stages.begin(), stages.end());
+            QStringList lines;
+            for (const auto& stage : stages) {
+                const auto& marker = markers[stage];
+                QString line = QStringLiteral("%1 %2")
+                                   .arg(marker.passed ? QStringLiteral("✓") : QStringLiteral("✗"),
+                                        Configs::ProfileTestMarkerDisplayName(stage));
+                if (!marker.reason.isEmpty()) line += QStringLiteral(" — %1").arg(marker.reason);
+                if (marker.measured_at > 0) {
+                    line += QStringLiteral("\n%1")
+                                .arg(QDateTime::fromSecsSinceEpoch(marker.measured_at).toString(Qt::ISODate));
+                }
+                lines.append(line);
+            }
+            return lines.join(QStringLiteral("\n\n"));
         }
         return {};
     }
@@ -147,6 +169,7 @@ QVariant ProfilesTableModel::headerData(int section, Qt::Orientation orientation
         case ColTestResult: return tr("Test Result");
         case ColTraffic: return tr("Traffic");
         case ColSource: return tr("Source");
+        case ColTestMarkers: return tr("Test markers");
         default: return {};
         }
     }

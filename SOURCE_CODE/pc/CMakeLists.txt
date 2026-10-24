@@ -428,7 +428,9 @@ set(PROJECT_SOURCES
         include/database/entities/RouteRule.h
 
         src/database/entities/Profile.cpp
+        src/database/entities/ProfileTestMarker.cpp
         src/database/entities/Group.cpp
+        src/database/entities/GroupMembership.cpp
         src/database/entities/RouteProfile.cpp
         src/database/entities/RouteRule.cpp
         src/database/entities/SubIdentity.cpp
@@ -631,7 +633,7 @@ target_link_libraries(Throne PRIVATE
 qt_finalize_executable(Throne)
 
 # Unit tests (Qt Test). Off by default so the release build is untouched:
-#   cmake -DPHANTOM_BUILD_TESTS=ON ... && cmake --build <dir> --target MobileBundleTest
+#   cmake -DPHANTOM_BUILD_TESTS=ON ... && cmake --build <dir> --target GroupTest && ctest --test-dir <dir>
 option(PHANTOM_BUILD_TESTS "Build unit tests" OFF)
 if (PHANTOM_BUILD_TESTS)
     enable_testing()

@@ -40,4 +40,39 @@ class LinkParserTest {
         val s = (LinkParser.parse(res("trojan.txt").substringBefore('#') + "#" + long) as ParseResult.Ok).spec
         assertEquals(4000, s.name.length)
     }
+
+    @Test fun invalidPortsAreRejectedInsteadOfFallingBack() {
+        val invalid = listOf("0", "-1", "65536", "not-a-port", "")
+        for (port in invalid) {
+            val result = LinkParser.parse("vless://user@example.com:$port?type=tcp")
+            assertTrue("port '$port' must be rejected", result is ParseResult.Failed)
+        }
+        assertEquals(
+            65535,
+            (LinkParser.parse("vless://user@example.com:65535?type=tcp") as ParseResult.Ok).spec.port,
+        )
+    }
+
+    @Test fun ipv6AuthorityMustBeWellFormed() {
+        val valid = LinkParser.parse("vless://user@[2001:db8::1]:443?type=tcp") as ParseResult.Ok
+        assertEquals("2001:db8::1", valid.spec.address)
+        assertTrue(LinkParser.parse("vless://user@2001:db8::1:443?type=tcp") is ParseResult.Failed)
+        assertTrue(LinkParser.parse("vless://user@[2001:db8::1]junk?type=tcp") is ParseResult.Failed)
+        assertTrue(LinkParser.parse("vless://user@[example.com]:443?type=tcp") is ParseResult.Failed)
+        assertTrue(LinkParser.parse("vless://user@[2001:db8:::1]:443?type=tcp") is ParseResult.Failed)
+    }
+
+    @Test fun vmessFragmentIsNotPartOfBase64() {
+        val json = """{"id":"uuid","add":"example.com","port":"443","ps":"fragment-safe"}"""
+        val encoded = java.util.Base64.getEncoder().encodeToString(json.toByteArray(Charsets.UTF_8))
+        val parsed = LinkParser.parse("vmess://$encoded#display-name") as ParseResult.Ok
+        assertEquals("fragment-safe", parsed.spec.name)
+        assertEquals(443, parsed.spec.port)
+    }
+
+    @Test fun vmessRejectsOutOfRangePort() {
+        val json = """{"id":"uuid","add":"example.com","port":"70000"}"""
+        val encoded = java.util.Base64.getEncoder().encodeToString(json.toByteArray(Charsets.UTF_8))
+        assertTrue(LinkParser.parse("vmess://$encoded") is ParseResult.Failed)
+    }
 }

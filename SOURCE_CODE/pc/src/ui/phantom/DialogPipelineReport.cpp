@@ -1,6 +1,5 @@
 #include "include/ui/phantom/DialogPipelineReport.h"
 
-#include "include/database/GroupsRepo.h"
 #include "include/database/ProfilesRepo.h"
 #include "include/database/entities/Group.h"
 #include "include/global/Configs.hpp"
@@ -9,7 +8,6 @@
 #include <QDialogButtonBox>
 #include <QHeaderView>
 #include <QLabel>
-#include <QPushButton>
 #include <QTableWidget>
 #include <QVBoxLayout>
 
@@ -37,33 +35,20 @@ DialogPipelineReport::DialogPipelineReport(const Configs::PipelineReport& report
     auto* layout = new QVBoxLayout(this);
 
     if (report_.aborted) {
-        // v2: with rejects filed as the run goes, "nothing was moved" is only true
-        // when nothing had been filed yet - and saying it anyway would be the one
-        // sentence in the report that could not be trusted.
-        // A guard stop is the run refusing its own result, not a cancel; the
-        // banner says which, so the reader knows whether to fix the connection
-        // or simply run again.
-        QString text;
-        if (report_.stoppedByGuard) {
-            text = report_.alreadyFiled > 0
-                       ? tr("Run stopped: %1 %2 profiles had already been filed and were not put back.")
-                             .arg(report_.abortReason)
-                             .arg(report_.alreadyFiled)
-                       : tr("Run stopped: %1").arg(report_.abortReason);
-        } else {
-            text = report_.alreadyFiled > 0
-                       ? tr("Run cancelled: %1. %2 profiles had already been filed and were not put back.")
-                             .arg(report_.abortReason)
-                             .arg(report_.alreadyFiled)
-                       : tr("Run cancelled: %1. Nothing was moved or deleted.").arg(report_.abortReason);
-        }
+        // A guard stop is the run refusing its own result, not a cancel. Either
+        // way the non-destructive guarantee is the same and can be stated plainly.
+        const QString text = report_.stoppedByGuard
+                                 ? tr("Run stopped: %1 No profiles were moved or deleted.")
+                                       .arg(report_.abortReason)
+                                 : tr("Run cancelled: %1. No profiles were moved or deleted.")
+                                       .arg(report_.abortReason);
         auto* banner = new QLabel(text, this);
         banner->setWordWrap(true);
         layout->addWidget(banner);
     }
 
     auto* summary = new QLabel(
-        tr("%1 in · %2 passed · %3 quarantined · %4 moved to the chain group")
+        tr("%1 in · %2 passed · %3 failed · %4 rescued through the reference")
             .arg(report_.totalReceived())
             .arg(report_.survivors.size())
             .arg(report_.rejected.size())
@@ -71,36 +56,16 @@ DialogPipelineReport::DialogPipelineReport(const Configs::PipelineReport& report
         this);
     layout->addWidget(summary);
 
-    // Where the survivors went, by name. "Passed" alone left the user to guess
-    // which of the several groups now holds them - and after a run they are no
-    // longer in the group the run started from.
-    if (report_.aliveGroupID >= 0 && report_.aliveGroupID != report_.sourceGroupID &&
-        !report_.survivors.isEmpty()) {
-        if (const auto alive = Configs::dataManager->groupsRepo->GetGroup(report_.aliveGroupID);
-            alive != nullptr) {
-            auto* destination = new QLabel(tr("Survivors were moved to \"%1\".").arg(alive->name), this);
-            destination->setWordWrap(true);
-            layout->addWidget(destination);
-        }
-    }
-
     auto* stageTable = new QTableWidget(this);
     buildStageTable(stageTable);
     layout->addWidget(stageTable);
 
-    layout->addWidget(new QLabel(tr("Removed profiles and why:"), this));
+    layout->addWidget(new QLabel(tr("Failed profiles and why (all kept in place):"), this));
     rejectedTable_ = new QTableWidget(this);
     buildRejectedTable(rejectedTable_);
     layout->addWidget(rejectedTable_, 1);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
-    // Only offered when there is somewhere to restore from: with
-    // delete_rejected set, the profiles are gone and pretending otherwise
-    // would be worse than not offering.
-    if (report_.quarantineGroupID >= 0 && !report_.rejected.isEmpty()) {
-        auto* restore = buttons->addButton(tr("Restore selected"), QDialogButtonBox::ActionRole);
-        connect(restore, &QPushButton::clicked, this, &DialogPipelineReport::restoreSelected);
-    }
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     layout->addWidget(buttons);
 }
@@ -108,7 +73,7 @@ DialogPipelineReport::DialogPipelineReport(const Configs::PipelineReport& report
 void DialogPipelineReport::buildStageTable(QTableWidget* table) const {
     table->setColumnCount(6);
     table->setHorizontalHeaderLabels(
-        {tr("Stage"), tr("In"), tr("Kept"), tr("Removed"), tr("Chained"), tr("Note")});
+        {tr("Stage"), tr("In"), tr("Kept"), tr("Failed"), tr("Rescued"), tr("Note")});
     table->setRowCount(static_cast<int>(report_.stages.size()));
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setSelectionMode(QAbstractItemView::NoSelection);
@@ -147,7 +112,7 @@ void DialogPipelineReport::buildRejectedTable(QTableWidget* table) const {
     // beside it. With three reject timings and an optional ban, "removed" on its
     // own no longer says what actually happened to the row.
     table->setColumnCount(3);
-    table->setHorizontalHeaderLabels({tr("Profile"), tr("Reason"), tr("Where")});
+    table->setHorizontalHeaderLabels({tr("Profile"), tr("Reason"), tr("Disposition")});
     table->setRowCount(static_cast<int>(report_.rejected.size()));
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -166,34 +131,4 @@ void DialogPipelineReport::buildRejectedTable(QTableWidget* table) const {
         table->setItem(row, 2, readOnlyItem(report_.destinations.value(profileID)));
         ++row;
     }
-}
-
-void DialogPipelineReport::restoreSelected() {
-    auto source = Configs::dataManager->groupsRepo->GetGroup(report_.sourceGroupID);
-    auto quarantine = Configs::dataManager->groupsRepo->GetGroup(report_.quarantineGroupID);
-    if (source == nullptr || quarantine == nullptr) return;
-
-    QList<int> restored;
-    for (const auto* item : rejectedTable_->selectedItems()) {
-        if (item->column() != 0) continue;
-        const int profileID = item->data(Qt::UserRole).toInt();
-        auto profile = Configs::dataManager->profilesRepo->GetProfile(profileID);
-        if (profile == nullptr) continue;
-
-        quarantine->RemoveProfile(profileID);
-        source->AddProfile(profileID);
-        profile->gid = source->id;
-        Configs::dataManager->profilesRepo->Save(profile);
-        restored.append(profileID);
-    }
-    if (restored.isEmpty()) return;
-
-    Configs::dataManager->groupsRepo->Save(quarantine);
-    Configs::dataManager->groupsRepo->Save(source);
-
-    // Rows for restored profiles would otherwise still offer to restore them a
-    // second time, which would move nothing and look broken.
-    for (const int profileID : restored) report_.rejected.removeAll(profileID);
-    buildRejectedTable(rejectedTable_);
-    MW_show_log(tr("[pipeline] Restored %1 profiles from quarantine.").arg(restored.size()));
 }

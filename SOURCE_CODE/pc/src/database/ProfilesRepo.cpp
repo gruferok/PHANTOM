@@ -2,6 +2,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
+#include <QSet>
 #include <map>
 #include <string>
 
@@ -56,6 +57,26 @@ namespace Configs {
         }
 
         db.exec("CREATE INDEX IF NOT EXISTS idx_profiles_name ON profiles(name)");
+
+        // One durable outcome per profile and pipeline stage. Keeping this
+        // separate from profiles leaves the hot batch-insert format unchanged
+        // and makes manual profile deletion clean up its markers by cascade.
+        db.exec(R"(
+            CREATE TABLE IF NOT EXISTS profile_test_markers (
+                profile_id INTEGER NOT NULL,
+                stage_id TEXT NOT NULL,
+                passed INTEGER NOT NULL,
+                measured_at INTEGER NOT NULL DEFAULT 0,
+                reason TEXT NOT NULL DEFAULT '',
+                latency_ms INTEGER NOT NULL DEFAULT -1,
+                dl_bps INTEGER NOT NULL DEFAULT -1,
+                ul_bps INTEGER NOT NULL DEFAULT -1,
+                PRIMARY KEY(profile_id, stage_id),
+                FOREIGN KEY(profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+            )
+        )");
+        db.exec("CREATE INDEX IF NOT EXISTS idx_profile_test_markers_stage "
+                "ON profile_test_markers(stage_id, passed)");
     }
 
     bool ProfilesRepo::profilesColumnExists(const char* columnName) const {
@@ -204,6 +225,44 @@ namespace Configs {
         return profileFromJson(json);
     }
 
+    void ProfilesRepo::loadTestMarkers(const QList<std::shared_ptr<Profile>>& profiles) const {
+        QHash<int, std::shared_ptr<Profile>> byID;
+        QList<int> ids;
+        for (const auto& profile : profiles) {
+            if (profile == nullptr || profile->id < 0) continue;
+            byID.insert(profile->id, profile);
+            ids.append(profile->id);
+        }
+
+        for (int off = 0; off < ids.size(); off += Configs::BATCH_LIMIT_READ) {
+            const int end = std::min(off + Configs::BATCH_LIMIT_READ, static_cast<int>(ids.size()));
+            const auto chunk = ids.sliced(off, end - off);
+            QString idList;
+            for (const int id : chunk) {
+                if (!idList.isEmpty()) idList += QStringLiteral(",");
+                idList += QString::number(id);
+            }
+            if (idList.isEmpty()) continue;
+            auto query = db.query(
+                "SELECT profile_id, stage_id, passed, measured_at, reason, latency_ms, dl_bps, ul_bps "
+                "FROM profile_test_markers WHERE profile_id IN (" + idList.toStdString() + ")");
+            if (!query) continue;
+            while (query->executeStep()) {
+                const auto profile = byID.value(query->getColumn(0).getInt());
+                if (profile == nullptr) continue;
+                ProfileTestMarker marker;
+                marker.stage_id = QString::fromStdString(query->getColumn(1).getText());
+                marker.passed = query->getColumn(2).getInt() != 0;
+                marker.measured_at = static_cast<qint64>(query->getColumn(3).getInt64());
+                marker.reason = QString::fromStdString(query->getColumn(4).getText());
+                marker.latency_ms = static_cast<qint64>(query->getColumn(5).getInt64());
+                marker.dl_bps = static_cast<qint64>(query->getColumn(6).getInt64());
+                marker.ul_bps = static_cast<qint64>(query->getColumn(7).getInt64());
+                profile->SetTestMarker(marker);
+            }
+        }
+    }
+
     std::shared_ptr<Profile> ProfilesRepo::loadFromDatabase(int id) const {
         auto query = db.query(R"(
             SELECT id, type, name, gid, latency, latency_at, dl_speed, ul_speed, test_country,
@@ -213,7 +272,9 @@ namespace Configs {
         if (!query || !query->executeStep()) {
             return nullptr;
         }
-        return profileFromRow(*query);
+        auto profile = profileFromRow(*query);
+        loadTestMarkers({profile});
+        return profile;
     }
 
     std::shared_ptr<Profile> ProfilesRepo::NewProfile(const QString &type) {
@@ -317,6 +378,7 @@ namespace Configs {
 
         std::map<int, std::shared_ptr<Profile>> byId;
         QList<int> missingIds;
+        QList<std::shared_ptr<Profile>> materialized;
         QMutexLocker locker(&mutex);
         for (int id : ids) {
             auto it = identityMap.find(id);
@@ -341,8 +403,12 @@ namespace Configs {
             int end = std::min(off + Configs::BATCH_LIMIT_READ, static_cast<int>(missingIds.size()));
             auto chunk = missingIds.sliced(off, end - off);
             std::map<int, std::shared_ptr<Profile>> loaded = loadProfilesByIdsChunk(chunk);
-            for (auto& p : loaded) byId[p.first] = std::move(p.second);
+            for (auto& p : loaded) {
+                materialized.append(p.second);
+                byId[p.first] = std::move(p.second);
+            }
         }
+        loadTestMarkers(materialized);
         for (const auto& p : byId) {
             identityMap[p.first] = std::weak_ptr<Profile>(p.second);
         }
@@ -534,6 +600,100 @@ namespace Configs {
         identityMap[profile->id] = std::weak_ptr<Profile>(profile);
         
         return true;
+    }
+
+    bool ProfilesRepo::SaveTestMarkersBatch(const QList<QPair<int, ProfileTestMarker>>& entries) {
+        if (entries.isEmpty()) return true;
+        QList<int> ids;
+        QSet<int> seen;
+        for (const auto& entry : entries) {
+            if (entry.first < 0 || entry.second.stage_id.isEmpty() || seen.contains(entry.first)) continue;
+            seen.insert(entry.first);
+            ids.append(entry.first);
+        }
+        const auto profiles = GetProfileBatch(ids);
+        QHash<int, std::shared_ptr<Profile>> byID;
+        for (const auto& profile : profiles) {
+            if (profile != nullptr) byID.insert(profile->id, profile);
+        }
+
+        {
+            std::lock_guard lock(mutex);
+            try {
+                db.execThrow("BEGIN IMMEDIATE");
+                for (const auto& entry : entries) {
+                    if (!byID.contains(entry.first) || entry.second.stage_id.isEmpty()) continue;
+                    const auto& marker = entry.second;
+                    db.execThrow(R"(
+                        INSERT INTO profile_test_markers
+                            (profile_id, stage_id, passed, measured_at, reason, latency_ms, dl_bps, ul_bps)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(profile_id, stage_id) DO UPDATE SET
+                            passed = excluded.passed,
+                            measured_at = excluded.measured_at,
+                            reason = excluded.reason,
+                            latency_ms = excluded.latency_ms,
+                            dl_bps = excluded.dl_bps,
+                            ul_bps = excluded.ul_bps
+                    )",
+                                 entry.first,
+                                 marker.stage_id.toStdString(),
+                                 marker.passed ? 1 : 0,
+                                 static_cast<long long>(marker.measured_at),
+                                 marker.reason.toStdString(),
+                                 static_cast<long long>(marker.latency_ms),
+                                 static_cast<long long>(marker.dl_bps),
+                                 static_cast<long long>(marker.ul_bps));
+                }
+                db.execThrow("COMMIT");
+            } catch (std::exception& e) {
+                try { db.execThrow("ROLLBACK"); } catch (...) {}
+                NotifyError("SaveTestMarkersBatch", e);
+                return false;
+            }
+        }
+
+        // Publish to the identity map only after the durable transaction has
+        // committed, so a failed write cannot look successful until restart.
+        for (const auto& entry : entries) {
+            const auto profile = byID.value(entry.first);
+            if (profile != nullptr) profile->SetTestMarker(entry.second);
+        }
+        return true;
+    }
+
+    void ProfilesRepo::ClearTestMarkersBatch(const QList<int>& profileIDs) {
+        if (profileIDs.isEmpty()) return;
+        const auto profiles = GetProfileBatch(profileIDs);
+        bool committed = false;
+        {
+            std::lock_guard lock(mutex);
+            try {
+                db.execThrow("BEGIN IMMEDIATE");
+                for (int off = 0; off < profileIDs.size(); off += Configs::BATCH_LIMIT_READ) {
+                    const int end = std::min(off + Configs::BATCH_LIMIT_READ,
+                                             static_cast<int>(profileIDs.size()));
+                    QString idList;
+                    for (const int id : profileIDs.sliced(off, end - off)) {
+                        if (id < 0) continue;
+                        if (!idList.isEmpty()) idList += QStringLiteral(",");
+                        idList += QString::number(id);
+                    }
+                    if (idList.isEmpty()) continue;
+                    db.execThrow("DELETE FROM profile_test_markers WHERE profile_id IN (" +
+                                 idList.toStdString() + ")");
+                }
+                db.execThrow("COMMIT");
+                committed = true;
+            } catch (std::exception& e) {
+                try { db.execThrow("ROLLBACK"); } catch (...) {}
+                NotifyError("ClearTestMarkersBatch", e);
+            }
+        }
+        if (!committed) return;
+        for (const auto& profile : profiles) {
+            if (profile != nullptr) profile->ClearTestMarkers();
+        }
     }
 
     bool ProfilesRepo::SaveTraffic(const std::shared_ptr<Profile>& profile) {

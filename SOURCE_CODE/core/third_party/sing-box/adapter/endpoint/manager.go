@@ -84,7 +84,9 @@ func (m *Manager) Close() error {
 func (m *Manager) Endpoints() []adapter.Endpoint {
 	m.access.Lock()
 	defer m.access.Unlock()
-	return m.endpoints
+	// Keep iteration over a stable snapshot while a running generation is
+	// created or retired.
+	return append([]adapter.Endpoint(nil), m.endpoints...)
 }
 
 func (m *Manager) Get(tag string) (adapter.Endpoint, bool) {

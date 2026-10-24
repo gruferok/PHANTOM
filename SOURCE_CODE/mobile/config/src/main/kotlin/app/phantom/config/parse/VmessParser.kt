@@ -12,7 +12,10 @@ import kotlinx.serialization.json.jsonObject
 internal object VmessParser {
     fun parse(link: String): ServerSpec? {
         if (!link.startsWith("vmess://", ignoreCase = true)) return null
-        val decoded = decodeBase64(link.substring("vmess://".length)) ?: return null
+        // Some subscription tools append a URL fragment after the base64 payload. It is not
+        // part of the JSON and must not make an otherwise valid VMess link undecodable.
+        val payload = link.substring("vmess://".length).substringBefore('#')
+        val decoded = decodeBase64(payload) ?: return null
         val obj = try {
             Json.parseToJsonElement(decoded).jsonObject
         } catch (e: Exception) {
@@ -23,7 +26,7 @@ internal object VmessParser {
 
         val uuid = field("id") ?: return null
         val address = field("add") ?: return null
-        val port = field("port")?.toIntOrNull() ?: return null
+        val port = field("port")?.toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
         if (uuid.isEmpty() || address.isEmpty()) return null
 
         var net = field("net") ?: "tcp"

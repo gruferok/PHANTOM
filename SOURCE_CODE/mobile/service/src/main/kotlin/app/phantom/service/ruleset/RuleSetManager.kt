@@ -1,12 +1,17 @@
 package app.phantom.service.ruleset
 
 import app.phantom.config.RuleSetCatalog
+import app.phantom.config.io.copyToLimited
 import app.phantom.data.dao.RuleSetFileDao
 import app.phantom.data.entity.RuleSetFileEntity
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -18,16 +23,20 @@ private const val DEFAULT_MAX_AGE_HOURS = 24
  * Downloads and refreshes sing-box rule-set files into [dir] (spec 7.3): name -> URL comes from
  * [RuleSetCatalog]; a name missing from the catalogue is skipped, not an error. Every download
  * tries [direct] first and, on a network failure, [viaProxy] (the running tunnel) if one is
- * available. A write is atomic — full bytes into a `.tmp` file, then rename over the target — so
+ * available. A write is atomic — a bounded stream into a unique `.tmp` file, then rename over the target — so
  * neither a truncated response nor an interrupted write can corrupt a file already in use; a
  * failed download leaves that file exactly as it was and records the error on [dao] instead.
  */
 class RuleSetManager(
     private val dir: File,
     private val dao: RuleSetFileDao,
-    private val direct: OkHttpClient,
-    private val viaProxy: () -> OkHttpClient?,
+    direct: OkHttpClient,
+    viaProxy: () -> OkHttpClient?,
+    private val maxResponseBytes: Int = 64 * 1024 * 1024,
 ) {
+    private val direct = direct.newBuilder().callTimeout(60, TimeUnit.SECONDS).build()
+    private val viaProxy = { viaProxy()?.newBuilder()?.callTimeout(60, TimeUnit.SECONDS)?.build() }
+    private val downloadMutex = Mutex()
     /**
      * Downloads every name in [names] that resolves in [RuleSetCatalog], regardless of whether a
      * file already exists for it. Returns only the ones this call actually downloaded — name ->
@@ -53,20 +62,32 @@ class RuleSetManager(
         }
     }
 
-    /** Returns the new file's path on success, null on failure (old file, if any, is untouched; [dao] records the error either way). */
-    private suspend fun download(name: String, url: String): String? {
+    /** Serializes downloads so ensure() and refreshAll() cannot replace the same target concurrently. */
+    private suspend fun download(name: String, url: String): String? = downloadMutex.withLock {
+        downloadLocked(name, url)
+    }
+
+    /** Returns the new path only after a complete response has been renamed over the target. */
+    private suspend fun downloadLocked(name: String, url: String): String? {
         val existing = dao.getByName(name)
-        val bytes = fetchBytes(direct, url) ?: viaProxy()?.let { fetchBytes(it, url) }
-        if (bytes == null) {
+        val target = File(dir, "$name.srs")
+        val tmp = try {
+            if (!dir.exists() && !dir.mkdirs() && !dir.exists()) throw IOException("could not create $dir")
+            // A fixed "$name.srs.tmp" let concurrent managers truncate each other's downloads.
+            File.createTempFile(".$name.", ".tmp", dir)
+        } catch (e: IOException) {
+            recordFailure(name, url, existing, e.message ?: "write failed")
+            return null
+        }
+
+        val downloaded = downloadTo(direct, url, tmp) || viaProxy()?.let { downloadTo(it, url, tmp) } == true
+        if (!downloaded) {
+            tmp.delete()
             recordFailure(name, url, existing, "download failed")
             return null
         }
 
-        if (!dir.exists()) dir.mkdirs()
-        val target = File(dir, "$name.srs")
-        val tmp = File(dir, "$name.srs.tmp")
         return try {
-            tmp.writeBytes(bytes)
             if (!tmp.renameTo(target)) throw IOException("could not rename ${tmp.name} to ${target.name}")
             dao.upsert(RuleSetFileEntity(name = name, url = url, localPath = target.absolutePath, downloadedAt = System.currentTimeMillis(), lastError = null))
             target.absolutePath
@@ -82,11 +103,18 @@ class RuleSetManager(
         dao.upsert(base.copy(url = url, lastError = error))
     }
 
-    private fun fetchBytes(client: OkHttpClient, url: String): ByteArray? = try {
+    /** Streams one attempt into [target], truncating a partial direct attempt before a proxy retry. */
+    private fun downloadTo(client: OkHttpClient, url: String, target: File): Boolean = try {
         client.newCall(Request.Builder().url(url).build()).execute().use { response ->
-            if (!response.isSuccessful) null else response.body?.bytes()
+            if (!response.isSuccessful) return@use false
+            val body = response.body ?: return@use false
+            if (body.contentLength() > maxResponseBytes) return@use false
+            FileOutputStream(target, false).use { output ->
+                body.byteStream().use { input -> input.copyToLimited(output, maxResponseBytes) }
+            }
+            true
         }
     } catch (e: IOException) {
-        null
+        false
     }
 }

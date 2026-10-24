@@ -481,6 +481,7 @@ void MainWindow::on_menu_clear_test_result_triggered() {
     for (const auto &ent: ents) {
         ent->ClearTestResults();
     }
+    Configs::dataManager->profilesRepo->ClearTestMarkersBatch(entIDs);
     Configs::dataManager->profilesRepo->SaveBatch(ents);
     if (auto group = Configs::dataManager->groupsRepo->GetGroup(ents.first()->gid); group &&
         group->calculated_column_width.size() > ProfilesTableModel::ColTestResult)
@@ -509,58 +510,58 @@ void MainWindow::on_menu_remove_unavailable_triggered() {
 }
 
 void MainWindow::on_menu_remove_invalid_triggered() {
-    runOnNewThread([=,this]
-    {
-        QList<std::shared_ptr<Configs::Profile>> out_del;
+    runOnNewThread([=, this] {
+        const auto currentGroup = Configs::dataManager->groupsRepo->CurrentGroup();
+        if (currentGroup == nullptr) return;
 
-     auto currentGroup = Configs::dataManager->groupsRepo->CurrentGroup();
-     if (currentGroup == nullptr) return;
-     std::atomic counter(0);
-     QMutex mu;
-     QMutex access;
-     int profileSize = currentGroup->Profiles().size();
-     // Empty group: no worker is ever queued, so the join-mutex would never be
-     // unlocked and the worker thread would block forever on mu.lock() below.
-     if (profileSize == 0) return;
-     mu.lock();
-     for (const auto& profileID : currentGroup->Profiles()) {
-         auto profile = Configs::dataManager->profilesRepo->GetProfile(profileID);
-         parallelCoreCallPool->start([&out_del, profile, &counter, &mu, profileSize, &access]
-         {
-             if (!IsValid(profile))
-             {
-                 access.lock();
-                 out_del += profile;
-                 access.unlock();
-             }
-             if (++counter == profileSize) mu.unlock();
-         });
-     }
-     mu.lock();
-     mu.unlock();
+        // One snapshot determines both the work items and the latch count. Reading Profiles()
+        // twice allowed a concurrent update to make the wait finish early (leaving workers with
+        // references to destroyed locals) or never finish at all.
+        const auto profileIDs = currentGroup->Profiles();
+        if (profileIDs.isEmpty()) return;
 
-     int remove_display_count = 0;
-     QString remove_display;
-     for (const auto &ent: out_del) {
-         remove_display += ent->outbound->DisplayTypeAndName() + "\n";
-         if (++remove_display_count == removeListPreviewLimit) {
-             remove_display += "...";
-             break;
-         }
-     }
+        QList<int> outDelIds;
+        QList<std::shared_ptr<Configs::Profile>> outDel;
+        QMutex access;
+        QSemaphore done;
+        for (const auto profileID : profileIDs) {
+            const auto profile = Configs::dataManager->profilesRepo->GetProfile(profileID);
+            parallelCoreCallPool->start([&, profile, profileID] {
+                const QSemaphoreReleaser releaser(done);
+                // A stale group entry has no Profile to validate, but is still invalid and must
+                // be removable instead of crashing IsValid()/the confirmation renderer.
+                if (profile != nullptr && IsValid(profile)) return;
+                QMutexLocker locker(&access);
+                outDelIds += profileID;
+                if (profile != nullptr) outDel += profile;
+            });
+        }
+        // QSemaphore is explicitly designed for cross-thread signalling. The previous QMutex
+        // was locked by this thread and unlocked by pool threads, which is undefined behaviour.
+        done.acquire(profileIDs.size());
 
-     runOnUiThread([=,this]
-     {
-         if (!out_del.empty() &&
-         (Configs::dataManager->settingsRepo->skip_delete_confirmation || QMessageBox::question(this, tr("Confirmation"), tr("Remove %1 Invalid item(s) ?").arg(out_del.length()) + "\n" + remove_display) == QMessageBox::StandardButton::Yes)) {
-         QList<int> del_ids;
-         for (const auto &ent: out_del) {
-             del_ids += ent->id;
-         }
-         Configs::dataManager->profilesRepo->BatchDeleteProfiles(del_ids, true);
-         refresh_proxy_list({}, true, RefreshAnchor::Removal);
-     }
-     });
+        int removeDisplayCount = 0;
+        QString removeDisplay;
+        for (const auto &ent : outDel) {
+            if (ent->outbound == nullptr) continue;
+            removeDisplay += ent->outbound->DisplayTypeAndName() + "\n";
+            if (++removeDisplayCount == removeListPreviewLimit) {
+                removeDisplay += "...";
+                break;
+            }
+        }
+
+        runOnUiThread([=, this] {
+            if (!outDelIds.empty() &&
+                (Configs::dataManager->settingsRepo->skip_delete_confirmation ||
+                 QMessageBox::question(this, tr("Confirmation"),
+                                       tr("Remove %1 Invalid item(s) ?").arg(outDelIds.length()) + "\n" + removeDisplay) ==
+                     QMessageBox::StandardButton::Yes)) {
+                auto delIds = outDelIds;
+                Configs::dataManager->profilesRepo->BatchDeleteProfiles(delIds, true);
+                refresh_proxy_list({}, true, RefreshAnchor::Removal);
+            }
+        });
     });
 }
 

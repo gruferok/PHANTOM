@@ -92,6 +92,9 @@ namespace Configs {
         std::function<void(int stageIndex, int stageCount, const QString& stageName, int total)> stageStarted;
         // Progress within the current stage.
         std::function<void(int done, int total)> advanced;
+        // A durable batch of per-profile stage markers was committed. The UI
+        // uses this to redraw and re-apply the selected marker sort.
+        std::function<void()> markersChanged;
         // The run is over, however it ended.
         std::function<void()> finished;
     };

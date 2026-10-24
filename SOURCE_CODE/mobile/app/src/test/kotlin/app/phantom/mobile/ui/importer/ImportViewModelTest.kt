@@ -151,6 +151,33 @@ class ImportViewModelTest {
         assertTrue((state as ImportUiState.Error).reason.contains("UNIQUE"))
     }
 
+    @Test fun duplicateServerLinksInOnePasteAreImportedOnce() = runTest(testDispatcher) {
+        val (vm, calls) = build()
+        val link = "vless://uuid@example.com:443?type=tcp"
+
+        vm.onText("$link\n$link")
+        advanceUntilIdle()
+        vm.confirm()
+        advanceUntilIdle()
+
+        assertEquals(1, calls.servers.observeAll().first().size)
+    }
+
+    @Test fun duplicateRemoteRoutesInOneLinkAreImportedOnce() = runTest(testDispatcher) {
+        val (vm, calls) = build()
+        val payload = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
+            "https://example.com/route.json\nhttps://example.com/route.json".toByteArray(Charsets.UTF_8),
+        )
+
+        vm.onText("phantom://remoteroute/$payload")
+        advanceUntilIdle()
+        vm.confirm()
+        advanceUntilIdle()
+
+        assertEquals(1, calls.routes.observeAll().first().size)
+        assertEquals(1, calls.updatedRemoteRouteIds.size)
+    }
+
     private fun build(runner: TransactionRunner? = null): Pair<ImportViewModel, Calls> {
         val calls = Calls()
         val vm = ImportViewModel(

@@ -102,33 +102,11 @@ void DialogTestPlans::buildUi() {
     auto* form = new QFormLayout(planBox);
     name_ = new QLineEdit(this);
     form->addRow(tr("Name"), name_);
-    deleteRejected_ = new QCheckBox(tr("Delete rejected profiles instead of quarantining them"), this);
-    deleteRejected_->setToolTip(tr(
-        "Off by default. Quarantine keeps rejected profiles with the reason they were removed, so a "
-        "run that judged wrongly can be undone."));
-    form->addRow(QString(), deleteRejected_);
-
-    // v2
-    blacklistRejected_ = new QCheckBox(
-        tr("Also blacklist rejected servers in their subscription, so the next update does not bring "
-           "them back"),
-        this);
-    blacklistRejected_->setToolTip(tr(
-        "Independent of the option above: quarantine plus a ban keeps the profile for the record "
-        "while the subscription stops resupplying the server. Has no effect on the pool, which has "
-        "sources rather than one subscription."));
-    form->addRow(QString(), blacklistRejected_);
-
-    rejectTiming_ = new QComboBox(this);
-    rejectTiming_->addItem(tr("at the end"), RejectTiming::End);
-    rejectTiming_->addItem(tr("after each stage"), RejectTiming::Stage);
-    rejectTiming_->addItem(tr("as soon as known"), RejectTiming::Immediate);
-    rejectTiming_->setToolTip(tr(
-        "\"At the end\" is the only setting a cancelled run leaves untouched. The chained retry keeps "
-        "its right to rescue either way, so for the usual direct ping + chained retry pair \"as soon "
-        "as known\" behaves as \"after each stage\". Without a reference server, \"as soon as known\" "
-        "is downgraded to \"after each stage\": immediate filing cannot be undone."));
-    form->addRow(tr("File rejects"), rejectTiming_);
+    auto* nonDestructive = new QLabel(tr(
+        "Runs are non-destructive: every stage stores a passed/failed marker on the profile, and "
+        "all addresses stay in their groups. Use the Test markers column to inspect and sort them."), this);
+    nonDestructive->setWordWrap(true);
+    form->addRow(QString(), nonDestructive);
 
     isDefault_ = new QCheckBox(tr("Use this plan for groups left on \"Default plan\""), this);
     isDefault_->setToolTip(tr(
@@ -682,10 +660,6 @@ void DialogTestPlans::loadInto(const std::shared_ptr<PipelinePlan>& plan) {
 
     loading_ = true;
     name_->setText(plan->name);
-    deleteRejected_->setChecked(plan->delete_rejected);
-    blacklistRejected_->setChecked(plan->blacklist_rejected);
-    const int timingIndex = rejectTiming_->findData(RejectTiming::Sanitise(plan->reject_timing));
-    rejectTiming_->setCurrentIndex(timingIndex >= 0 ? timingIndex : 0);
     // A database written before the flag existed has no plan carrying it, and
     // the old rule - the lowest id - is what still decides; showing that plan as
     // the default is the truth, so it is read back from the repository rather
@@ -711,10 +685,11 @@ void DialogTestPlans::commitCurrent() {
     if (current_ == nullptr) return;
     current_->name = name_->text().trimmed();
     if (current_->name.isEmpty()) current_->name = tr("Unnamed plan");
-    current_->delete_rejected = deleteRejected_->isChecked();
-    // v2
-    current_->blacklist_rejected = blacklistRejected_->isChecked();
-    current_->reject_timing = RejectTiming::Sanitise(rejectTiming_->currentData().toString());
+    // Legacy destructive flags remain in the DB schema for compatibility,
+    // but editing a plan migrates it to the marker-only behaviour.
+    current_->delete_rejected = false;
+    current_->blacklist_rejected = false;
+    current_->reject_timing = RejectTiming::End;
     readServiceChecks(current_);
     readStages(current_);
     dataManager->pipelinePlansRepo->Save(current_);

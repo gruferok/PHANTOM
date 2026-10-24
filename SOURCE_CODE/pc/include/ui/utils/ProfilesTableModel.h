@@ -30,6 +30,9 @@ public:
         // which is every profile in an ordinary subscription group. Appended rather than
         // inserted: saved column widths are indexed by these values.
         ColSource,
+        // Persistent pipeline outcomes. Appended for the same saved-width
+        // compatibility reason as ColSource.
+        ColTestMarkers,
         ColumnCount,
     };
 

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -27,23 +28,33 @@ const pathProc = "/proc"
 var _ Searcher = (*linuxSearcher)(nil)
 
 type linuxSearcher struct {
-	logger           log.ContextLogger
-	packageManager   tun.PackageManager
-	diagConns        [4]*socketDiagConn
-	processPathCache *freelru.Cache[uint32, *uidProcessPaths]
+	logger               log.ContextLogger
+	packageManager       tun.PackageManager
+	diagConns            [4]*socketDiagConn
+	processPathCache     *freelru.Cache[processPathKey, string]
+	processPathMissCache *freelru.Cache[processPathKey, error]
+	processScanMutex     sync.Mutex
 }
 
-type uidProcessPaths struct {
-	entries map[uint32]string
+type processPathKey struct {
+	inode uint32
+	uid   uint32
 }
 
 func NewSearcher(config Config) (Searcher, error) {
-	processPathCache := common.Must1(freelru.New[uint32, *uidProcessPaths](64, maphash.NewHasher[uint32]().Hash32, true))
-	processPathCache.SetLifetime(time.Second)
+	processPathCache := common.Must1(freelru.New[processPathKey, string](4096, maphash.NewHasher[processPathKey]().Hash32, true))
+	// An inode belongs to the same socket for its whole lifetime. Caching the
+	// resolved path avoids another /proc walk for later lookups of that socket.
+	processPathCache.SetLifetime(5 * time.Minute)
+	processPathMissCache := common.Must1(freelru.New[processPathKey, error](1024, maphash.NewHasher[processPathKey]().Hash32, true))
+	// Negative results are intentionally short-lived: a procfs race may resolve
+	// on the next connection, but a dead socket must not trigger a scan storm.
+	processPathMissCache.SetLifetime(250 * time.Millisecond)
 	searcher := &linuxSearcher{
-		logger:           config.Logger,
-		packageManager:   config.PackageManager,
-		processPathCache: processPathCache,
+		logger:               config.Logger,
+		packageManager:       config.PackageManager,
+		processPathCache:     processPathCache,
+		processPathMissCache: processPathMissCache,
 	}
 	for _, family := range []uint8{syscall.AF_INET, syscall.AF_INET6} {
 		for _, protocol := range []uint8{syscall.IPPROTO_TCP, syscall.IPPROTO_UDP} {
@@ -59,6 +70,7 @@ func NewSearcher(config Config) (Searcher, error) {
 
 func (s *linuxSearcher) ResetCache() {
 	s.processPathCache.Purge()
+	s.processPathMissCache.Purge()
 }
 
 func (s *linuxSearcher) Close() error {
@@ -122,30 +134,47 @@ func (s *linuxSearcher) resolveSocketByNetlink(network string, source netip.Addr
 }
 
 func (s *linuxSearcher) findProcessPath(targetInode, uid uint32) (string, error) {
-	if cached, ok := s.processPathCache.Get(uid); ok {
-		if processPath, found := cached.entries[targetInode]; found {
-			return processPath, nil
-		}
+	key := processPathKey{inode: targetInode, uid: uid}
+	if processPath, loaded := s.processPathCache.Get(key); loaded {
+		return processPath, nil
 	}
-	processPaths, err := buildProcessPathsByUID(uid)
+	if cachedErr, loaded := s.processPathMissCache.Get(key); loaded {
+		return "", cachedErr
+	}
+
+	// A burst of new connections used to walk all of /proc concurrently. Keep
+	// the scan serialized and check both caches again after waiting: another
+	// lookup may already have resolved this socket.
+	s.processScanMutex.Lock()
+	defer s.processScanMutex.Unlock()
+	if processPath, loaded := s.processPathCache.Get(key); loaded {
+		return processPath, nil
+	}
+	if cachedErr, loaded := s.processPathMissCache.Get(key); loaded {
+		return "", cachedErr
+	}
+
+	processPath, err := findProcessPathByInode(pathProc, targetInode, uid)
 	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			s.processPathMissCache.Add(key, err)
+		}
 		return "", err
 	}
-	s.processPathCache.Add(uid, &uidProcessPaths{entries: processPaths})
-	processPath, found := processPaths[targetInode]
-	if !found {
-		return "", E.New("process of uid(", uid, "), inode(", targetInode, ") not found")
-	}
+	s.processPathCache.Add(key, processPath)
 	return processPath, nil
 }
 
-func buildProcessPathsByUID(uid uint32) (map[uint32]string, error) {
-	files, err := os.ReadDir(pathProc)
+// findProcessPathByInode looks only for the requested socket and stops as soon
+// as it is found. The previous implementation built a complete inode map and
+// resolved every process executable before checking whether the target was
+// present; a new connection invalidated that map and repeated all of the work.
+func findProcessPathByInode(procRoot string, targetInode, uid uint32) (string, error) {
+	files, err := os.ReadDir(procRoot)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	buffer := make([]byte, syscall.PathMax)
-	processPaths := make(map[uint32]string)
 	for _, file := range files {
 		if !file.IsDir() || !isPid(file.Name()) {
 			continue
@@ -155,20 +184,13 @@ func buildProcessPathsByUID(uid uint32) (map[uint32]string, error) {
 			if isIgnorableProcError(err) {
 				continue
 			}
-			return nil, err
+			return "", err
 		}
 		if info.Sys().(*syscall.Stat_t).Uid != uid {
 			continue
 		}
-		processPath := filepath.Join(pathProc, file.Name())
+		processPath := filepath.Join(procRoot, file.Name())
 		fdPath := filepath.Join(processPath, "fd")
-		exePath, err := os.Readlink(filepath.Join(processPath, "exe"))
-		if err != nil {
-			if isIgnorableProcError(err) {
-				continue
-			}
-			return nil, err
-		}
 		fds, err := os.ReadDir(fdPath)
 		if err != nil {
 			continue
@@ -179,15 +201,19 @@ func buildProcessPathsByUID(uid uint32) (map[uint32]string, error) {
 				continue
 			}
 			inode, ok := parseSocketInode(buffer[:n])
-			if !ok {
+			if !ok || inode != targetInode {
 				continue
 			}
-			if _, loaded := processPaths[inode]; !loaded {
-				processPaths[inode] = exePath
+			// Resolving exe is only necessary for the matching process, not for
+			// every process owned by this UID.
+			exePath, err := os.Readlink(filepath.Join(processPath, "exe"))
+			if err != nil {
+				return "", err
 			}
+			return exePath, nil
 		}
 	}
-	return processPaths, nil
+	return "", E.Cause(ErrNotFound, "process of uid(", uid, "), inode(", targetInode, ") not found")
 }
 
 func isIgnorableProcError(err error) bool {

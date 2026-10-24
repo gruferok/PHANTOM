@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QString>
+
 // implement in mainwindow
 namespace GroupSortMethod {
     enum GroupSortMethod {
@@ -11,10 +13,12 @@ namespace GroupSortMethod {
         ById,
         ByTraffic,
         BySecurity,
+        ByTestMarker,
     };
 }
 
 struct GroupSortAction {
     GroupSortMethod::GroupSortMethod method = GroupSortMethod::Raw;
     bool descending = false; // 默认升序，开这个就是降序
+    QString marker_id;       // ByTestMarker only
 };

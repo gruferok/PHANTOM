@@ -227,10 +227,10 @@ func liveGenerations(box *boxbox.Box) map[int]bool {
 // retireOrder returns the members of one generation in the order they must be
 // removed: a member always comes before whatever it depends on.
 //
-// This is not cosmetic. Manager.Remove refuses a tag something still depends on —
-// and in this fork it deletes the tag from its maps *before* that check and does
-// not put it back, leaving the outbound unreachable and unclosed. So the order has
-// to be right the first time; there is no safe retry.
+// This is not cosmetic. Manager.Remove refuses a tag something still depends on.
+// A refusal now leaves the tag registered for a later sweep, but removing members
+// in dependency order avoids deferring part of every chain and, more importantly,
+// never closes a dialer that another live member still uses.
 //
 // For a chain that means exit first (main@g, which detours to main-1@g), then
 // inwards to the link nearest the PC. Members left over after the sort — only
@@ -589,11 +589,16 @@ func planSwap(box *boxbox.Box, in *gen.SwapOutboundsReq) (*swapPlan, error) {
 
 	// The slots, resolved now so a wrong tag costs nothing.
 	var tails, bypass, rest []swapRetarget
+	retargetedSlots := make(map[string]bool)
 	for i, target := range in.GetSlotTargets() {
 		tag, to := target.GetSlot(), target.GetTarget()
 		if tag == "" || to == "" {
 			return nil, E.New("swap: slot_targets[", i, "] is incomplete")
 		}
+		if retargetedSlots[tag] {
+			return nil, E.New("swap: slot ", tag, " is retargeted more than once")
+		}
+		retargetedSlots[tag] = true
 		found, loaded := box.Outbound().Outbound(tag)
 		if !loaded {
 			return nil, E.New("swap: no outbound with tag ", tag, " to retarget")
@@ -628,6 +633,24 @@ func planSwap(box *boxbox.Box, in *gen.SwapOutboundsReq) (*swapPlan, error) {
 			bypass = append(bypass, entry)
 		default:
 			rest = append(rest, entry)
+		}
+	}
+	// Retiring a generation while a stable slot still points into it removes the
+	// target under the next dial. The GUI sends every slot, but keep the core
+	// invariant explicit so a partial/buggy request cannot turn into an
+	// intermittent chain disconnect.
+	retire := int(in.GetRetireGeneration())
+	if retire > 0 && retire != generation {
+		for _, existing := range box.Outbound().Outbounds() {
+			asSlot, isSlot := existing.(*slot.Slot)
+			if !isSlot {
+				continue
+			}
+			targetGeneration, generated := generationOfTag(asSlot.Now())
+			if generated && targetGeneration == retire && !retargetedSlots[asSlot.Tag()] {
+				return nil, E.New("swap: slot ", asSlot.Tag(), " still points at ", asSlot.Now(),
+					", which this request retires; retarget it explicitly")
+			}
 		}
 	}
 	plan.retargets = append(append(tails, bypass...), rest...)
@@ -828,10 +851,8 @@ func retireGeneration(box *boxbox.Box, generation int) {
 			logSwap("[swap] generation ", generation, " close of ", member.tag, " took ", took.Milliseconds(), " ms")
 		}
 		if err != nil {
-			// Manager.Remove in this fork deletes the tag from its maps before it
-			// checks what depends on it and does not put it back when it refuses,
-			// so there is nothing left to retry: the object is unreachable and
-			// unclosed. Say so and move on.
+			// The manager refuses before changing its indexes, so a dependency
+			// refusal remains visible to the sweeper after the dependent goes away.
 			logSwap("[swap] generation ", generation, " could not remove ", member.tag, ": ", err.Error())
 			continue
 		}

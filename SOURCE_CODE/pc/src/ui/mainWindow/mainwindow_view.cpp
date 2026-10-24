@@ -314,10 +314,12 @@ void MainWindow::refresh_proxy_list_column_size() {
             hHeader->setSectionResizeMode(ProfilesTableModel::ColTestResult, QHeaderView::ResizeToContents);
             hHeader->setSectionResizeMode(ProfilesTableModel::ColTraffic, QHeaderView::ResizeToContents);
             hHeader->setSectionResizeMode(ProfilesTableModel::ColSource, QHeaderView::ResizeToContents);
+            hHeader->setSectionResizeMode(ProfilesTableModel::ColTestMarkers, QHeaderView::ResizeToContents);
             // ResizeToContents only measures on-screen rows, so pin these columns to the
             // widest seen for this group or they jitter while scrolling.
             for (int col : {ProfilesTableModel::ColType, ProfilesTableModel::ColTestResult,
-                            ProfilesTableModel::ColTraffic, ProfilesTableModel::ColSource}) {
+                            ProfilesTableModel::ColTraffic, ProfilesTableModel::ColSource,
+                            ProfilesTableModel::ColTestMarkers}) {
                 if (group->calculated_column_width.size() > col &&
                     group->calculated_column_width[col] > hHeader->sectionSize(col)) {
                     hHeader->setSectionResizeMode(col, QHeaderView::Fixed);
@@ -360,7 +362,7 @@ void MainWindow::refresh_proxy_list(const QList<int>& ids, bool mayNeedReset, Re
         const QString scope = ids.isEmpty() ? QString(mayNeedReset ? "whole group, reset allowed" : "whole group, no reset")
                                             : QString("%1 row(s)").arg(ids.size());
         LOG_WARN(QString("profile list refresh took %1 ms (group %2, %3 rows, %4)")
-                     .arg(ms).arg(group ? group->id : -1).arg(group ? group->profiles.size() : 0).arg(scope));
+                     .arg(ms).arg(group ? group->id : -1).arg(group ? group->Profiles().size() : 0).arg(scope));
     }
 }
 
@@ -384,7 +386,7 @@ void MainWindow::refresh_proxy_list_impl_refresh_data(const QList<int>& ids, boo
     if (!ids.isEmpty()) {
         for (auto id:ids) profilesTableModel->refreshProfileId(id);
     } else {
-        profilesTableModel->refreshTable(currentGroup->profiles, mayNeedReset);
+        profilesTableModel->refreshTable(currentGroup->Profiles(), mayNeedReset);
     }
 }
 

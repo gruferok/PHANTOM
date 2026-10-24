@@ -531,6 +531,7 @@ namespace Configs {
             }
             if (quarantineGroup != nullptr) quarantineGroup->RemoveProfileBatch(releasedIDs);
             pool->AddProfileBatch(releasedIDs);
+            dataManager->profilesRepo->ClearTestMarkersBatch(releasedIDs);
             dataManager->profilesRepo->SaveBatchNow(released);
             dataManager->poolSourcesRepo->ClearQuarantineBatch(releasedIDs);
             if (quarantineGroup != nullptr) dataManager->groupsRepo->Save(quarantineGroup);

@@ -314,9 +314,8 @@ func TestSweepRetiresOrphanGenerations(t *testing.T) {
 	}
 }
 
-// The retire order is what keeps Manager.Remove from refusing (and, in this fork,
-// leaving an outbound unreachable and unclosed): a member always comes before what
-// it detours to.
+// The retire order removes a member before what it detours to, so dependency
+// refusals do not leave part of a chain for the sweeper.
 func TestRetireOrderPutsDependentsFirst(t *testing.T) {
 	box := startSwapTestBox(t, swapTestConfig)
 
@@ -345,6 +344,62 @@ func TestRetireOrderPutsDependentsFirst(t *testing.T) {
 	for i := range want {
 		if got[i] != want[i] {
 			t.Fatalf("retire order = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestSwapRefusesToRetireWithSlotLeftBehind(t *testing.T) {
+	box := startSwapTestBox(t, swapTestConfig)
+
+	resp := swap(t, &gen.SwapOutboundsReq{
+		Generation:       To(int32(2)),
+		Outbounds:        []string{`{"type":"direct","tag":"main@2"}`},
+		RetireGeneration: To(int32(1)),
+		// No SlotTargets: proxy would still point into the retired generation.
+	})
+	if resp.GetError() == "" {
+		t.Fatal("a swap that retires the target under proxy was accepted")
+	}
+	if hasTag(box, "main@2") {
+		t.Fatal("the refused swap created main@2")
+	}
+	if got := slotOf(t, box, "proxy").Now(); got != "main@1" {
+		t.Fatalf("slot target = %q after the refused swap, want main@1", got)
+	}
+	if !hasTag(box, "main@1") || liveGeneration() != 1 {
+		t.Fatal("the refused swap disturbed the live generation")
+	}
+}
+
+func TestDependentOutboundRemoveIsNonDestructive(t *testing.T) {
+	box := startSwapTestBox(t, swapTestConfig)
+	resp := swap(t, &gen.SwapOutboundsReq{
+		Generation: To(int32(2)),
+		Outbounds: []string{
+			`{"type":"socks","tag":"main-2@2","server":"127.0.0.1","server_port":1080}`,
+			`{"type":"socks","tag":"main-1@2","server":"127.0.0.1","server_port":1080,"detour":"main-2@2"}`,
+			`{"type":"socks","tag":"main@2","server":"127.0.0.1","server_port":1080,"detour":"main-1@2"}`,
+		},
+		SlotTargets: []*gen.SlotTarget{{Slot: To("proxy"), Target: To("main@2")}},
+	})
+	if resp.GetError() != "" {
+		t.Fatal("create chain generation:", resp.GetError())
+	}
+	if err := slotOf(t, box, "proxy").Retarget("main@1", false); err != nil {
+		t.Fatal("retarget proxy out of the test chain:", err)
+	}
+
+	if err := box.Outbound().Remove("main-2@2"); err == nil {
+		t.Fatal("removing a depended-on chain hop was accepted")
+	}
+	if !hasTag(box, "main-2@2") {
+		t.Fatal("a refused dependency removal discarded the outbound tag")
+	}
+	// Dependents first: every removal now succeeds and the refused hop remains
+	// available when its turn comes.
+	for _, tag := range []string{"main@2", "main-1@2", "main-2@2"} {
+		if err := box.Outbound().Remove(tag); err != nil {
+			t.Fatalf("remove %s in dependency order: %v", tag, err)
 		}
 	}
 }

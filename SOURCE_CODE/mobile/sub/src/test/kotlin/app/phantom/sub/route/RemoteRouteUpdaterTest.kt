@@ -106,6 +106,18 @@ class RemoteRouteUpdaterTest {
         assertTrue(updated.skipped[0].contains("process_path_regex"))
     }
 
+    @Test fun oversizedDownloadKeepsOldRules() = runTest {
+        server.enqueue(MockResponse().setBody("123456789").removeHeader("Content-Length"))
+        val old = oldProfile(server.url("/route").toString())
+        val repo = FakeRouteRepo(mutableMapOf(1L to old))
+        val updater = RemoteRouteUpdater(OkHttpClient(), repo, maxBodyBytes = 8)
+
+        val result = updater.update(1)
+
+        assertTrue(result.isFailure)
+        assertEquals(old, repo.byId[1])
+    }
+
     @Test fun noRemoteUrlFails() = runTest {
         val repo = FakeRouteRepo(mutableMapOf(1L to oldProfile("")))
         val updater = RemoteRouteUpdater(OkHttpClient(), repo)

@@ -36,7 +36,9 @@ func init() {
 		encoder.Encode(memObject)
 	})
 	go func() {
-		err := http.ListenAndServe("0.0.0.0:8964", nil)
+		// pprof and the GC/memory handlers are debugging facilities, not a network API.
+		// Even a debug build must not expose process internals to other hosts.
+		err := http.ListenAndServe("127.0.0.1:8964", nil)
 		if err != nil {
 			log.Debug(err)
 		}
