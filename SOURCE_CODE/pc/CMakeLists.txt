@@ -173,6 +173,12 @@ set(PROJECT_SOURCES
         # v2: hot swap — profile_switch / SwapEligibility
         src/ui/mainWindow/mainwindow_swap.cpp
         src/ui/mainWindow/mainwindow_autoselector.cpp
+        # v2: chain editor — probing an unsaved chain
+        src/ui/mainWindow/mainwindow_chain.cpp
+        include/testing/ChainPicker.h
+        src/testing/ChainPicker.cpp
+        include/testing/pipeline/SpeedFloorPlan.h
+        src/testing/pipeline/SpeedFloorPlan.cpp
         src/ui/mainWindow/TestRunner.cpp
         include/ui/mainWindow/MainWindowInternal.h
         include/ui/mainWindow/TestRunner.h

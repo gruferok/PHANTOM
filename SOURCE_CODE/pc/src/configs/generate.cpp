@@ -1340,7 +1340,22 @@ namespace Configs {
             if (auto scanError = chainScanError(scan); !scanError.isEmpty()) error = scanError;
         }
 
-        QList<int> unwrapChain(int entID) {
+        // The hop list of a profile, in build order: nearest to this PC first,
+        // exit last. That is the reverse of Configs::chain's own order, which
+        // starts at the PC too but is linked detour-first (see ChainPingStage).
+        //
+        // `chainHops` carries hop lists for profiles the repository does not know
+        // about — the chain editor probing a chain it has not saved yet. An entry
+        // there wins over the stored profile, which is what lets the dialog test
+        // exactly what its list shows.
+        QList<int> unwrapChain(int entID, const QHash<int, QList<int>>& chainHops = {}) {
+            const auto synthetic = chainHops.constFind(entID);
+            if (synthetic != chainHops.constEnd()) {
+                QList<int> reversed;
+                for (int idx = synthetic.value().size() - 1; idx >= 0; idx--)
+                    reversed.append(synthetic.value()[idx]);
+                return reversed;
+            }
             auto ent = dataManager->profilesRepo->GetProfile(entID);
             if (ent == nullptr)
             {
@@ -2655,14 +2670,23 @@ namespace Configs {
         return false;
     }
 
-    std::shared_ptr<BuildTestConfigResult> BuildTestConfig(const QList<std::shared_ptr<Profile> > &profiles)
+    std::shared_ptr<BuildTestConfigResult> BuildTestConfig(const QList<std::shared_ptr<Profile> > &profiles,
+                                                          const QHash<int, QList<int>>& chainHops)
     {
         auto res = std::make_shared<BuildTestConfigResult>();
         BuildContext ctx;
         ctx.forTest = true;
         QList<int> entIDs;
         for (const auto& proxy : profiles) entIDs << proxy->id;
-        ctx.prerequisites.dns.direct.domains = QListStr2QJsonArray(getEntDomains(entIDs, ctx.error));
+        // A synthetic chain has no row of its own for the domain lookup to find,
+        // so its hops stand in for it. Without this the server domains of a chain
+        // the editor has not saved yet would miss the direct-DNS carve-out and the
+        // probe could fail to resolve the very hosts it is testing.
+        QList<int> domainSourceIDs = entIDs;
+        for (auto it = chainHops.constBegin(); it != chainHops.constEnd(); ++it) {
+            if (entIDs.contains(it.key())) domainSourceIDs += it.value();
+        }
+        ctx.prerequisites.dns.direct.domains = QListStr2QJsonArray(getEntDomains(domainSourceIDs, ctx.error));
         if (!ctx.prerequisites.dns.direct.domains.isEmpty()) ctx.prerequisites.dns.needDirectDnsRules = true;
         buildDNSSection(ctx, false);
         if (!ctx.error.isEmpty())
@@ -2749,14 +2773,20 @@ namespace Configs {
                     continue;
                 }
             }
-            auto IDs = unwrapChain(item->id);
-            auto group = dataManager->groupsRepo->GetGroup(item->gid);
-            if (group == nullptr) {
+            auto IDs = unwrapChain(item->id, chainHops);
+            // A synthetic chain (the editor's unsaved one) has no group at all, and
+            // its group's landing/front proxies are not part of what is being
+            // checked - see BuildChainTestConfig.
+            const bool syntheticChain = chainHops.contains(item->id);
+            auto group = item->gid >= 0 ? dataManager->groupsRepo->GetGroup(item->gid) : nullptr;
+            if (group == nullptr && !syntheticChain) {
                 res->error = "Null group on profile, data is corrupted";
                 return res;
             }
-            if (group->landing_proxy_id >= 0) IDs.prepend(group->landing_proxy_id);
-            if (group->front_proxy_id >= 0) IDs.append(group->front_proxy_id);
+            if (group != nullptr) {
+                if (group->landing_proxy_id >= 0) IDs.prepend(group->landing_proxy_id);
+                if (group->front_proxy_id >= 0) IDs.append(group->front_proxy_id);
+            }
             int singToXrayPort = -1;
             int xrayToSingPort = -1;
             if (item->outbound->IsXray()) singToXrayPort = xrayPorts[xrayPortIdx++];
@@ -2805,5 +2835,47 @@ namespace Configs {
         res->isXrayNeeded = ctx.result->isXrayNeeded;
 
         return res;
+    }
+
+    std::shared_ptr<BuildTestConfigResult> BuildChainTestConfig(const QList<int>& hopIDs)
+    {
+        // Never saved, so the id is a placeholder: BuildTestConfig uses it only as
+        // the key of the hop list below and as the tag -> profile mapping in the
+        // result, and nothing that reaches the database is derived from it.
+        constexpr int syntheticID = -1;
+
+        // Refused here rather than silently skipped by the build, so the editor can
+        // say why: an extra core is a local process and a custom Xray full config is
+        // a box of its own, and the shared test box can host neither.
+        for (const int hopID : hopIDs) {
+            const auto hop = dataManager->profilesRepo->GetProfile(hopID);
+            if (hop == nullptr || hop->outbound == nullptr) {
+                auto res = std::make_shared<BuildTestConfigResult>();
+                res->error = "A hop of this chain no longer exists";
+                return res;
+            }
+            if (hop->outbound->IsExtraCore() || hop->outbound->IsXrayFullConfig()) {
+                auto res = std::make_shared<BuildTestConfigResult>();
+                res->error = "A chain with an extra core or a custom Xray full config cannot be tested "
+                             "on its own";
+                return res;
+            }
+        }
+
+        auto profile = ProfilesRepo::NewProfile(QStringLiteral("chain"));
+        if (profile == nullptr || profile->Chain() == nullptr)
+        {
+            auto res = std::make_shared<BuildTestConfigResult>();
+            res->error = "Could not create the chain to test";
+            return res;
+        }
+        profile->id = syntheticID;
+        // No group: a group's landing/front proxies belong to where the chain will
+        // live, not to the chain the dialog is assembling.
+        profile->gid = -1;
+        profile->Chain()->list = hopIDs;
+        profile->Chain()->name = "chain under test";
+
+        return BuildTestConfig({profile}, {{syntheticID, hopIDs}});
     }
 }

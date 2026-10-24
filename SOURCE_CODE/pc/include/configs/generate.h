@@ -1,4 +1,5 @@
 #pragma once
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 
@@ -174,5 +175,25 @@ namespace Configs
 
     bool IsValid(const std::shared_ptr<Profile> &ent);
 
-    std::shared_ptr<BuildTestConfigResult> BuildTestConfig(const QList<std::shared_ptr<Profile> > &profiles);
+    // `chainHops` names hop lists for profiles that are not in the repository:
+    // keyed by the id a synthetic chain profile carries, in Configs::chain order.
+    // Only BuildChainTestConfig uses it; every other caller leaves it empty.
+    std::shared_ptr<BuildTestConfigResult> BuildTestConfig(
+        const QList<std::shared_ptr<Profile>> &profiles,
+        const QHash<int, QList<int>> &chainHops = {});
+
+    // v2: chain editor — a test build for a chain that has never been saved.
+    //
+    // The editor's "check" button has to probe the chain exactly as it stands in
+    // the dialog, and every test path so far can only build from saved profiles:
+    // BuildTestConfig resolves a chain through the repository by its id. Rather
+    // than saving a throwaway row for every attempt (and deleting it again, which
+    // races every list refresh), the hop list is handed over directly.
+    //
+    // `hopIDs` is in Configs::chain order — first hop from this PC first, exit
+    // last, the same order the editor's list shows. The synthetic profile has no
+    // group, so a group's landing/front proxies are deliberately not applied: what
+    // is being checked is the chain the user is assembling, not the group it will
+    // be dropped into.
+    std::shared_ptr<BuildTestConfigResult> BuildChainTestConfig(const QList<int> &hopIDs);
 }

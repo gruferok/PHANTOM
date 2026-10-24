@@ -17,3 +17,21 @@ target_include_directories(ProfileTestMarkerTest PRIVATE ${CMAKE_SOURCE_DIR})
 set_target_properties(ProfileTestMarkerTest PROPERTIES AUTOMOC ON)
 target_link_libraries(ProfileTestMarkerTest PRIVATE Qt6::Test)
 add_test(NAME ProfileTestMarkerTest COMMAND ProfileTestMarkerTest)
+
+# v2: chain editor — the auto-pick's ordering rules. Plain C++ on purpose: the
+# rules need no Qt, so this one builds and runs wherever a compiler does.
+add_executable(ChainPickerTest
+    ChainPickerTest.cpp
+    ../src/testing/ChainPicker.cpp
+)
+target_include_directories(ChainPickerTest PRIVATE ${CMAKE_SOURCE_DIR})
+add_test(NAME ChainPickerTest COMMAND ChainPickerTest)
+
+# v2: pipeline v2 — the speed floor must measure every direction it judges. Plain
+# C++ for the same reason.
+add_executable(SpeedFloorPlanTest
+    SpeedFloorPlanTest.cpp
+    ../src/testing/pipeline/SpeedFloorPlan.cpp
+)
+target_include_directories(SpeedFloorPlanTest PRIVATE ${CMAKE_SOURCE_DIR})
+add_test(NAME SpeedFloorPlanTest COMMAND SpeedFloorPlanTest)

@@ -53,6 +53,40 @@
      </property>
     </widget>
    </item>
+   <item>
+    <layout class="QHBoxLayout" name="checkRow">
+     <item>
+      <widget class="QPushButton" name="check_connection">
+       <property name="text">
+        <string>Check</string>
+       </property>
+       <property name="toolTip">
+        <string>Build this chain exactly as it is listed and make one request through it. Nothing is saved: the answer says whether the chain as assembled works, and how fast it answered.</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="auto_pick">
+       <property name="text">
+        <string>Auto-pick</string>
+       </property>
+       <property name="toolTip">
+        <string>Fill the selected row (or add the exit hop when no row is selected) with a server from a group of your choice. Servers the tests already measured are tried first, a hop is never repeated, and each candidate is checked by one request through the whole chain — the group itself is not tested again.</string>
+       </property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <widget class="QLabel" name="check_status">
+     <property name="text">
+      <string/>
+     </property>
+     <property name="wordWrap">
+      <bool>true</bool>
+     </property>
+    </widget>
+   </item>
   </layout>
  </widget>
  <resources/>

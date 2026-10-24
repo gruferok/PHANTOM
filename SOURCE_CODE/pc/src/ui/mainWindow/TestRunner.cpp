@@ -309,6 +309,143 @@ void TestRunner::runIpTests(const QList<int>& profileIDs) {
     runLatencyGroup(LatencyKind::Ip, profileIDs, {});
 }
 
+bool TestRunner::probeTargetOnce(const Target& target, int* latencyMs, QString* error) {
+    libcore::TestReq req;
+    fillCommonTestReq(req, target);
+    req.url = Configs::dataManager->settingsRepo->test_latency_url.toStdString();
+    // One subject, so anything above one is concurrency nobody can use.
+    req.max_concurrency = 1;
+    req.test_timeout_ms = Configs::dataManager->settingsRepo->url_test_timeout_ms;
+
+    bool rpcOK = false;
+    QString coreError;
+    const auto result = defaultClient->Test(&rpcOK, req, &coreError);
+    if (!rpcOK) {
+        // Same prompt the ordinary sweeps raise: the usual reason a Test RPC fails
+        // outright is a missing Xray geo asset, and it is not obvious from the
+        // dialog.
+        mw_->handleXrayGeoAssetError(coreError, MainWindow::tr("a chain"));
+        *error = coreError.isEmpty() ? MainWindow::tr("the test call failed") : coreError;
+        return false;
+    }
+    if (result.results.empty()) {
+        *error = stopRequested_.load() ? MainWindow::tr("the test was stopped")
+                                       : MainWindow::tr("the core returned no result for the chain");
+        return false;
+    }
+
+    const auto& res = result.results.front();
+    const auto probeError = QString::fromStdString(res.error.value());
+    if (res.cancelled.value() || isTestAborted(probeError)) {
+        *error = MainWindow::tr("the test was stopped");
+        return false;
+    }
+    if (!probeError.isEmpty()) {
+        *error = probeError;
+        return false;
+    }
+    *latencyMs = res.latency_ms.value();
+    if (*latencyMs <= 0) {
+        *error = MainWindow::tr("the chain answered nothing");
+        return false;
+    }
+    return true;
+}
+
+void TestRunner::runChainProbe(const QList<int>& hopIDs,
+                               const std::function<void(const ChainProbeResult&)>& done) {
+    // Always on the UI thread, so a caller may touch widgets from it without
+    // knowing which thread the probe finished on.
+    const auto reply = [done](const ChainProbeResult& result) {
+        if (!done) return;
+        runOnUiThread([done, result] { done(result); });
+    };
+
+    if (hopIDs.isEmpty()) {
+        ChainProbeResult result;
+        result.error = MainWindow::tr("the chain is empty");
+        reply(result);
+        return;
+    }
+    if (chainProbeRunning_.exchange(true)) {
+        ChainProbeResult result;
+        result.error = MainWindow::tr("another check is already running");
+        reply(result);
+        return;
+    }
+    if (!session_.tryLock()) {
+        chainProbeRunning_.store(false);
+        ChainProbeResult result;
+        result.error = MainWindow::tr("a profile test is running, so the core is busy; try again when it ends");
+        reply(result);
+        return;
+    }
+    sessionGen_.fetch_add(1);
+
+    runOnNewThread([this, hopIDs, reply] {
+        stopRequested_.store(false);
+
+        ChainProbeResult out;
+        // An extra core is a local process listening on 127.0.0.1, and a custom
+        // Xray full config is a box of its own: neither can be folded into the
+        // shared test box, so the ordinary chain test path skips them. Said here,
+        // where it can be translated, instead of surfacing as "nothing to test".
+        bool unprobeable = false;
+        for (const int hopID : hopIDs) {
+            const auto hop = Configs::dataManager->profilesRepo->GetProfile(hopID);
+            if (hop == nullptr || hop->outbound == nullptr) {
+                out.error = MainWindow::tr("a hop of this chain no longer exists");
+                reply(out);
+                chainProbeRunning_.store(false);
+                session_.unlock();
+                return;
+            }
+            if (hop->outbound->IsExtraCore() || hop->outbound->IsXrayFullConfig()) {
+                unprobeable = true;
+                break;
+            }
+        }
+        if (unprobeable) {
+            out.error = MainWindow::tr("a chain with an extra core or a custom Xray full config cannot be "
+                           "checked on its own; start it to find out whether it works");
+        } else {
+            const auto build = Configs::BuildChainTestConfig(hopIDs);
+            if (build == nullptr) {
+                out.error = MainWindow::tr("the chain could not be built");
+            } else if (!build->error.isEmpty()) {
+                out.error = build->error;
+            } else if (build->outboundTags.isEmpty()) {
+                out.error = MainWindow::tr("the chain could not be built, so there was nothing to check");
+            } else {
+                Target target;
+                target.coreConfig = QJsonObject2QString(build->coreConfig, false);
+                target.xrayConfig = build->isXrayNeeded ? QJsonObject2QString(build->xrayConfig, false) : "";
+                target.xrayFullConfigs = build->xrayFullConfigs;
+                target.outboundTags = build->outboundTags;
+                target.tag2entID = build->tag2entID;
+                target.entID = -1;
+                QString probeError;
+                int latency = 0;
+                if (probeTargetOnce(target, &latency, &probeError)) {
+                    out.ran = true;
+                    out.latencyMs = latency;
+                } else {
+                    out.error = probeError;
+                }
+            }
+        }
+
+        if (out.ran) {
+            MW_show_log(MainWindow::tr("Chain check: answered in %1 ms.").arg(out.latencyMs));
+        } else {
+            MW_show_log(MainWindow::tr("Chain check failed: %1").arg(out.error));
+        }
+        chainProbeRunning_.store(false);
+        session_.unlock();
+        reply(out);
+    });
+}
+
 void TestRunner::runLatencyGroup(LatencyKind kind, const QList<int>& requestedIDs,
                                  const std::function<void()>& onFinished,
                                  const std::function<void(int)>& onResult) {

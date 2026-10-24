@@ -199,6 +199,13 @@ public:
 
     void cancel_select_mode();
 
+    // v2: chain editor — checks a chain that has not been saved yet, i.e. the hops
+    // the dialog currently lists. Nothing is written to the profile tables; a
+    // marker for the hop the auto-pick tried is stored by the dialog itself.
+    // `done` fires on the UI thread, exactly once: ok, the latency, and why not.
+    void chain_probe(const QList<int> &hopIDs,
+                     const std::function<void(bool ok, int latencyMs, const QString &error)> &done);
+
     void RegisterHotkey(bool unregister);
 
     bool StopVPNProcess();

@@ -248,8 +248,9 @@ void DialogTestPlans::buildStagePages() {
         minUlMbps_->setSuffix(tr(" Mbps"));
         minUlMbps_->setSpecialValueText(tr("do not check"));
         minUlMbps_->setToolTip(tr(
-            "Upload can only be measured in the speedtest.net mode; a plain download leaves it "
-            "unmeasured, and the stage says so in its note rather than rejecting everyone."));
+            "Upload can only be measured with speedtest.net, so setting a floor here switches the "
+            "run to speedtest.net by itself: a server that passes download alone must not pass a "
+            "plan that asks for both directions. Zero leaves upload unmeasured and unjudged."));
         form->addRow(tr("Upload at least"), minUlMbps_);
 
         speedMode_ = new QComboBox(page);
@@ -427,7 +428,10 @@ namespace {
             QStringList parts;
             if (dl > 0) parts << DialogTestPlans::tr("↓ %1 Mbps").arg(dl);
             if (ul > 0) parts << DialogTestPlans::tr("↑ %1 Mbps").arg(ul);
-            parts << (stage.params["mode"].toString(QStringLiteral("simple")) == QLatin1String("full")
+            // An upload floor cannot be met by a plain download, so the stage runs
+            // speedtest.net whatever the mode says; the summary must not claim
+            // otherwise.
+            parts << (ul > 0 || stage.params["mode"].toString(QStringLiteral("simple")) == QLatin1String("full")
                           ? DialogTestPlans::tr("speedtest.net")
                           : DialogTestPlans::tr("plain download"));
             return parts.join(QStringLiteral(", "));
