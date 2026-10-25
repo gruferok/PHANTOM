@@ -2,11 +2,14 @@
 
 Экспорт — ПК: `SOURCE_CODE/pc/src/configs/export/MobileBundle.cpp`; импорт — ПК:
 `SOURCE_CODE/pc/src/configs/import/BundleImporter.cpp`, телефон: `SOURCE_CODE/mobile/sub/src/main/kotlin/app/phantom/sub/bundle/BundleImporter.kt`,
-кодек: `BundleCodec.kt`. Спецификация — `DOCUMENTATION/BUNDLE_SPEC_V1.md` (или раздел в `LAN_SYNC.md` —
-уточнить при первом коммите; если файла нет, он создаётся в W6).
+кодек: `BundleCodec.kt`. Спецификация — `DOCUMENTATION/BUNDLE_SPEC_V1.md` (создаётся в W6, см. ниже).
 
 Все правки — волна **W6**, кроме V-B01/V-B05, которые входят в W1 (I1: «правило не может молча исчезнуть»)
 и в W2 (V-B02 — часть решения D1).
+
+**Документ формата.** `DOCUMENTATION/BUNDLE_SPEC_V1.md` в репозитории отсутствует — он создаётся в W6 (описание
+полей, версий, правил совместимости). W1 и W2 правки спеки не ждут: они меняют поведение импорта, а не формат
+на проводе, и до появления документа фиксируются в `DOCUMENTATION/LAN_SYNC.md` §«Пакет».
 
 ---
 
@@ -137,8 +140,9 @@ for (sub in b.uniqueSubscriptions()) {
 
 **Правки.**
 1. `BundleImporter.cpp:320-345` — различать наличие ключа (`source.contains("autoUpdateHours")`).
-2. `SOURCE_CODE/mobile/sub/.../bundle/BundleModels.kt` (`BundleSubscription`) — `autoUpdateHours: Int?`
-   (сейчас, вероятно, `Int = 24`; проверить и сделать nullable, чтобы «нет поля» ≠ «0»).
+2. `SOURCE_CODE/mobile/sub/.../bundle/Bundle.kt:48` (`BundleSubscription.autoUpdateHours: Int = 12`) —
+   сделать `Int?` без значения по умолчанию (сейчас дефолт 12 означает «поле всегда есть», и «нет поля» ≠
+   «оставить как есть»). Все конструкторы обновляются: `BundleExporter.kt:108`, `BundleImporter.kt:169,173`.
 3. `DOCUMENTATION/BUNDLE_*` — зафиксировать: отсутствие поля = «не менять», `0` = «выключить».
 
 **Код.**

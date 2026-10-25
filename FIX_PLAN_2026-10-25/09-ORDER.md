@@ -18,7 +18,7 @@ W0 (сборка)  ──►  W1 (данные/приватность)  ──�
 | V-P01 | V-P03, V-P14, N4 | все три используют `Database::Transaction` |
 | V-M02 (`RuleSpec.hasSelector`) | V-B05 | одна функция валидации правила |
 | V-M03 (`RuleSetResolution`) | N1, V-M05 | тип зависимости `CoreController` меняется один раз |
-| V-L03 (`BundleApplyResult`) | V-L05 | диалог подтверждения возвращает результат приёмнику |
+| V-L03 (`BundleApplyResult`) | V-L05 | диалог подтверждения возвращает результат приёмнику; **обе карточки — в W1**, порядок внутри волны обязателен |
 | Корпус `testdata/links` | V-X01…X09, V-B02 | фикстуры — общий контракт обеих сторон |
 | V-M01 | N5 | тест пишется вместе с исправлением |
 
@@ -40,7 +40,7 @@ W0 (сборка)  ──►  W1 (данные/приватность)  ──�
 
 **Гейт W0:** четыре команды из `07-BUILD-DOCS.md` выполняются на чистой машине; CI зелёный.
 
-### W1 — «не терять данные и не сливать трафик» (17 коммитов)
+### W1 — «не терять данные и не сливать трафик» (18 коммитов)
 
 8. `fix(db): single writer per connection (Database::Transaction)` — V-P01
 9. `fix(db): read route ids under the same lock` — N4
@@ -56,36 +56,36 @@ W0 (сборка)  ──►  W1 (данные/приватность)  ──�
 19. `fix(mobile): require an explicit bridge secret` — N3
 20. `fix(bundle): never rewrite an unknown server key to proxy` — V-B01
 21. `fix(bundle): reject version 0 and selector-less rules` — V-B05
-22. `fix(sync-pc): apply bundle's active route only when the user hasn't chosen` — V-L04
-23. `fix(sync-mobile): confirm a bundle before applying it` — V-L05
-24. `fix(sync): throttle pairing attempts, stop the service with the dialog` — V-L06
+22. `fix(sync): propagate the apply result to the sender (BundleApplyResult)` — V-L03
+23. `fix(sync-pc): apply bundle's active route only when the user hasn't chosen` — V-L04
+24. `fix(sync-mobile): confirm a bundle before applying it` — V-L05
+25. `fix(sync): throttle pairing attempts per source, stop the service with the dialog` — V-L06
 
-**Гейт W1:** R3, R5, R6, R8, R10, R11 из `README.md` §5 зелёные; ручной сценарий «VPN включается/выключается
+**Гейт W1:** R3–R8, R10, R11, R13–R15 из `README.md` §5 зелёные; ручной сценарий «VPN включается/выключается
 во время загрузки rule-set» укладывается в 1 с.
 
-### W2 — «ссылки ходят в обе стороны» (11 коммитов)
+### W2 — «ссылки ходят в обе стороны» (13 коммитов)
 
-25. `test(interop): shared link corpus and both-side test harness` — инфраструктура D1
-26. `fix(pc,mobile): VMess in v2rayN form + legacy import` — V-X01
-27. `fix(pc,mobile): canonical WireGuard link` — V-X02
-28. `fix(pc): keep zeros in reserved` — V-X03
-29. `fix(pc): export hysteria2 obfs type` — V-X04
-30. `fix(pc,mobile): hysteria2 port range in mport` — V-X05
-31. `fix(mobile): shadowsocks plugin/uot` — V-X06
-32. `fix(mobile): tuic/hysteria2 extra fields and TLS flags` — V-X07
-33. `fix(pc): explicit TLS security parsing` — V-X08, V-X09
-34. `fix(mobile): normalise splithttp, reject unknown transports` — V-M04
-35. `fix(mobile): xray bridge keeps spiderX and alpn; vless encryption` — V-M06, V-M09
-36. `fix(mobile): DNS server parsing` — V-M08 (+ V-M11 диагностика парсеров)
-37. `fix(pc): export only linkable profiles to a mobile bundle` — V-B02
+26. `test(interop): shared link corpus and both-side test harness` — инфраструктура D1
+27. `fix(pc,mobile): VMess in v2rayN form + legacy import` — V-X01
+28. `fix(pc,mobile): canonical WireGuard link` — V-X02
+29. `fix(pc): keep zeros in reserved` — V-X03
+30. `fix(pc): export hysteria2 obfs type` — V-X04
+31. `fix(pc,mobile): hysteria2 port range in mport` — V-X05
+32. `fix(mobile): shadowsocks plugin/uot` — V-X06
+33. `fix(mobile): tuic/hysteria2 extra fields and TLS flags` — V-X07
+34. `fix(pc): explicit TLS security parsing` — V-X08, V-X09
+35. `fix(mobile): normalise splithttp, reject unknown transports` — V-M04
+36. `fix(mobile): xray bridge keeps spiderX and alpn; vless encryption` — V-M06, V-M09
+37. `fix(mobile): DNS server parsing` — V-M08 (+ V-M11 диагностика парсеров)
+38. `fix(pc): export only linkable profiles to a mobile bundle` — V-B02
 
-**Гейт W2:** R1, R2, R4 зелёные; `DOCUMENTATION/LINK_FORMATS.md` существует и соответствует корпусу.
+**Гейт W2:** R1, R2 зелёные; `DOCUMENTATION/LINK_FORMATS.md` существует и соответствует корпусу.
 
-### W3 — «LAN-протокол не падает от чужого байта» (6 коммитов)
+### W3 — «LAN-протокол не падает от чужого байта» (5 коммитов)
 
-38. `fix(sync-mobile): bound and validate Content-Length` — V-L01, N2
-39. `fix(sync-pc): treat a malformed length as an error` — V-L02
-40. `fix(sync): propagate the apply result to the sender` — V-L03
+39. `fix(sync-mobile): bound and validate Content-Length` — V-L01, N2
+40. `fix(sync-pc): treat a malformed length as an error` — V-L02
 41. `fix(sync): unify the idle timeout at 15 s` — V-L07
 42. `fix(sync-pc): broadcast on every interface; 413 for oversized requests` — V-L08, V-L10
 43. `fix(sync-mobile,pc): hello without a code; incremental request parsing` — V-L09, V-L11
@@ -121,11 +121,11 @@ W0 (сборка)  ──►  W1 (данные/приватность)  ──�
 | Волна | Автоматическая приёмка | Ручная приёмка |
 |---|---|---|
 | W0 | `ci:clean-build`, `ci:proto-up-to-date`, `ci:aar-verify`, `ci:no-lfs-pointers` | клон на чистую машину, 4 команды |
-| W1 | R3, R5, R6, R8, R10, R11 + `DatabaseConcurrencyTest` + `LanSyncAttemptsTest` | «только PHANTOM» не заворачивает весь трафик; выключение VPN во время загрузки rule-set; пакет по LAN требует подтверждения; 10 неверных кодов → блокировка |
-| W2 | R1, R2, R4 + `interop` джоб (оба языка) | 3 реальные подписки ПК → телефон и обратно |
+| W1 | R3–R8, R10, R11, R13–R15 | «только PHANTOM» не заворачивает весь трафик; выключение VPN во время загрузки rule-set; пакет по LAN требует подтверждения; 10 неверных кодов → блокировка |
+| W2 | R1, R2 + `interop` джоб (оба языка) | 3 реальные подписки ПК → телефон и обратно |
 | W3 | R9, `LanSyncProtocolTest` ×2 языка, фаззинг 10 мин | синхронизация по Wi-Fi с телефоном и ПК |
 | W4 | `DownloadVerifyTest`, `GeoAssetValidateTest`, `WorkerPoolTest`, `DatabaseCheckpointTest` | обновление с проверкой хэша; скачивание geo; импорт 5k профилей |
-| W5 | `go test ./...` (включая новые `dispatch_test.go`, `server_test.go`, `server_swap_test.go`) | hot swap 10 раз подряд без разрыва |
+| W5 | R12 + `go test ./...` (включая новые `dispatch_test.go`, `server_test.go`, `server_swap_test.go`) | hot swap 10 раз подряд без разрыва |
 | W6 | `BundleCodecTest`, `BundleImporterTest`, `docs-paths` | импорт файла бандла, экспорт, LAN-обмен |
 
 ---
@@ -145,7 +145,7 @@ W0 (сборка)  ──►  W1 (данные/приватность)  ──�
 | V-X09 | L | W2 | S |
 | V-L01 | M/H | W3 | S |
 | V-L02 | M | W3 | S |
-| V-L03 | M | W3 | M |
+| V-L03 | M | W1 | M |
 | V-L04 | M/H | W1 | S |
 | V-L05 | M/H | W1 | M |
 | V-L06 | M | W1 | M |
@@ -208,25 +208,30 @@ W0 (сборка)  ──►  W1 (данные/приватность)  ──�
 
 ## 5. Трудозатраты
 
+Пересчитано по карточкам (после переноса V-L03 в W1 и добавления D7): сумма по карточкам совпадает с суммой
+по волнам.
+
 | Волна | Оценка, инженеро-дней | Что внутри |
 |---|---|---|
-| W0 | **8** | 6 дефектов сборки + 1 схема Room, включая CI |
-| W1 | **27,5** | 13 дефектов + 4 новые находки; самая тяжёлая — V-P01 (4 дня) |
-| W2 | **18** | 9 interop + 5 мобильных + 1 бандл, включая корпус фикстур (2 дня) |
-| W3 | **7,5** | 8 LAN + N2, включая фаззинг |
-| W4 | **9,5** | 10 дефектов ПК |
-| W5 | **7,5** | 6 дефектов ядра |
-| W6 | **3** | 4 записи + 2 документационных |
-| **Итого** | **≈ 81** | один инженер — ~4 месяца |
+| W0 | **8** | 7 карточек сборки + Room-схема, включая CI |
+| W1 | **31,5** | 18 карточек: V-P01 (4) — самая тяжёлая; V-M03 (3); V-L03/V-L05 вместе (3,5); V-L06 с блокировкой по источнику (1,5); D7 — разбор новых строк по ресурсам (1); R13–R15 (0,5) |
+| W2 | **18** | 15 карточек, включая корпус фикстур (2) и двусторонний harness (1) |
+| W3 | **5,5** | 8 карточек, включая фаззинг обеих реализаций |
+| W4 | **9,5** | 10 карточек ПК |
+| W5 | **7,5** | 6 карточек ядра |
+| W6 | **3** | 6 карточек (бандл, подписки, документы) |
+| **Итого** | **83** | один инженер — ~4 месяца; двое — ~10–11 недель до конца W2 |
 
 С двумя инженерами (один ведёт ПК+ядро, второй — телефон+LAN) критический путь `W0 → W1 → W2` ≈
 **10–11 недель**; W3–W6 идут параллельно, начиная с W1.
 
 ## 6. Что считать «планом выполненным»
 
-- Все 12 регрессионных тестов из `README.md` §5 существуют и зелёные в CI.
+- Все 15 регрессионных тестов из `README.md` §5 существуют и зелёные в CI, каждый — в своей волне.
 - `ci:clean-build` собирает все три платформы из чистого клона без ручных шагов.
 - Ни один пункт из `../REVIEW_VERIFICATION_2026-10-25/01-CONFIRMED.md` не остался без commit-ссылки.
 - `DOCUMENTATION/LINK_FORMATS.md`, `LAN_SYNC.md`, `BUILD_INSTRUCTIONS.md`, спека бандла описывают **то, что
   делает код**, и проверяются `docs-line-refs`/`interop` джобами.
 - Опровергнутые находки (`02-REFUTED-AND-WEAKENED.md`) не «починены» — они и не должны быть.
+- Ни одна новая пользовательская строка не введена литералом (D7); ни один новый `.cpp/.h` не забыт в
+  `pc/CMakeLists.txt` (D8) — проверяется грепом в `ci:docs-paths`.

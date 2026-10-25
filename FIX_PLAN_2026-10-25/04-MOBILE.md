@@ -256,6 +256,12 @@ internal fun transportFromQuery(query: Map<String, String>): Transport {
 **Совместимость.** Ссылки с `splithttp` перестают валить старт: они уходят в Xray-мост. Ссылки с неизвестным
 транспортом теперь дают внятную ошибку импорта вместо «ядро не запустилось».
 
+**Кого затрагивает бросок исключения.** `transportFromQuery` вызывают `VlessParser.kt:20`, `VmessParser.kt:44`,
+`TrojanParser` (грепом `transportFromQuery`), а также `LinkParser.parse:29-32` как единственная точка, которая
+превращает исключение в `ParseResult.Failed`. Импорт бандла (`BundleImporter.buildPreview:119-125`) вызывает
+`LinkParser.parse` и уже обрабатывает `Failed` — правок не требует; прямых вызовов `transportFromQuery` вне
+парсеров нет (проверить грепом при реализации).
+
 **Тест.** `config/src/test/.../parse/LinkParserTest.kt`: `type=splithttp` → `transport.type == "xhttp"`,
 `core == XRAY`; `type=xtls` → `ParseResult.Failed` с текстом `unknown transport type`. Голдены
 `config/src/test/resources/golden/vless-xhttp-*.xray.json` подтверждают, что Xray-путь собирается.
@@ -286,21 +292,42 @@ fun save() = viewModelScope.launch {
     val route = RouteSpec(rules = s.rules, final = s.final, appsMode = s.appsMode, apps = s.apps)
     val savedId = if (s.id == 0L) routes.insert(RouteProfileEntity(name = s.name, route = route, skipped = s.skipped))
                   else { routes.update(RouteProfileEntity(id = s.id, name = s.name, route = route, skipped = s.skipped)); s.id }
+
+    // Сначала убеждаемся, что новый маршрут вообще собирается: правило с пропавшим
+    // rule-set или перевёрнутый allow-list должны провалить сохранение, а не убить
+    // работающий VPN. restart() останавливает ядро до сборки конфига.
+    val plan = controller.previewRestart(savedId)
+    if (plan is RestartPlan.Blocked) {
+        _error.value = plan.reason
+        return@launch
+    }
+
     ensureRuleSets(s.rules.flatMap { it.ruleSet }.distinct())
-    val isActive = settings.activeRouteId.first() == savedId
-    if (isActive && controller.state.value is VpnState.Running) {
+    if (settings.activeRouteId.first() == savedId && controller.state.value is VpnState.Running) {
         controller.restart("routing profile edited")
             .onFailure { _error.value = it.message ?: "не удалось перезапустить VPN" }
     }
 }
 ```
+```kotlin
+// CoreController: проверка без побочных эффектов — генерация конфига с уже
+// разрешёнными rule-set, без остановки ядра и без запуска.
+sealed interface RestartPlan {
+    data object Ok : RestartPlan
+    data class Blocked(val reason: String) : RestartPlan
+}
+
+suspend fun previewRestart(routeId: Long): RestartPlan { /* generate() в try/catch */ }
+```
 
 **Совместимость.** Поведение меняется на ожидаемое; лишний рестарт только при реальном сохранении активного
 профиля.
 
-**Тест.** `app/src/test/.../RouteViewModelSaveTest.kt` (Robolectric/JVM с фейковым `CoreController`):
-сохранение активного профиля при `Running` → `restart` вызван один раз с причиной; сохранение
-неактивного → не вызван; сохранение при `Stopped` → не вызван.
+**Тест.** `app/src/test/.../RouteViewModelSaveTest.kt` (JVM с фейковым `CoreController`):
+1. сохранение активного профиля при `Running` → `restart` вызван один раз с причиной;
+2. сохранение неактивного → не вызван; при `Stopped` → не вызван;
+3. `previewRestart` вернул `Blocked` → ядро **не** останавливалось (`stop`/`restart` не вызваны), показана
+   ошибка — это R6.
 
 **Риск.** Средний: рестарт при каждом нажатии «Сохранить» — если пользователь правит профиль многократно,
 VPN перезапускается каждый раз. Приемлемо; альтернатива (сравнение содержимого) описана в карточке как
@@ -436,14 +463,14 @@ private fun dnsServerObject(address: String): JsonObject {
 #### V-M09 · `encryption` для VLESS теряется, Xray-мост жёстко пишет `none`
 `L` · волна **W2** · оценка **S**
 
-**Причина.** В мобильных парсерах/модели слова `encryption` нет; `XrayBridge.kt:79` жёстко пишет
+**Причина.** В мобильных парсерах/модели слова `encryption` нет; `XrayBridge.kt:81` жёстко пишет
 `"encryption":"none"` — сервер с непустым `encryption` подключиться не сможет, и даже не попадёт в Xray-путь.
 
 **Правки.**
 1. `config/.../model/ServerSpec.kt:50-68` — поле `encryption: String? = null`.
 2. `config/.../parse/VlessParser.kt:14-34` — читать `encryption`, выбирать `CoreKind.XRAY` при значении ≠
    `none`/пусто (как на ПК: `utils.cpp:49-62`).
-3. `config/.../gen/XrayBridge.kt:79` — писать `spec.encryption ?: "none"`.
+3. `config/.../gen/XrayBridge.kt:81` — писать `spec.encryption ?: "none"`.
 4. `config/.../gen/Outbounds.kt:16-23` — для sing-box-ветки: `encryption` не поддерживается → если задан ≠
    `none`, добавлять предупреждение (в `ConfigGenerator`), но не ронять старт (в Xray попадёт по п. 2).
 
@@ -545,7 +572,7 @@ private fun shouldRetry(code: Int) = code in retryStatuses
 | V-M06 | W2 | S | `XrayBridge.kt:103-117` |
 | V-M07 | W0 | S | `data/schemas/…/2.json` |
 | V-M08 | W2 | M | `Dns.kt:36-76` |
-| V-M09 | W2 | S | `ServerSpec.kt`, `VlessParser.kt`, `XrayBridge.kt:79` |
+| V-M09 | W2 | S | `ServerSpec.kt`, `VlessParser.kt`, `XrayBridge.kt:81` |
 | V-M10 | W6 | S | `SubscriptionFetcher.kt:46-76`, `IdentityResolver.kt:73-78` |
 | V-M11 | W2 | S | `ShadowsocksParser.kt:14-32`, `VmessParser.kt:46` |
 | V-M12 | W6 | S | импорт/бейдж/док |

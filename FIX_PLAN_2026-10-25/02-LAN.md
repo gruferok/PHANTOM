@@ -4,9 +4,12 @@
 `SOURCE_CODE/pc/src/sync/LanSyncService.cpp`; телефон — `SOURCE_CODE/mobile/sub/src/main/kotlin/app/phantom/sub/sync/LanSyncProtocol.kt`
 + `LanSyncService.kt`. Спецификация — `DOCUMENTATION/LAN_SYNC.md`.
 
-**Порядок внутри волны W3:** V-L01 и V-L02 (разбор) → V-L03 и V-L09, V-L10 (коды ответов и авторизация) →
-V-L11 (производительность) → V-L06 (защита от перебора) → V-L08, V-L07 (обнаружение и таймауты, вместе с доком).
-V-L04/V-L05 — в волне W1, потому что это потеря/подмена пользовательской маршрутизации.
+**Порядок внутри волны W3:** V-L01 и V-L02 (разбор) → V-L09, V-L10 (коды ответов и авторизация) →
+V-L11 (производительность) → V-L08, V-L07 (обнаружение и таймауты, вместе с доком).
+
+**В волне W1** — V-L03, V-L04, V-L05, V-L06: это не «гигиена протокола», а потеря данных и подмена
+маршрутизации (V-L03 — отправитель считает отказ успехом; V-L05 зависит от типа результата из V-L03, поэтому
+обе карточки обязаны быть в одной волне).
 
 **Общая инфраструктура:** `pc/tests/LanSyncProtocolTest.cpp` и
 `mobile/sub/src/test/kotlin/app/phantom/sub/sync/LanSyncProtocolTest.kt` уже есть и держат одинаковые кейсы.
@@ -89,7 +92,7 @@ if (length >= 0 && static_cast<std::size_t>(length) > available) {
 ---
 
 #### V-L03 · Телефон: результат применения пакета игнорируется, ответ всегда `200 {"ok":true}`
-`M` · волна **W3** · оценка **M**
+`M` · волна **W1** · оценка **M**
 
 **Причина.** `LanSyncService.kt:330-336` получает от `bundleReceiver` строку «Пакет не применён: …» и всё равно
 отвечает `200 {"ok":true}`. Отправитель (ПК или телефон) считает синхронизацию успешной, хотя база не изменилась.
@@ -216,9 +219,14 @@ private suspend fun receiveBundle(text: String): BundleApplyResult {
 
 **Правки.**
 1. Новый `AttemptLimiter` — одинаковые правила в обеих реализациях:
-   `maxFailuresBeforeDelay = 3`, `delay = min(2^(n-3)·500 мс, 5 с)`, `lockoutAfter = 10`, `lockout = 5 мин`.
-   ПК: `SOURCE_CODE/pc/src/sync/LanSyncAttempts.h/.cpp` (+ тест). Телефон: класс в
-   `mobile/sub/.../sync/LanSyncAttempts.kt`.
+   `maxFailuresBeforeDelay = 3`, `delay = min(2^(n-3)·500 мс, 5 с)`, `lockoutAfter = 10`,
+   `lockout = 60 с` **на источник** (`QHostAddress` на ПК, `remoteAddress` на телефоне) + общий
+   «мягкий» троттлинг 20 неудач/мин на устройство.
+   ПК: `SOURCE_CODE/pc/src/sync/LanSyncAttempts.h/.cpp` (+ регистрация в `pc/CMakeLists.txt`, см. D8).
+   Телефон: класс в `mobile/sub/.../sync/LanSyncAttempts.kt`.
+   **Почему не 5 минут глобально:** жёсткий общий lockout — рычаг DoS: любой в сети блокирует пейринг
+   владельцу. Блокировка по источнику ограничена 60 с, а легитимный пользователь при этом может позвать
+   пейринг с другого устройства.
 2. `LanSyncProtocol.h:45-53` — добавить в `enum class Status` значение `TooManyRequests = 429` и строку
    `"Too Many Requests"` в `StatusText` (`LanSyncProtocol.cpp:43-56`); иначе на ПК нет способа ответить `429`.
 3. `LanSyncService.cpp:465-475` — перед ответом `403` вызвать `attempts_.failure()`, при `!attempts_.allowed()`
@@ -253,11 +261,14 @@ attempts_.success();
 любой не-200 как ошибку, менять парсер не нужно.
 
 **Тест.** `LanSyncAttemptsTest` (C++ и Kotlin, одинаковые кейсы): 3 неудачи → задержка 0, 4-я → 500 мс,
-10-я → lockout; успех сбрасывает счётчик. Тест `mainwindow_sync`: после закрытия диалога `isRunning() == false`.
+10-я с одного адреса → lockout 60 с **только для этого адреса** (второй адрес обслуживается сразу);
+успех сбрасывает счётчик. Тест `mainwindow_sync`: после закрытия диалога `isRunning() == false`.
 
-**Риск.** Средний: `QThread::msleep` в обработчике блокирует поток сервиса — задержку делать после отправки
-ответа либо в отдельном `QTimer`; в карточке выбран вариант «ответ сразу, задержка перед следующим
-`ParseRequest` того же сокета» (сокет закрывается после ответа, так что достаточно отсрочки перед `disconnectFromHost`).
+**Риск.** Средний: задержка не должна блокировать поток сервиса. Решение: ответ `403`/`429` уходит
+**немедленно**, а задержка реализуется как пауза перед `disconnectFromHost()` того же сокета
+(`QTimer::singleShot(delay, socket, &QTcpSocket::disconnectFromHost)` на ПК, `delay()` перед закрытием на
+телефоне). Тогда ожидание не держит ни поток, ни UI, и следующий запрос этого источника приходит уже после
+паузы.
 
 ---
 
@@ -416,7 +427,7 @@ void LanSyncService::handleServerConnection(QTcpSocket *socket, Connection &conn
 |---|---|---|---|
 | V-L01 | W3 | S | `LanSyncProtocol.kt:251-259` |
 | V-L02 | W3 | S | `LanSyncProtocol.cpp:180-200` |
-| V-L03 | W3 | M | `LanSyncService.kt:330-336, 44-52` |
+| V-L03 | W1 | M | `LanSyncService.kt:330-336, 44-52` |
 | V-L04 | W1 | S | `BundleImporter.cpp:480-492` + флаг в `SettingsRepo` |
 | V-L05 | W1 | M | `SyncViewModel.kt:108-140` |
 | V-L06 | W1 | M | `LanSyncProtocol.{h,cpp}` + `mainwindow_sync.cpp:121-126` |

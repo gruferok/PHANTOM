@@ -175,8 +175,7 @@ void RoutesRepo::UpdateRouteProfiles(const QList<std::shared_ptr<RouteProfile>>&
 **Правки.**
 1. `ConfigGeneratorTest.kt` — три новых теста: `ONLY = [ownPackage]`, `ONLY = [ownPackage, чужой]`,
    `ONLY = []`.
-2. `service/src/androidTest/.../VpnServiceTest.kt` — кейс на фактический `VpnService.Builder`
-   (см. V-M01).
+2. `service/src/androidTest/.../VpnServiceTest.kt` — кейс на фактический `VpnService.Builder` (см. V-M01).
 3. Правило на будущее: в `README` тестового модуля (или `AGENTS.md`) — «каждый режим `AppsMode` тестируется с
    пустым, частичным и полным списком».
 

@@ -60,12 +60,20 @@ func Stop() {
 
 **Совместимость.** Поведение меняется только в аварийных ветках; успешный старт/стоп не затронут.
 
-**Тест.** `server_test.go` (новый): 
+**Тест.** `server_test.go` (новый). Важно: `internal/process.Process` — **конкретная структура**
+(`internal/process/process.go:14`), интерфейса нет, поэтому «подставить фейк» нельзя. Тест работает с реальным
+процессом:
 1. `Start` с `NeedExtraProcess = true`, `ExtraProcessPath = "/bin/sleep"`, args `"30"`, и заведомо битым
-   `XrayConfig` → `Start` вернул ошибку, и процесса `sleep 30` в системе нет (проверка через
-   `process.FindProcessByName`/`pgrep` в тесте).
-2. `Stop` с `box == nil` и подставленным фейковым `extraProcess` (интерфейс `Process` уже абстрагирован) →
-   `Stop()` вызван.
+   `XrayConfig` → `Start` вернул ошибку, и процесса с этим аргументом в системе **нет**:
+   `exec.Command("pgrep", "-f", "sleep 30").Run()` возвращает `*exec.ExitError` (в тесте — `runtime.GOOS !=
+   "windows"`, иначе `tasklist`).
+2. `Stop` после такого неудачного `Start` (когда `box == nil`) не паникует и не оставляет `extraProcess`
+   непустым (`extraProcess == nil` после вызова).
+3. Гонка: `Start` (успешный) → `Stop` → `Start` (успешный) 5 раз подряд → количество процессов `sleep`
+   не растёт (счётчик `pgrep -c -f`).
+
+Если понадобится проверять ветку без запуска процессов — единственный путь вынести `extraProcess` в
+маленький интерфейс `stopper interface{ Stop() }`; это отдельная правка, в план W5 не входит.
 
 **Риск.** Низкий: остановка процесса в ветке ошибки не может «убить» чужой процесс (ссылка глобальная).
 
@@ -80,20 +88,36 @@ func Stop() {
 воспроизводится, но любой другой клиент (или будущая оптимизация «не слать retire») получает разрыв цепочки.
 
 **Правки.**
-1. `server_swap.go:882-920` — перед `retireGeneration` проверить, что ни один слот не указывает в это
-   поколение; если указывает — пропустить и залогировать один раз.
-2. `server_swap.go` — вынести проверку в `generationStillReferenced(box, generation) bool` и переиспользовать
-   её в `planSwap` (сейчас там дублирующий цикл).
+1. `server_swap.go:507-520` (цикл retarget) — поддерживать кэш `slotGenerations map[string]int`
+   (tag слота → поколение цели), обновляемый **вместе** с `Retarget()` (и при восстановлении в ветке ошибки
+   `:515-518`), под `swapMu`, который там уже взят.
+2. `server_swap.go:101-110` (`adoptStartGeneration`) или сразу после `setBoxInstance` — один раз заполнить кэш
+   из конфига (инстанс ещё не обслуживает трафик, гонки нет).
+3. `server_swap.go:882-920` — перед `retireGeneration` проверить кэш (не менеджер аутбаундов!): если
+   поколение в кэше — пропустить и залогировать.
+4. `planSwap` (`:638-656`) — переиспользовать ту же проверку вместо дублирующего цикла по `Outbounds()`.
+
+**Почему кэш, а не сканирование.** `box.Outbound().Outbounds()` берёт замок менеджера аутбаундов, а `Remove`
+держит его всё время медленного `Close`; сканирование из sweep заблокировало бы уборку (и `Stop`) на это время
+— ровно то, от чего предостерегает комментарий в `sweepOrphanGenerations` (`:893-900`). Кэш даёт проверку O(1)
+без чужих замков.
 
 **Код.**
 ```go
-func generationStillReferenced(box *boxbox.Box, generation int) bool {
-    for _, existing := range box.Outbound().Outbounds() {
-        asSlot, isSlot := existing.(*slot.Slot)
-        if !isSlot {
-            continue
-        }
-        if target, generated := generationOfTag(asSlot.Now()); generated && target == generation {
+// Под swapMu: обновляется в тех же двух местах, где слот реально меняет цель.
+slotGenerations = map[string]int{}   // tag слота -> поколение цели
+
+func noteSlotTarget(tag string, target string) {
+    if generation, generated := generationOfTag(target); generated {
+        slotGenerations[tag] = generation
+    } else {
+        delete(slotGenerations, tag)
+    }
+}
+
+func generationStillReferencedLocked(generation int) bool {
+    for _, current := range slotGenerations {
+        if current == generation {
             return true
         }
     }
@@ -101,11 +125,23 @@ func generationStillReferenced(box *boxbox.Box, generation int) bool {
 }
 ```
 ```go
+// sweepOrphanGenerations, после копирования pendingRetire под swapMu:
+swapMu.Lock()
+pending := make(map[int]bool, len(pendingRetire))
+for generation := range pendingRetire {
+    pending[generation] = true
+}
+referenced := make(map[int]bool, len(slotGenerations))
+for _, generation := range slotGenerations {
+    referenced[generation] = true
+}
+swapMu.Unlock()
+
 for generation := range liveGenerations(box) {
     if generation >= live || pending[generation] {
         continue
     }
-    if generationStillReferenced(box, generation) {
+    if referenced[generation] {
         logSwap("[swap] generation ", generation, " still referenced by a slot; sweep skipped")
         continue
     }
@@ -113,6 +149,8 @@ for generation := range liveGenerations(box) {
     retireGeneration(box, generation)
 }
 ```
+(в `planSwap` проверка `retire` заменяется на `generationStillReferencedLocked(retire)` под `swapMu` —
+сейчас там отдельный цикл по `Outbounds()`.)
 
 **Совместимость.** Только делает уборку консервативнее: «мусорное» поколение, на которое кто-то смотрит,
 останется — это правильный приоритет (иначе трафик рвётся).
@@ -121,7 +159,11 @@ for generation := range liveGenerations(box) {
 (сценарий, при котором `live` = 2, а слот смотрит в 1) → вызвать `sweepOrphanGenerations()` → тег `main@1`
 всё ещё существует и `proxy` на него смотрит. Второй тест: слот смотрит в 2 → поколение 1 удаляется.
 
-**Риск.** Низкий; следить, что уборка не перестала работать совсем (тест 2).
+**Риск.** Средний: кэш — второе место, где хранится «куда смотрит слот», и он может разойтись с
+реальностью. Митигация: обновляется только в двух точках (`Retarget` + восстановление после ошибки), обе под
+`swapMu`; тест 3 проверяет, что после успешного retarget кэш совпадает с `asSlot.Now()` для всех слотов
+(сверка чтением менеджера **в тесте**, не в проде). Второй тест на «уборка не перестала работать» остаётся
+обязательным.
 
 ---
 
@@ -185,10 +227,10 @@ if err != nil {
 
 **Код.**
 ```go
-const (
-    maxPayloadBytes     = 64 << 20
-    maxInflightRequests = 64
-)
+const maxInflightRequests = 64
+
+// Переменная, а не константа: тест подменяет её, чтобы доказать проверку до аллокации.
+var maxPayloadBytes uint32 = 64 << 20
 
 var (
     dispatchCtx, cancelDispatch = context.WithCancel(context.Background())
@@ -230,9 +272,10 @@ func dispatch(ctx context.Context, methodName string, payload []byte) ([]byte, e
 как ошибку вызова, дополнительной обработки не требуется.
 
 **Тест.** `dispatch_test.go` (новый, без запуска ядра):
-1. `TestDispatchRejectsOversizedPayload` — заголовок с `payloadLen = 4<<30` → ответ `payload too large`,
-   аллокаций не было (проверка через `testing.AllocsPerRun` невозможна — вместо этого тест на то, что функция
-   вернулась быстрее 100 мс и процесс не вырос по `runtime.ReadMemStats` более чем на 8 МиБ);
+1. `TestDispatchRejectsOversizedPayload` — заголовок с `payloadLen = 4<<30` → ответ `payload too large`.
+   Вместо измерения памяти (флаки в CI) лимит выносится в переменную пакета `var maxPayloadBytes uint32 =
+   64 << 20`, и тест подменяет её на `1024`, проверяя, что тело 2048 байт отвергается: это доказывает, что
+   значение из провода сравнивается с пределом **до** `make`;
 2. `TestDispatchLimitsInflight` — 100 одновременных запросов при лимите 64 → часть получает `core busy`;
 3. `TestDispatchHonoursCancel` — отмена контекста прерывает обработчик, который ждёт `ctx.Done()`.
 

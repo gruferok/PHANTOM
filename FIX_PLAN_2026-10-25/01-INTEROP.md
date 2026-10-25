@@ -76,9 +76,19 @@ private fun parseLegacyUrlForm(link: String): ServerSpec? {
 v2rayN-форма, которую понимают и сторонние клиенты. Сохранённые в БД профили не мигрируют: они хранят поля,
 а ссылка строится при экспорте.
 
+**Что теряется и как это закрыто (важно).** В v2rayN-JSON нет места для `packetEncoding`,
+`globalPadding`, `authenticatedLength` и `multiplex` (`vmess.cpp:118-121`), которые ПК сейчас пишет в query.
+Потерять их молча нельзя, поэтому:
+- при экспорте эти значения остаются в query-строке **после** base64-payload
+  (`vmess://<base64>?packetEncoding=xudp&globalPadding=true…`) — телефон их игнорирует (он их не поддерживает),
+  а ПК при импорте снова их читает;
+- если хотя бы одно из полей задано не по умолчанию и включена настройка `vmess_export_legacy` — экспорт
+  идёт прежней URL-формой (полный round-trip важнее совместимости со сторонними клиентами).
+
 **Тест.** `LinkInteropCorpusTest` / `LinkInteropTest` на строках `vmess/*`: (а) ссылка из ПК-экспорта →
 `VmessParser` даёт тот же `ServerSpec`; (б) legacy URL-форма → тот же результат; (в) `vmess://` с мусором →
-`ParseResult.Failed`, не исключение.
+`ParseResult.Failed`, не исключение; (г) `vmess/extra-query`: профиль с `packetEncoding=xudp` → экспорт
+содержит его в query, повторный импорт на ПК даёт то же значение, телефон разбирает ссылку без ошибки.
 
 **Риск.** Средний: сторонний софт, ожидающий от PHANTOM URL-форму, перестанет понимать экспорт. Митигация:
 настройка `vmess_export_legacy` (по умолчанию off) и запись в `LINK_FORMATS.md`.
@@ -233,6 +243,11 @@ h.serverPorts?.split(',')?.takeIf { it.isNotEmpty() }?.let { ports ->
 
 **Совместимость.** ПК продолжает **принимать** диапазон в authority (`hysteria.cpp:33-37`) — старые ссылки
 читаются. Новые ссылки несут `mport`.
+
+**Проверено по sing-box (снимает перестраховку).** `server_ports` — отдельное поле
+(`option/hysteria2.go:205`), а единственная проверка взаимоисключения в `protocol/hysteria2/outbound.go:171-172`
+касается `realm`. Значит `server_port` и `server_ports` можно писать одновременно: генератор пишет оба
+(`server_port` — первый порт диапазона), и это не ломает валидацию.
 
 **Тест.** Корпус `hysteria2/ports`: (а) `mport=20000-30000` → `serverPorts == "20000-30000"` и генератор
 даёт `server_ports: ["20000:30000"]`; (б) legacy-ссылка с `host:20000-30000` → `ParseResult.Failed`
