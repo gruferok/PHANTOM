@@ -36,8 +36,7 @@ PHANTOM_STANDALONE_RELEASE/
 │   ├── BUILD_INSTRUCTIONS.md      # Пошаговые инструкции по сборке всех компонентов с нуля
 │   ├── BUNDLE_SPEC_V1.md          # Спецификация универсального формата бандлов (.phantom)
 │   ├── MOBILE_STYLE_GUIDE.md      # Дизайн-система Jetpack Compose, токены, типографика
-│   ├── MANUAL_TEST_CHECKS_PC.md   # Чек-лист ручного регрессионного тестирования PC
-│   ├── MANUAL_TEST_CHECKS_MOBILE.md # Чек-лист ручного тестирования мобильной версии
+│   ├── VERIFICATION.md           # Как проверяется проект: `tools/verify` + тесты, без ручных чек-листов
 │   ├── BACKLOG_AND_ROADMAP.md     # Бэклог задач и дорожная карта развития
 │   └── fixtures/bundle-v1.json    # Эталонный синтетический бандл для тестов
 │
