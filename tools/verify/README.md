@@ -71,3 +71,7 @@ GOWORK=/tmp/work/go.work GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local \
 Что этим измерено (`tools/verify/go/GITHUB_ONLY_BUILD.md`): репозиторий как есть не собирается —
 `package ThroneCore/gen is not in std` (V-D01); с сгенерированным `gen/` компилируется всё, а линковка
 падает на `//go:linkname` в `third_party/sing-box/transport/v2rayhttp/force_close.go:46`.
+
+Режим `--test` дополнительно генерирует `gen/`, собирает ядро с тегами из
+`DOCUMENTATION/BUILD_INSTRUCTIONS.md` (без устаревшего `with_ech`) и прогоняет `go test ./...` самого
+`ThroneCore`. Требуется Go **1.26.x**: на 1.27 линковка падает на `//go:linkname` (карточка N8).

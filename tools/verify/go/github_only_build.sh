@@ -8,7 +8,7 @@
 # has an official mirror there. This script mirrors them locally and writes a `go.work` with
 # `replace` directives, so the build runs with `GOPROXY=off` and never touches the network.
 #
-#   tools/verify/go/github_only_build.sh /tmp/mirror /tmp/work [--build]
+#   tools/verify/go/github_only_build.sh /tmp/mirror /tmp/work [--build | --test]
 #
 # Verified against ae04af3 on 2026-10-26: 31 replaces, all packages of ThroneCore compile,
 # `go build` stops at the link stage on a linkname symbol (see GITHUB_ONLY_BUILD.md).
@@ -181,6 +181,55 @@ auto_stub() {
     printf '%s\n' "$out"
 }
 
-if [ "$DO_BUILD" = "--build" ]; then
+# The toolchain is part of the contract: go.mod says `go 1.26`, and Go 1.27 fails at the link
+# stage on a //go:linkname symbol that 1.27 no longer emits (see GITHUB_ONLY_BUILD.md).
+toolchain_note() {
+    v=$(go env GOVERSION 2>/dev/null | sed 's/^go//')
+    case "$v" in
+        1.26*|1.26) printf 'toolchain %s (matches go.mod: go 1.26)\n' "$v" ;;
+        *)          printf 'toolchain %s — WARNING: go.mod asks for 1.26; 1.27 is known to fail\n' "$v" ;;
+    esac
+}
+
+# gen/ is not in the tree (V-D01), so build in a scratch copy with it generated; that way this
+# script measures the code, not the missing file.
+prepare_copy() {
+    dst=$1
+    rm -rf "$dst"
+    mkdir -p "$dst"
+    cp -r "$REPO/SOURCE_CODE/core/." "$dst/core"
+    # system python3 (grpc_tools lives there) + /tmp for protoc-gen-go / protoc-gen-go-grpc
+    PATH="/tmp:/usr/local/bin:/usr/bin:/bin" python3 -m grpc_tools.protoc \
+        -I "$dst/core/server/gen" \
+        --go_out="$dst/core/server/gen" --go_opt=paths=source_relative \
+        --go-grpc_out="$dst/core/server/gen" --go-grpc_opt=paths=source_relative \
+        "$dst/core/server/gen/libcore.proto"
+    sed -i "s|^use .*\$|use $dst/core/server|" "$WORKDIR/go.work"
+}
+
+# tags as documented, minus with_ech (deprecated in the vendored sing-box — see N8)
+DOC_TAGS=$(grep -o 'tags "[^"]*"' "$REPO/DOCUMENTATION/BUILD_INSTRUCTIONS.md" | head -1 \
+           | sed 's/tags "//; s/"$//; s/,with_ech//')
+: "${DOC_TAGS:=with_gvisor,with_quic,with_dhcp,with_wireguard,with_shadowsocksr,with_utls}"
+
+if [ "$DO_BUILD" = "--build" ] || [ "$DO_BUILD" = "--test" ]; then
     auto_stub
+    toolchain_note
+    prepare_copy /tmp/phantom-github-build
+    cd /tmp/phantom-github-build/core/server
+    printf 'build  tags=%s\n' "$DOC_TAGS"
+    GOWORK="$WORKDIR/go.work" GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local \
+        go build -tags "$DOC_TAGS" -o /tmp/phantomcore . || { echo "BUILD FAILED"; exit 1; }
+    printf 'binary %s bytes\n' "$(wc -c < /tmp/phantomcore)"
+    if [ "$DO_BUILD" = "--test" ]; then
+        # windows-only packages cannot build on linux; everything else must pass
+        GOWORK="$WORKDIR/go.work" GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local \
+            go test -tags "$DOC_TAGS" -count=1 ./... 2>&1 | tee /tmp/phantom-go-test.log | tail -20
+        # a bare "FAIL" line is go test's own summary; only package failures count
+        if grep -E '^FAIL\t' /tmp/phantom-go-test.log | grep -v 'winipcfg' | grep -q .; then
+            echo "TESTS FAILED"; exit 1
+        fi
+        grep -qE '^ok[[:space:]]+ThroneCore[[:space:]]' /tmp/phantom-go-test.log || { echo "core tests did not run"; exit 1; }
+        echo "tests ok (windows-only package excluded)"
+    fi
 fi

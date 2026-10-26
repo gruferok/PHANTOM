@@ -8,10 +8,14 @@
 ## Как воспроизвести
 
 ```sh
-tools/verify/go/github_only_build.sh /tmp/mirror /tmp/work        # клонировать зеркала + go.work
-cd SOURCE_CODE/core/server
-GOWORK=/tmp/work/go.work GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go build .
+# клонировать зеркала и написать go.work
+tools/verify/go/github_only_build.sh /tmp/mirror /tmp/work
+
+# полная проверка: сгенерировать gen/, собрать с тегами из документации, прогнать тесты
+PATH=/path/to/go1.26/bin:$PATH tools/verify/go/github_only_build.sh /tmp/mirror /tmp/work --test
 ```
+
+`--test` требует Go **1.26.x** (то, что в `go.mod`): на 1.27 сборка падает на линковке, см. ниже.
 
 Скрипт: 31 модуль клонируется по тегу или по точному коммиту из `go.mod` (все — официальные
 github-зеркала: `golang.org/x/*` → `github.com/golang/*`, `google.golang.org/grpc` → `grpc/grpc-go`,
@@ -41,7 +45,7 @@ github-зеркала: `golang.org/x/*` → `github.com/golang/*`, `google.golan
   `googleapis/go-genproto`; `replace` должен указывать на подкаталоги, иначе Go молча берёт корневой
   `go.mod` (`module google.golang.org/genproto`) и в граф влезают сотни `cloud.google.com/go/*`.
 
-## Что получилось
+## Что получилось (Go 1.26.6)
 
 **A. Репозиторий как есть** — сборка останавливается на первой же строке импорта:
 
@@ -60,7 +64,36 @@ protoc -I gen --go_out=gen --go_opt=paths=source_relative \
             --go-grpc_out=gen --go-grpc_opt=paths=source_relative gen/libcore.proto
 ```
 
-Все пакеты `ThroneCore` **компилируются**. Линковка падает:
+С **Go 1.26.6** сборка проходит целиком:
+
+```
+tags=with_gvisor,with_quic,with_dhcp,with_wireguard,with_shadowsocksr,with_utls
+binary /tmp/phantomcore 89908206 bytes
+```
+
+Бинарь живой: печатает `sing-box: unknown / Xray-core: 26.7.28`, затем падает на `parent check`
+(его запускает GUI, а не терминал) — то есть все 60+ библиотек, включая форки sagernet и xray-core,
+собраны из github-исходников, и ни одна не пришла из прокси.
+
+`go test ./...` (Go 1.26.6, те же теги):
+
+```
+ok   ThroneCore                 0.9s
+ok   ThroneCore/internal/browsercdp
+ok   ThroneCore/internal/slot
+ok   ThroneCore/internal/xray
+ok   ThroneCore/mobile/phantomcore
+FAIL ThroneCore/internal/boxdns/winipcfg [setup failed]   <- windows-only, ожидаемо на linux
+```
+
+## Две вещи, которые ломают сборку
+
+**1. Тег `with_ech` из документации.** `DOCUMENTATION/BUILD_INSTRUCTIONS.md:19` предлагает
+`-tags "…,with_ech,…"`, а в вендоренном sing-box этот тег превращён в принудительную ошибку
+(`third_party/sing-box/common/tls`: «the separate `with_ech` build tag has been deprecated…»).
+Команда из документации не компилируется вообще. Без `with_ech` — собирается.
+
+**2. Версия Go.** С **1.27.3** всё компилируется, но линковка падает:
 
 ```
 github.com/sagernet/sing-box/transport/v2rayhttp.ResetTransport:
@@ -68,22 +101,24 @@ github.com/sagernet/sing-box/transport/v2rayhttp.ResetTransport:
 github.com/xchacha20-poly1305/sing-trusttunnel.forceCloseAllConnections: … same
 ```
 
+Причина: `third_party/sing-box/transport/v2rayhttp/force_close.go:46` делает `//go:linkname` на
+неэкспортированный метод `golang.org/x/net/http2.(*Transport).connPool`, а компилятор 1.27 этот символ
+не эмитит (проверено `go tool nm` по архиву пакета — символа нет вовсе). `-ldflags=-checklinkname=0`,
+`-gcflags=all=-l` и `-gcflags=golang.org/x/net/http2=-l` **не помогают**. Документация при этом обещает
+«Go 1.22+», а `go.mod` просит `go 1.26` без `toolchain`-пина. Отсюда карточка N8.
+
 ## Выводы для плана
 
 1. **V-D01 подтверждён полноценно.** Правка из карточки (закоммитить сгенерированный пакет) —
-   необходима и достаточна для компиляции: с `gen/` компилируется всё. Заодно уточнение к карточке:
-   при `go_package = "./;gen"` и `paths=source_relative` `protoc-gen-go` выдаёт `package gen`, и этот
-   пакет **импортируется** как `ThroneCore/gen` — то есть относительный `go_package` сам по себе сборку
-   не ломает; ломает отсутствие файлов, а `"./;gen"` стреляет только когда другой `.proto` импортирует
-   `libcore.proto` (это измерено отдельно группой C).
-2. **Новая находка (не в плане):** `third_party/sing-box/transport/v2rayhttp/force_close.go:46` делает
-   `//go:linkname` на **неэкспортированный метод** `golang.org/x/net/http2.(*Transport).connPool`.
-   На Go 1.27.3 (колесо `go-bin`) символ не попадает в объектный файл, и линковка падает, хотя
-   компиляция проходит. `-ldflags=-checklinkname=0` и `-gcflags=golang.org/x/net/http2=-l` это **не**
-   лечат (проверено). Значит сборка ядра зависит от конкретной версии тулчейна; проверить Go 1.26 здесь
-   нельзя — `GOTOOLCHAIN=local` вынужденный, загрузка тулчейнов заблокирована. Это стоит зафиксировать
-   в плане как отдельную карточку: либо пин тулчейна в CI, либо отказ от `go:linkname` в пользу
-   публичного API (`Transport.CloseIdleConnections`/`ForceAttemptHTTP2`).
-3. `go vet ./...` на этом дереве не запускается по той же причине, что и `go build` (V-D01), но после
-   генерации `gen/` проходит — то есть группа C в `tools/verify/run_all.py` может проверять реальные
-   тесты ядра, а не только собственный `tools/verify/go`.
+   необходима и достаточна для сборки: с `gen/` собирается всё, включая тесты. Заодно уточнение:
+   при `go_package = "./;gen"` и `paths=source_relative` `protoc-gen-go` выдаёт `package gen`, и он
+   **импортируется** как `ThroneCore/gen` — относительный `go_package` сам по себе сборку не ломает;
+   отсутствие файлов ломает, а `"./;gen"` стреляет, только когда другой `.proto` импортирует
+   `libcore.proto` (измерено отдельно группой C).
+2. **N8 (новая карточка):** команда из документации нерабочая (`with_ech`), тулчейн не закреплён
+   (`go.mod` без `toolchain`, документация обещает 1.22+), а на 1.27 сборка падает. Всё это лечится
+   тремя строками в документации/`go.mod` и CI-джобом, который собирает **той же командой, что в
+   документации**.
+3. **Группа C может проверять настоящее ядро.** Раньше `run_all.py` проверял только собственный
+   `tools/verify/go`; теперь `--test` прогоняет `go test ./...` самого `ThroneCore`, и это уже
+   исполняемая проверка, а не ссылка на CI.

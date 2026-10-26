@@ -332,6 +332,9 @@ MARKERS = [
     ("N6", "SOURCE_CODE/pc/src/configs/outbounds/wireguard.cpp", r'rawReserved\.split\("-"\)', "reserved split only by dash", 1),
     ("N6", "SOURCE_CODE/pc/src/configs/outbounds/wireguard.cpp", r"if \(val > 0\) reserved\.append\(val\);", "zero reserved byte dropped", 1),
     ("N7", "SOURCE_CODE/pc/src/configs/outbounds/wireguard.cpp", r'queryItemValue\("private_key"\)', "query read in PrettyDecoded", 1),
+    # N8 — measured by actually building the core: with_ech breaks the compile, Go 1.27 breaks the link
+    ("N8", "DOCUMENTATION/BUILD_INSTRUCTIONS.md", r"with_ech", "deprecated build tag in the documented command", 1),
+    ("N8", "SOURCE_CODE/core/server/go.mod", r"(?m)^toolchain ", "toolchain pin (absent = defect)", 0),
 ]
 
 
