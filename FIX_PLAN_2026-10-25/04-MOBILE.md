@@ -76,106 +76,136 @@ if (include.isNotEmpty()) {
 
 ---
 
-## V-M02 · Правило без условий и порт `0` становятся catch-all
+## V-M02 · Правило без условий и порт `0`/`99999` становятся catch-all
 `H` · волна **W1** · оценка **M** · зависит от: —
 
-**Причина.** `RouteViewModel.kt:156-166` для `PORT` пишет `port = listOfNotNull(value.toIntOrNull())`:
-`"abc"` или `""` дают пустой список. `QuickRuleForm.kt:91-96` включает кнопку по `isNotBlank()` — числовая
-клавиатура длину не ограничивает, `99999` проходит. `Rules.kt:29-48` правило не проверяет, а
-`buildRuleObject` (`:71-99`) при пустом `port` выпускает объект только с `action`+`outbound`. Ядро
-(`core/third_party/sing-box/route/rule/rule_abstract.go:54-57`) считает правило без условий совпадающим со
-**всем** — то есть одно недописанное правило отправляет весь трафик в выбранный outbound.
+**Причина.** `RouteViewModel.kt:166` для `PORT` пишет `port = listOfNotNull(value.toIntOrNull())`: `"abc"` и
+`""` дают **пустой** список, а `"99999"` — валидный с точки зрения кода порт. `QuickRuleForm.kt:91-100`
+включает кнопку по `value.isNotBlank()`, числовая клавиатура длину не ограничивает. `Rules.build`
+(`gen/Rules.kt:17-69`) правило не проверяет, а `buildRuleObject` (`:71-100`) при пустом `port` выпускает
+объект только с `action`+`outbound`. Ядро считает правило без условий совпадающим со **всем**
+(`core/third_party/sing-box/route/rule/rule_abstract.go:54-57`) — одно недописанное правило отправляет весь
+трафик в выбранный outbound.
 
 **Правки.**
-1. `config/src/main/kotlin/app/phantom/config/model/Rules.kt` — `RuleSpec.hasSelector(): Boolean` (любое из
-   `ipVersion, network, protocol, domain…, port, portRange, ruleSet, packageName, wifiSsid, wifiBssid,
-   sourceIpIsPrivate, ipIsPrivate` непусто). `invert` и `action` селекторами не считаются.
-2. `Rules.kt:29-48` — `if (!rule.hasSelector()) → failures += "правило «label» без условий"; continue`
-   (см. п. 5 — итог: старт не происходит).
-3. `RouteViewModel.kt:156-166` — `PORT`: `value.toIntOrNull()?.takeIf { it in 1..65535 }`; если `null` —
-   `_error.value = "Порт должен быть числом 1…65535"`, правило не добавляется.
-4. `app/.../route/QuickRuleForm.kt:91-96` — валидация по типу правила: PORT — диапазон, DOMAIN/IP_CIDR — не
-   пусто и не содержит пробелов, RULE_SET — имя из каталога.
-5. `ConfigGenerator.kt` (`generate()`) — после `Rules.build` при непустом `failures` бросать
-   `UnsupportedRouteException(failures.joinToString("\n"))`.
+1. `config/src/main/kotlin/app/phantom/config/route/RouteSpec.kt` (там же, где `RuleSpec`) —
+   `internal fun RuleSpec.hasSelector(): Boolean`, перечисляющий **все** поля-селекторы модели (список ниже).
+   `name`, `action`, `outbound`, `rejectMethod`, `sniffers`, `strategy`, `invert` селекторами не считаются:
+   `invert = true` без условий — это тоже «совпадает со всем».
+2. `gen/Rules.kt:27-31` — в начале цикла по правилам: `if (!rule.hasSelector()) throw
+   UnsupportedRouteException("правило «$label» без условий: выберите домен, IP, порт, приложение или
+   rule-set")`. `Rules.build` вызывается только из `ConfigGenerator.generate` (`:54`), а тот — из
+   `CoreController` внутри `try`, поэтому исключение уже доходит до пользователя как `VpnState.Failed`
+   (`:143-146`); отдельного поля `failures` не нужно.
+3. `gen/ConfigGenerator.kt:35-41` — объявить `UnsupportedRouteException` рядом с
+   `UnsupportedServerException` (один тип на все «правило невалидно»).
+4. `RouteViewModel.kt:160-167` (`buildRule`) — `PORT`: проверять диапазон, а не «что получилось»; при
+   ошибке правило не добавляется, а в новое состояние `formError` пишется текст:
+   `value.toIntOrNull()?.takeIf { it in 1..65535 }`, иначе `_formError.value = "Порт должен быть числом
+   1…65535"`. `addQuickRule` (`:119-126`) возвращает `Boolean`, чтобы форма не закрывалась молча.
+5. `QuickRuleForm.kt:91-100` — `onAdd` возвращает `Boolean`, `onDismiss()` только при `true`; валидация по
+   типу: PORT — диапазон, DOMAIN/IP_CIDR — непусто и без пробелов, RULE_SET — имя из каталога.
+6. `RouteEditScreen.kt` — показать `vm.formError` через существующий `LocalShowMessage` и очистить
+   (тот же механизм, что `SaveOutcome` в V-M05).
 
 **Код.**
 ```kotlin
-// Rules.kt
-fun RuleSpec.hasSelector(): Boolean =
+// route/RouteSpec.kt — рядом с RuleSpec
+internal fun RuleSpec.hasSelector(): Boolean =
     ipVersion != null || network.isNotEmpty() || protocol.isNotEmpty() ||
-    domain.isNotEmpty() || domainSuffix.isNotEmpty() || domainKeyword.isNotEmpty() ||
-    domainRegex.isNotEmpty() || sourceIpCidr.isNotEmpty() || sourceIpIsPrivate ||
-    ipCidr.isNotEmpty() || ipIsPrivate || sourcePort.isNotEmpty() || sourcePortRange.isNotEmpty() ||
-    port.isNotEmpty() || portRange.isNotEmpty() || ruleSet.isNotEmpty() ||
-    packageName.isNotEmpty() || wifiSsid.isNotEmpty() || wifiBssid.isNotEmpty()
+    domain.isNotEmpty() || domainSuffix.isNotEmpty() || domainKeyword.isNotEmpty() || domainRegex.isNotEmpty() ||
+    sourceIpCidr.isNotEmpty() || sourceIpIsPrivate || ipCidr.isNotEmpty() || ipIsPrivate ||
+    sourcePort.isNotEmpty() || sourcePortRange.isNotEmpty() || port.isNotEmpty() || portRange.isNotEmpty() ||
+    ruleSet.isNotEmpty() || packageName.isNotEmpty() || wifiSsid.isNotEmpty() || wifiBssid.isNotEmpty()
 ```
 ```kotlin
 // RouteViewModel.buildRule — PORT
 QuickRuleKind.PORT -> {
-    val port = value.toIntOrNull()
-    require(port != null && port in 1..65535) { "Порт должен быть числом 1…65535" }
+    val port = value.toIntOrNull()?.takeIf { it in 1..65535 }
+    if (port == null) {
+        _formError.value = "Порт должен быть числом 1…65535"
+        return null
+    }
     RuleSpec(name = value, port = listOf(port), outbound = outbound)
+}
+```
+```kotlin
+// gen/Rules.kt, первая строка цикла
+for (rule in route.rules) {
+    val label = rule.name.ifEmpty { "?" }
+    if (!rule.hasSelector()) throw UnsupportedRouteException("правило «$label» без условий")
+    // ...
 }
 ```
 
 **Совместимость.** Профили с уже сохранёнными невалидными правилами не запустятся и покажут, какое правило
-исправить. Профили с корректными правилами не меняются. Ограничение «порт 1…65535» совпадает с тем, что
-делает sing-box.
+исправить (вместо тихого catch-all). Профили с корректными правилами не меняются. Диапазон `1…65535`
+совпадает с тем, что принимает sing-box.
 
-**Тест.** `RulesTest.kt`: правило без селекторов → ошибка и `generate()` бросает; `port = [443]` → JSON с
-`port: [443]`; `RouteViewModelTest`: PORT `"99999"`/`"abc"`/`""` → правило не добавлено, `_error` заполнен.
-Плюс табличный тест «каждое поле-селектор по одному даёт валидное правило» — чтобы новое поле не забыли
-добавить в `hasSelector()`.
+**Тест.** `RulesTest.kt`: правило без селекторов → `UnsupportedRouteException` с именем правила;
+`port = [443]` → в JSON `port: [443]`. `RouteViewModelTest`: PORT `"99999"`, `"abc"`, `""` → правило не
+добавлено, `formError` заполнен, `rules` не изменился. `QuickRuleFormTest` (или compose-тест): `onAdd`
+вернул `false` → форма осталась открытой.
 
-**Риск.** Средний: fail-closed может заблокировать старт у пользователя с «полупустым» правилом — это
-намеренно (правило, которое сейчас отправило бы весь трафик, опаснее, чем отказ). Сообщение указывает имя
-правила.
+**Риск.** Средний: профили с «пустым» правилом, которые сейчас работают как catch-all, перестанут
+запускаться. Это осознанный выбор I1 (fail-closed), и текст ошибки называет правило.
 
 ---
 
 ## V-M03 · Пропавший rule-set: правило молча выпадает, трафик уходит в `final`
 `H` · волна **W1** · оценка **L** · зависит от: V-M02 (общий путь валидации)
 
-**Причина.** `CoreController.kt:135-150` берёт только то, что вернул `ruleSets(names)`;
-`RuleSetManager.kt:31-52` (`ensure`) скачивает **каждый** запрошенный rule-set заново и возвращает только
-скачанное в этом вызове (KDoc это прямо разрешает), а единственный вызывающий (`PhantomRuntime.kt:85`) в DAO
-не смотрит. `Rules.kt:29-48` при отсутствующем файле пишет warning и **пропускает** правило, warnings уходят
+**Причина.** `CoreController.kt:140` берёт только то, что вернул `ruleSets(names)`;
+`RuleSetManager.kt:46-53` (`ensure`) скачивает **каждый** запрошенный rule-set заново и возвращает только
+скачанное в этом вызове (KDoc `:39-45` это прямо разрешает), а единственная продовая реализация
+(`PhantomRuntime.kt:85`) в DAO не смотрит вовсе. `Rules.kt:48-52` при отсутствующем файле пишет warning и **пропускает** правило, warnings уходят
 только в `events(...)` (`CoreController.kt:148`). Итог: правило исчезает, трафик идёт в `final` — то есть
 ровно то, чего пользователь не хотел, и без единого видимого сообщения.
 
 **Правки.**
-1. `service/src/main/kotlin/app/phantom/service/ruleset/RuleSetManager.kt:31-52` — `resolve(names)`:
-   сначала для каждого имени прочитать `dao.getByName`; скачивать только отсутствующие/битые; вернуть
-   пару `(files: Map<String,String>, missing: List<String>)`.
-2. `service/src/main/kotlin/app/phantom/service/CoreController.kt:135-150` — использовать `resolve`;
-   при непустом `missing` → `fail("Не скачаны rule-set: ${missing.joinToString()}")`, ядро не запускать.
-3. `config/.../gen/Rules.kt:29-48` — отсутствующий rule-set не «пропускать с warning», а добавлять в
-   `failures` (причина та же, что в V-M02 п. 5).
-4. `PhantomRuntime.kt:85` — передавать DAO в `RuleSetManager` (обычно уже передаётся; проверить).
+1. `service/src/main/kotlin/app/phantom/service/ruleset/RuleSetManager.kt` (рядом с классом) — новый тип
+   `RuleSetResolution(files, missing)` и новый метод `resolve(names)` (ниже): сначала `dao.getByName`,
+   скачивание только для отсутствующих/битых.
+2. `CoreController.kt:51` — тип параметра меняется на `suspend (Collection<String>) -> RuleSetResolution`
+   (сейчас `Map<String, String>`); `:140-142` использует `resolution.files`, при непустом `missing` —
+   `fail("Не скачаны rule-set: …")` и ядро не запускается.
+3. `PhantomRuntime.kt:85` — `ruleSets = { names -> ruleSetManager.resolve(names) }`.
+4. `CoreControllerTest.kt:131` — единственный тестовый лямбда-аргумент `ruleSets =` тоже переводится на
+   `RuleSetResolution` (проверено: других мест с `ruleSets =`/`ruleSets:` в дереве нет).
+5. `config/.../gen/Rules.kt:29-48` — отсутствующий rule-set не «пропускать с warning», а добавлять в
+   `failures` (причина та же, что в V-M02 п. 5). После п. 2 этот путь недостижим из `CoreController` и
+   остаётся защитой в глубину.
+6. Швы `ensureRuleSets` в `RouteViewModel.kt:48` и `ImportViewModel.kt:69` **не трогаем**: это «скачать при
+   сохранении/импорте», они не решают, запускать ли ядро, и тип `Map<String, String>` там уместен.
 
 **Код.**
 ```kotlin
+data class RuleSetResolution(
+    val files: Map<String, String> = emptyMap(),
+    val missing: List<String> = emptyList(),
+)
+
+/** Like [ensure], but a name already on disk is not downloaded again, and what stayed missing is reported. */
 suspend fun resolve(names: Collection<String>): RuleSetResolution = withContext(Dispatchers.IO) {
     val files = mutableMapOf<String, String>()
     val missing = mutableListOf<String>()
     for (name in names) {
-        val cached = dao.getByName(name)?.takeIf { it.lastError == null && it.localPath != null }
-        val path = cached?.localPath?.takeIf { File(it).exists() }
-            ?: download(name, RuleSetCatalog.urlOf(name) ?: return@withContext RuleSetResolution(files, names.toList()))?.also { files[name] = it }
+        val cached = dao.getByName(name)
+        val usable = cached?.takeIf { it.lastError == null }?.localPath?.takeIf { File(it).exists() }
+        val url = RuleSetCatalog.urlOf(name)
+        val path = usable ?: url?.let { download(name, it) }
         if (path != null) files[name] = path else missing += name
     }
     RuleSetResolution(files, missing)
 }
-
-data class RuleSetResolution(val files: Map<String, String>, val missing: List<String>)
 ```
 ```kotlin
-// CoreController.startLocked
-val resolution = if (names.isEmpty()) RuleSetResolution(emptyMap(), emptyList()) else ruleSets.resolve(names)
+// CoreController.startLocked (было: val files = if (names.isEmpty()) emptyMap() else ruleSets(names))
+val resolution = if (names.isEmpty()) RuleSetResolution() else ruleSets(names)
 if (resolution.missing.isNotEmpty()) {
     return fail("Не скачаны rule-set: ${resolution.missing.joinToString(", ")}. Проверьте сеть или удалите правило")
 }
+input = base.copy(ruleSetFiles = resolution.files, generation = 1, bridgeSecret = newSecret())
 ```
 
 **Совместимость.** Раньше при недоступной сети ядро запускалось без правила (трафик шёл в `final`); теперь
@@ -250,57 +280,94 @@ if (type != "xhttp" && type !in SINGBOX_TRANSPORTS) {
 ## V-M05 · Правка активного профиля маршрутизации не применяется к работающему VPN
 `M` · волна **W1** · оценка **M** · зависит от: V-M03 (перезапуск должен уметь падать с текстом)
 
-**Причина.** `RouteEditScreen.kt:71-79` — Save вызывает только `vm.save()`; `RouteViewModel.kt:131-140`
+**Причина.** `RouteEditScreen.kt:66-76` — Save вызывает только `vm.save()`; `RouteViewModel.kt:131-139`
 обновляет БД и докачивает rule-set, но не трогает `CoreController`. Перезапуск есть только в
 `RouteActivator.kt:12-16` при **смене** активного id, а кнопка активации у активной карточки скрыта
 (`RouteProfilesScreen.kt:154-158`). Пользователь правит маршрут у включённого VPN и не понимает, почему
 ничего не изменилось.
 
+Вторая половина проблемы — **как** перезапускать. `CoreController.restartLocked` (`:125-128`) сначала
+вызывает `core.stop()`, и только потом `startLocked` собирает конфиг (`:131-145`). Любая ошибка сборки
+(пропавший rule-set из V-M03, неподдерживаемый транспорт из V-M04) оставляет пользователя без VPN, хотя
+до правки всё работало. Поэтому «просто позвать `restart()`» — недостаточно: сборку надо вынести вперёд.
+
 **Правки.**
-1. `RouteViewModel.kt:131-140` (`save`) — после сохранения: если `settings.activeRouteId == savedId` и
-   `controller.state.value is VpnState.Running` → `controller.restart("routing profile edited")`.
-2. `service/.../CoreController.kt` — `restart` уже возвращает `Result`; ошибку показать в `RouteEditScreen`
-   (`_error`), а не глотать.
-3. `RouteActivator.kt:12-16` — вынести общую функцию `applyIfActive(id)`, чтобы обе точки (активация и
-   сохранение) шли одним путём.
+1. `service/.../CoreController.kt` — вынести сборку в `prepare(serverId, autoModeId)` (возвращает
+   `Result<Prepared>`; `Prepared` = готовые `input`, `config` и id). `restartLocked` сначала `prepare`, и
+   только при успехе — `core.stop()` и запуск; при ошибке ядро не трогается и возвращается `rejected(...)`
+   (метод уже есть, `:186-191`). `startLocked` переиспользует `prepare`, чтобы путь был один.
+2. `RouteViewModel.kt:131-139` (`save`) — после сохранения: если `activeRouteId.value == savedId` и
+   `controller.state.value is VpnState.Running` → `controller.restart("routing profile edited")`. Проверять
+   активность по `activeRouteId.value` (StateFlow, `:55-56`), а не по `settings.activeRouteId` — это `Flow`,
+   сравнение с ним не компилируется.
+3. `RouteViewModel` — новый `StateFlow<SaveOutcome?>`, чтобы ошибка перезапуска дошла до экрана:
+   `Saved | RestartFailed(message) | Failed(message)`.
+4. `RouteActivator.kt:12-16` — общая точка: `reapply(settings, controller, id)` = «сделать активным и
+   перезапустить, если запущено»; `activate` и `save` идут через неё.
+5. `RouteEditScreen.kt:66-76` — `onClick = { vm.save() }` без немедленного `showMessage(msgSaved)`; показ
+   сообщения — по `SaveOutcome` через существующий `LocalShowMessage`, иначе пользователь увидит «Сохранено»
+   даже когда перезапуск упал.
 
-**Код.**
+**Код (ядро).**
 ```kotlin
-suspend fun save() {
-    val s = _edit.value
-    val route = RouteSpec(rules = s.rules, final = s.final, appsMode = s.appsMode, apps = s.apps)
-    val entity = RouteProfileEntity(id = s.id, name = s.name, route = route, skipped = s.skipped)
+private class Prepared(
+    val serverId: Long,
+    val autoModeId: Long?,
+    val input: GenerateInput,
+    val config: GeneratedConfig,
+)
 
-    // Сначала проверяем, что конфиг вообще собирается: иначе restart остановит
-    // работающий VPN и не поднимет его.
-    controller.validateRoute(route).onFailure { _error.value = it.message; return }
+private suspend fun prepare(serverId: Long, autoModeId: Long?): Result<Prepared> = runCatching {
+    val base = gen(serverId) ?: throw CoreException("сервер $serverId не найден")
+    val names = base.route.rules.flatMap { it.ruleSet }.distinct()
+    val resolution = if (names.isEmpty()) RuleSetResolution() else ruleSets(names)
+    if (resolution.missing.isNotEmpty()) throw CoreException("Не скачаны rule-set: ${resolution.missing.joinToString()}")
+    val input = base.copy(ruleSetFiles = resolution.files, generation = 1, bridgeSecret = newSecret())
+    Prepared(serverId, autoModeId, input, generateWithFreePorts(input))
+}
 
-    val savedId = if (s.id == 0L) routes.insert(entity) else { routes.update(entity); s.id }
-    if (s.id == 0L) _edit.value = s.copy(id = savedId)
-    ensureRuleSets(s.rules.flatMap { it.ruleSet }.distinct())
+private suspend fun restartLocked(serverId: Long, autoModeId: Long?): Result<Unit> {
+    // Сборка — до остановки: плохой конфиг оставляет работающий VPN как есть.
+    val prepared = prepare(serverId, autoModeId).getOrElse { return rejected(it.message ?: it.toString()) }
+    withContext(io) { core.stop() }
+    current = null
+    return launch(prepared)
+}
+```
+**Код (телефон).**
+```kotlin
+fun save() {
+    viewModelScope.launch {
+        val s = _edit.value
+        val route = RouteSpec(rules = s.rules, final = s.final, appsMode = s.appsMode, apps = s.apps)
+        val entity = RouteProfileEntity(id = s.id, name = s.name, route = route, skipped = s.skipped)
+        val savedId = if (s.id == 0L) routes.insert(entity) else { routes.update(entity); s.id }
+        if (s.id == 0L) _edit.value = s.copy(id = savedId)
+        ensureRuleSets(s.rules.flatMap { it.ruleSet }.distinct())
 
-    if (settings.activeRouteId == savedId) {
-        controller.restart("routing profile edited").onFailure { _error.value = it.message }
+        _outcome.value = when {
+            activeRouteId.value != savedId -> SaveOutcome.Saved
+            controller.state.value !is VpnState.Running -> SaveOutcome.Saved
+            else -> controller.restart("routing profile edited")
+                .fold({ SaveOutcome.Saved }, { SaveOutcome.RestartFailed(it.message ?: it.toString()) })
+        }
     }
 }
 ```
-```kotlin
-// CoreController — сухая проверка без остановки ядра
-suspend fun validateRoute(route: RouteSpec): Result<Unit> = runCatching {
-    val input = genInput(route = route, ruleSetFiles = resolveCachedOnly(route))
-    ConfigGenerator.generate(input)          // бросит UnsupportedRouteException при ошибке
-}
-```
 
-**Совместимость.** Меняется только поведение при правке активного профиля; сохранение неактивного — как
-раньше. Перезапуск идёт с тем же `serverId`, поэтому профиль сервера не меняется.
+**Совместимость.** Сохранение неактивного профиля не меняется. Для активного при запущенном VPN
+добавляется перезапуск — то же, что уже происходит при активации (`RouteActivator`). Порядок «собрать,
+потом остановить» не меняет успешный путь: там `core.stop()` и раньше шёл первым.
 
-**Тест.** `RouteViewModelTest` (JVM, фейковый `CoreController`): (а) активный профиль + `Running` → `restart`
-вызван один раз; (б) неактивный → не вызван; (в) `validateRoute` вернул ошибку → `restart` не вызван, ядро
-не остановлено (проверяется счётчиком вызовов `stop`).
+**Тест.** `RouteSaveRestartTest` (R4, JVM, фейковый `CoreStarter`): сохранение активного профиля при
+`Running` → `stop()` и `start()` вызваны; сохранение неактивного → ни одного вызова; перезапуск упал →
+`SaveOutcome.RestartFailed`, `state` остаётся `Running`. `CoreControllerTest`: `restart` с падающим
+`prepare` (rule-set отсутствует) → `core.stop()` **не вызывался**, состояние `Running` сохранено —
+это регрессия на порядок из п. 1.
 
-**Риск.** Средний: перезапуск ядра на каждое сохранение — заметная пауза. Митигация: сохранять только при
-реальном изменении `RouteSpec` (`if (storedRoute == route) return`).
+**Риск.** Средний: меняется порядок операций в `CoreController` (самый нагруженный путь). Митигация —
+один тест ровно на «плохой конфиг не останавливает ядро» и то, что `prepare` не имеет побочных эффектов,
+кроме чтения DAO и скачивания rule-set.
 
 ---
 
@@ -328,6 +395,12 @@ put("realitySettings", buildJsonObject {
     put("fingerprint", spec.tls?.fingerprint?.ifEmpty { null } ?: "chrome")
 })
 ```
+```kotlin
+// tlsSettings: Xray принимает alpn массивом строк, как sing-box
+if (spec.tls?.alpn?.isNotEmpty() == true) {
+    put("alpn", buildJsonArray { spec.tls.alpn.forEach { add(it) } })
+}
+```
 
 **Совместимость.** Для серверов без `spx`/`alpn` JSON не меняется; golden-тесты моста обновляются
 (добавляются поля только там, где они есть в ссылке).
@@ -347,11 +420,12 @@ put("realitySettings", buildJsonObject {
 правка схемы (например, поля из V-X06/V-X07) пойдёт «на глаз».
 
 **Правки.**
-1. Собрать проект с `room.schemaLocation` (`app/build.gradle.kts`, `ksp { arg("room.schemaLocation", "$projectDir/schemas") }`)
-   и закоммитить `2.json`.
-2. `app/build.gradle.kts` — тест `MigrationTestHelper` для `1 → 2` (или явная запись «поля добавлены как
+1. Собрать проект и закоммитить `2.json`: `room.schemaLocation` уже настроен — `data/build.gradle.kts:24`
+   (`arg("room.schemaLocation", "$projectDir/schemas")`), схема лежит в
+   `data/schemas/app.phantom.data.PhantomDatabase/`, там сейчас только `1.json`.
+2. `data/build.gradle.kts` (там же, где `room.schemaLocation`) — тест `MigrationTestHelper` для `1 → 2` (или явная запись «поля добавлены как
    nullable, миграция не нужна»).
-3. CI — шаг «schema up to date»: `git diff --exit-code app/schemas` после `assembleDebug`.
+3. CI — шаг «schema up to date»: `git diff --exit-code data/schemas` после `assembleDebug`.
 
 **Код.** Правок кода нет, только конфигурация и файл схемы.
 
@@ -485,30 +559,45 @@ query, фрагмент сохранён.
 ## V-M11 · Парсеры без диагностики: битый base64 SIP002, `alterId` вне диапазона
 `L` · волна **W2** · оценка **S** · зависит от: V-M04 (общий путь `ParseResult.Failed`)
 
-**Причина.** Битый base64 в SIP002 → `null` без объяснения (`ShadowsocksParser.kt:17-25`); `alterId` читается
-без проверки диапазона (`VmessParser.kt:46`). Пользователь видит «ссылка не распознана» и не знает, что
-именно не так.
+**Причина.** Парсеры возвращают `ServerSpec?`, и `null` означает сразу всё: «не наша схема», «битый
+base64», «нет `method:password`». `LinkParser.parse` (`:36-41`) превращает `null` в общее
+`"unsupported or malformed $scheme link"`, а **исключение** — в `ParseResult.Failed` с текстом исключения.
+Значит диагностику можно добавить, не меняя ни одной сигнатуры: достаточно бросать в местах, где причина
+известна. Таких мест два: битый base64 SIP002 (`ShadowsocksParser.kt:18-20`) и `alterId` без проверки
+диапазона (`VmessParser.kt:46`).
 
 **Правки.**
-1. `ShadowsocksParser.kt:17-25` — отличать «не base64» от «base64, но не `method:password`»; возвращать
-   `ParseResult.Failed` с причиной (через общий тип из V-M04).
-2. `VmessParser.kt:46` — `alterId` только `0..65535`, иначе `Failed("alterId вне диапазона")`.
-3. `LinkParser.parse` — собирать `reasons` от всех парсеров и отдавать самое конкретное сообщение.
+1. `ShadowsocksParser.kt:18-20` — `decodeBase64(parsed.username) ?: throw IllegalArgumentException(
+   "shadowsocks: некорректный base64 в ссылке")`; `idx < 0` → `"shadowsocks: ожидался method:password"`.
+2. `VmessParser.kt:46` — `alterId` только `0..65535`, иначе `IllegalArgumentException("vmess: alterId вне
+   диапазона")`.
+3. `LinkParser.parse:36-41` — **не менять**: он уже отдаёт `Failed(link, e.message)`; это и есть причина,
+   по которой хватает `throw`. Сигнатуры парсеров (`ServerSpec?`) остаются как есть, `parseByScheme` —
+   тоже.
+4. `LinkParserTest` — добавить негативные кейсы с проверкой **текста** причины, а не только `Failed`.
 
 **Код.**
 ```kotlin
-val decoded = runCatching { String(Base64.decode(body, Base64.DEFAULT)) }.getOrNull()
-    ?: return ParseResult.Failed("shadowsocks: некорректный base64 в ссылке")
-val method = decoded.substringBefore(':', "")
-if (method.isEmpty() || !decoded.contains(':')) return ParseResult.Failed("shadowsocks: ожидался method:password")
+// ShadowsocksParser.parse — внутри ветки traditional-формы
+val decoded = decodeBase64(parsed.username)
+    ?: throw IllegalArgumentException("shadowsocks: некорректный base64 в ссылке")
+val idx = decoded.indexOf(':')
+if (idx < 0) throw IllegalArgumentException("shadowsocks: ожидался method:password")
+```
+```kotlin
+// VmessParser.parse
+val alterId = field("aid")?.toIntOrNull() ?: 0
+if (alterId !in 0..65535) throw IllegalArgumentException("vmess: alterId вне диапазона ($alterId)")
 ```
 
-**Совместимость.** Валидные ссылки не меняются; невалидные дают текст вместо общего отказа.
+**Совместимость.** Валидные ссылки не меняются: новый код выполняется только там, где раньше возвращался
+`null`. Важно, что `decodeBase64` — общий хелпер из `LinkParser.kt:79-86` (`java.util.Base64`), а не
+`android.util.Base64`: тесты парсеров идут на JVM и андроидный класс в них недоступен.
 
-**Тест.** `LinkParserTest.kt`: `ss://не-base64` → `Failed` с «base64»; `vmess` с `aid=70000` → `Failed` с
-«alterId».
+**Тест.** `LinkParserTest.kt`: `ss://не-base64` → `Failed` с «base64»; `ss://` с base64 без `:` → «method:password»;
+`vmess` с `aid=70000` → «alterId»; валидные ссылки — по-прежнему `Ok`.
 
-**Риск.** Нет.
+**Риск.** Нет: меняются только ветки, которые раньше давали `null`.
 
 ---
 
@@ -542,16 +631,16 @@ if (method.isEmpty() || !decoded.contains(':')) return ParseResult.Failed("shado
 | ID | Волна | Оценка | Зависит от | Основная точка правки |
 |---|---|---|---|---|
 | V-M01 | W1 | M | — | `ConfigGenerator.kt:161-169`, `AndroidPlatform.kt:79-97`, `AppPickerScreen.kt:66-70,134-144` |
-| V-M02 | W1 | M | — | `Rules.kt:29-48`, `RouteViewModel.kt:156-166`, `QuickRuleForm.kt:91-96` |
-| V-M03 | W1 | L | V-M02 | `RuleSetManager.kt:31-52`, `CoreController.kt:135-150`, `Rules.kt:29-48` |
+| V-M02 | W1 | M | — | `route/RouteSpec.kt`, `gen/Rules.kt:27-31`, `gen/ConfigGenerator.kt:35-41`, `RouteViewModel.kt:160-167`, `QuickRuleForm.kt:91-100` |
+| V-M03 | W1 | L | V-M02 | `RuleSetManager.kt:46-53`, `CoreController.kt:51,140`, `PhantomRuntime.kt:85`, `Rules.kt:48-52` |
 | V-M04 | W2 | M | — | `LinkParser.kt:199-212`, `VlessParser.kt:12,22`, `Outbounds.kt:112-124`, ПК `utils.cpp:50-63` |
-| V-M05 | W1 | M | V-M03 | `RouteViewModel.kt:131-140`, `RouteActivator.kt:12-16` |
+| V-M05 | W1 | M | V-M03 | `RouteViewModel.kt:55,131-139`, `RouteActivator.kt:12-16`, `CoreController.kt:125-145`, `RouteEditScreen.kt:66-76` |
 | V-M06 | W2 | S | V-M09 | `XrayBridge.kt:103-118` |
-| V-M07 | W0 | S | — | `PhantomDatabase.kt:39-40`, `app/schemas/…/2.json` |
+| V-M07 | W0 | S | — | `PhantomDatabase.kt:39-40`, `data/build.gradle.kts:24`, `data/schemas/…` |
 | V-M08 | W2 | S | — | `Dns.kt:38,41-48,61-70` |
 | V-M09 | W2 | S | — | `ServerSpec.kt`, `VlessParser.kt`, `XrayBridge.kt:81` |
 | V-M10 | W6 | S | — | `SubscriptionFetcher.kt:47-61`, `IdentityResolver.kt:73-78` |
-| V-M11 | W2 | S | V-M04 | `ShadowsocksParser.kt:17-25`, `VmessParser.kt:46` |
+| V-M11 | W2 | S | V-M04 | `ShadowsocksParser.kt:17-25`, `VmessParser.kt:46`, `LinkParser.kt:36-41, 79-86` |
 | V-M12 | W6 | S | V-M04 | `ServerEditScreen.kt`, `ServerListScreen`, документация |
 
 **Порядок внутри волны W1:** V-M02 → V-M03 → V-M05 (одна цепочка валидации и перезапуска) → V-M01.

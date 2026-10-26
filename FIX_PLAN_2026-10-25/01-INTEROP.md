@@ -131,9 +131,12 @@ v2rayN-форма, которую понимают и сторонние кли�
 (`WireGuardParser.kt:10`) и читает `address`/`,` (`:18-26`). Любая ссылка WG не проходит в одну из сторон.
 
 **Правки.**
-1. `wireguard.cpp:240` — схема `wireguard`.
-2. `wireguard.cpp:225-255` — `local_address` и `reserved` через запятую.
-3. `wireguard.cpp:19-29` и `:181-184` — разбор принимает и `,` и `-`.
+1. `wireguard.cpp:240` (`url.setScheme("wg")`) — схема `wireguard`.
+2. `wireguard.cpp:236-285` (`wireguard::ExportToLink`) — `local_address` через запятую (`:247`);
+   **`reserved` пишется не здесь**, а в `Peer::ExportToLink` (`:53-67`), и тоже через `-` — править обе
+   функции.
+3. `wireguard.cpp:12-31` (`Peer::ParseFromLink`) и `:181-184` (`wireguard::ParseFromLink`) — разбор принимает
+   и `,`, и `-`.
 4. `SOURCE_CODE/pc/src/configs/sub/GroupUpdater.cpp:399` — `startsWith("wg://") || startsWith("wireguard://")`.
 5. `SOURCE_CODE/mobile/.../parse/WireGuardParser.kt:10-30` — принимать обе схемы, `local_address` как синоним
    `address`, разделители `,` и `-`.
@@ -174,12 +177,16 @@ Round-trip на обеих сторонах; отдельный кейс — и�
 
 **Причина.** `if (val > 0) reserved.append(val)` (`wireguard.cpp:27`): `[0,5,0] → [5]`. `reserved` — три байта
 в заголовке, нули в них значимы; искажение ломает подключение у части провайдеров и делает его
-невоспроизводимым.
+невоспроизводимым. Нули теряет **только ПК**: телефон (`WireGuardParser.kt:23-26`) читает их через
+`split(",")` + `mapNotNull { it.toIntOrNull() }` и `0` сохраняет — но зато молча глотает мусор
+(`"0,x,5"` → `[0,5]`) и не проверяет ни диапазон, ни количество.
 
 **Правки.**
 1. `wireguard.cpp:19-29` — принимать `0`, проверять диапазон `0…255`, требовать ровно 3 значения (иначе
    предупреждение и пустой список).
-2. `SOURCE_CODE/mobile/.../parse/WireGuardParser.kt` (разбор `reserved`) — то же правило.
+2. `SOURCE_CODE/mobile/.../parse/WireGuardParser.kt:23-26` — тот же разбор, что в п. 1, но с `,` и `-`:
+   `reserved` = ровно 3 значения `0…255`, иначе пустой список. Нули телефон уже сохраняет — здесь
+   добавляется только валидация и разделитель `-`.
 
 **Код.**
 ```cpp
@@ -447,8 +454,8 @@ static std::optional<bool> ParseTlsSecurity(const QString& raw) {
 |---|---|---|---|---|
 | D1 | — | M (2 дня) | — | `testdata/links`, `LinkInteropTest`, `LINK_FORMATS.md` |
 | V-X01 | H | M | D1 | `vmess.cpp:100-129`, `VmessParser.kt:13-24` |
-| V-X02 | H | M | D1 | `wireguard.cpp:19-29,225-255`, `GroupUpdater.cpp:399`, `WireGuardParser.kt:10-30` |
-| V-X03 | M | S | V-X02 | `wireguard.cpp:19-29`, `WireGuardParser.kt` |
+| V-X02 | H | M | D1 | `wireguard.cpp:12-31, 53-67, 181-184, 236-285`, `GroupUpdater.cpp:399`, `WireGuardParser.kt:9-30` |
+| V-X03 | M | S | V-X02 | `wireguard.cpp:21-30`, `WireGuardParser.kt:23-26` |
 | V-X04 | M | S | D1 | `hysteria.cpp:221-223`, `Hysteria2Parser.kt:24-27` |
 | V-X05 | M | M | D1 | `hysteria.cpp:237-248`, `Hysteria2Parser.kt`, `gen/Outbounds.kt` |
 | V-X06 | M | M | D1 | `ServerSpec.kt`, `ShadowsocksParser.kt`, `gen/Outbounds.kt` |
