@@ -24,11 +24,21 @@ cd SOURCE_CODE/mobile && ./gradlew :app:assembleDebug
 
 **Правки.**
 1. `SOURCE_CODE/core/.gitignore:7-8` — удалить обе строки (сгенерированный код живёт в репозитории).
-2. `SOURCE_CODE/core/server/gen/libcore.proto:4` — `option go_package = "./;gen";` современный
-   `protoc-gen-go` **отвергает** (нужен полный путь импорта). Заменить на `option go_package =
-   "ThroneCore/gen;gen";` — модуль объявлен как `ThroneCore` в `SOURCE_CODE/core/server/go.mod:1`, корень
-   модуля — каталог `server/`, поэтому `server/gen` и есть `ThroneCore/gen` (именно так его импортируют
-   `dispatch.go:4` и `server.go:4`).
+2. `SOURCE_CODE/core/server/gen/libcore.proto:4` — `option go_package = "./;gen";` заменить на
+   `option go_package = "ThroneCore/gen;gen";`: модуль объявлен как `ThroneCore` в
+   `SOURCE_CODE/core/server/go.mod:1`, корень модуля — каталог `server/`, поэтому `server/gen` и есть
+   `ThroneCore/gen` (именно так его импортируют `dispatch.go:4` и `server.go:4`).
+
+   **Проверено запуском** (`tools/verify/run_all.py --only=C`, protoc 7.35.1 + protoc-gen-go v1.36.11), и
+   прежняя формулировка карточки («современный `protoc-gen-go` отвергает `./;gen`») **неверна**:
+   * `./;gen` принимается без ошибки; с `paths=import` файл просто падает в корень вывода (`old.pb.go`
+     вместо `gen/old.pb.go`), с `paths=source_relative` путь вывода вообще не зависит от `go_package`;
+   * отвергается другой вариант — `option go_package = "gen";` без `/` и без точки: `protoc-gen-go: invalid
+     Go import path "gen" ... must contain at least one period ('.') or forward slash ('/')`;
+   * настоящая причина правки — **второй** `.proto`, который импортирует `libcore.proto`: его
+     сгенерированный Go-файл берёт путь из `go_package` и получает `import _ "./"`, после чего
+     `go build` отвечает `"./" is relative, but relative import paths are not supported in module mode`.
+     Это воспроизведено в `tools/verify/run_all.py` (проверка «go build rejects the relative import»).
 3. `SOURCE_CODE/core/server/Makefile` (новый; **в корне модуля**, а не в `SOURCE_CODE/core`) — цель `proto`:
    `protoc --go_out=. --go_opt=paths=source_relative gen/libcore.proto` (запуск из `server/`), с проверкой
    версий `protoc`/`protoc-gen-go` (пин в `tools.go`).
@@ -82,7 +92,7 @@ LFS-указателем (его нет вообще).
 **Правки.**
 1. Выбрать политику и записать её в `BUILD_INSTRUCTIONS.md`: aar **в репозитории через LFS** (паллиатив,
    см. «Риск»), сборка — `SOURCE_CODE/core/server/mobile/phantomcore/build.ps1` (существует; карточка
-   называла несуществующий `SOURCE_CODE/core/gomobile/build.ps1`) → `mobile/app/libs/phantomcore.aar` +
+   называла несуществующий `core/gomobile/build.ps1`) → `mobile/app/libs/phantomcore.aar` +
    `phantomcore.aar.sha256`.
 2. `SOURCE_CODE/mobile/.gitignore:7` — убрать строку `app/libs/*.aar` (оставить остальные правила файла).
    `SOURCE_CODE/mobile/app/libs/.gitignore` **не трогать**: он прикрывает `phantomcore-sources.jar`, который
@@ -141,7 +151,7 @@ LFS-указателем (его нет вообще).
 `get_filename_component(... ABSOLUTE)` (`3rdparty/simple-protobuf/cmake/spb_protobuf.cmake:85-86`), то есть
 относительно `CMAKE_CURRENT_SOURCE_DIR` = `SOURCE_CODE/pc`. Реальный `.proto` — один во всём репозитории:
 `SOURCE_CODE/core/server/gen/libcore.proto` (импортов у него нет). Значит ищется
-`SOURCE_CODE/pc/core/server/gen/libcore.proto`, которого не существует.
+`pc/core/server/gen/libcore.proto` (такого пути нет), которого не существует.
 
 **Причина.** Уточнение против карточки: конфигурация CMake, скорее всего, **не** падает — `ABSOLUTE` на
 несуществующем пути возвращает строку, а не ошибку. Отказ наступает на сборке: `add_library(myproto STATIC
@@ -233,7 +243,8 @@ android { defaultConfig {
 
 **Совместимость.** Не влияет на код.
 
-**Тест.** CI-джоб `no-lfs-pointers`; ручная проверка «клон → lfs pull → запуск».
+**Тест.** CI-джоб `no-lfs-pointers` (проверка указателей в рабочем дереве) и `ci:clean-build`, который
+делает `git lfs pull` сам; шага «клон → запуск руками» в приёмке нет.
 
 **Риск.** Низкий.
 

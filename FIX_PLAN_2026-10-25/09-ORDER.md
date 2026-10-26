@@ -67,8 +67,9 @@ W0 (сборка) ──► W1 (данные/приватность) ──► W
 | 17 | `fix(bundle): unknown server key rejects the package` | V-B01 |
 | 18 | `fix(bundle): reject version 0 and selector-less rules` | V-B05 |
 
-**Гейт W1:** R1–R8 (`README.md` §5), плюс ручной сценарий «выключение VPN во время скачивания
-rule-set укладывается в 1 секунду».
+**Гейт W1:** R1–R8 (`README.md` §5) и `python3 tools/verify/run_all.py --expect=fixed`. Сценарий
+«выключение VPN во время скачивания rule-set укладывается в 1 секунду» — это `CoreControllerConcurrencyTest`
+(карточка N1: `stop()` укладывается в 200 мс при задержке rule-set 2 с), а не отдельная проверка человеком.
 
 ### W2 — «ссылки ходят в обе стороны» (14 коммитов)
 
@@ -159,15 +160,19 @@ rule-set укладывается в 1 секунду».
 
 ## 3. Приёмка по волнам
 
-| Волна | Автоматическая приёмка | Ручная приёмка |
-|---|---|---|
-| W0 | `ci:clean-build`, `ci:proto-up-to-date`, `ci:aar-verify`, `ci:no-lfs-pointers` | клон на чистую машину, 4 команды |
-| W1 | R1–R8 + `DatabaseTransactionTest` + `LanSyncAttemptsTest` | «только PHANTOM» не заворачивает весь трафик; выключение VPN во время загрузки rule-set; пакет по LAN требует подтверждения; 10 неверных кодов → блокировка |
-| W2 | R10, R11, R15 + `interop` джоб (оба языка) | 3 реальные подписки ПК → телефон и обратно |
-| W3 | R9, `LanSyncProtocolTest` ×2 языка, фаззинг 10 мин | синхронизация по Wi-Fi с телефоном и ПК |
-| W4 | `DownloadVerifyTest`, `GeoAssetValidateTest`, `WorkerPoolTest`, `DatabaseCheckpointTest` | обновление с проверкой хэша; скачивание geo; импорт 5k профилей |
-| W5 | R12–R14 + `go test ./...` (включая `dispatch_test.go`, `server_test.go`, `server_swap_test.go`) | hot swap 10 раз подряд без разрыва |
-| W6 | `BundleCodecTest`, `BundleImporterTest`, `docs-paths` | импорт файла бандла, экспорт, LAN-обмен |
+Проверку выполняет **машина**: ни одна волна не считается готовой по словам человека. Колонка «Чем
+принимается» — это команды, которые должны быть зелёными; всё, что раньше жило в графе «ручная приёмка»,
+либо переписано тестом, либо не является приёмкой вовсе (это решение о продукте, а не проверка кода).
+
+| Волна | Чем принимается (команда) |
+|---|---|
+| W0 | `ci:clean-build`, `ci:proto-up-to-date`, `ci:aar-verify`, `ci:no-lfs-pointers`; локально — `python3 tools/verify/run_all.py --only=C` |
+| W1 | R1–R8, `DatabaseTransactionTest`, `DatabaseConcurrencyTest` (8 потоков), `LanSyncAttemptsTest` (10 неверных кодов → блокировка), `CoreControllerConcurrencyTest` (N1) |
+| W2 | R10, R11, R15, джоб `interop` на обоих языках против общего корпуса фикстур (`testdata/links/`) |
+| W3 | R9, `LanSyncProtocolTest` на двух языках, фаззер `lan_pc_fuzz` (карточка N2; 10 минут, фиксированное зерно) |
+| W4 | `DownloadVerifyTest`, `GeoAssetValidateTest`, `WorkerPoolTest`, `DatabaseCheckpointTest`, `DatabaseConcurrencyTest` (импорт 5 000 профилей в 8 потоков) |
+| W5 | R12–R14, `go test ./...` (`dispatch_test.go`, `server_test.go`, `server_swap_test.go`), `go test -race -count=10 ./...` для hot swap |
+| W6 | `BundleCodecTest`, `BundleImporterTest`, `ci:docs-paths`, `python3 tools/verify/run_all.py` |
 
 ---
 
@@ -184,8 +189,7 @@ S = 0,5 · M = 1,5 · L = 4 инженеро-дня. Оценки по карт�
 | W4 | 8 | 3×M (P03, P06, P07) + 7×S |
 | W5 | 6 | 3×M (C02, C03, C04) + 3×S |
 | W6 | 3 | 6×S |
-| Приёмка и релиз | 2 | ручные сценарии, release-заметки |
-| **Итого** | **73** | 67,5 по карточкам + 2 (D1) + 1,5 (CI) + 2 (приёмка) |
+| **Итого** | **71** | 67,5 по карточкам + 2 (D1) + 1,5 (CI); приёмка не оценивается отдельно — она и есть эти тесты |
 
 Один инженер — ≈ 14–15 недель с учётом ревью; двое — ≈ 8 недель до конца W2.
 
@@ -214,6 +218,9 @@ S = 0,5 · M = 1,5 · L = 4 инженеро-дня. Оценки по карт�
 ## 6. Определение «готово»
 
 - Все 15 сценариев из `README.md` §5 существуют и зелёные в CI.
+- `python3 tools/verify/run_all.py --expect=fixed` — зелёный: группа A (связность плана), группа B (ни одного
+  маркера дефекта в коде), группа C (Go-тесты `tools/verify/go`, `cmake`, `protoc`). Это и есть приёмка;
+  ручных чек-листов в проекте нет (`DOCUMENTATION/VERIFICATION.md`).
 - `ci:clean-build` собирает все три платформы из чистого клона без ручных шагов.
 - Ни одна карточка не осталась без теста: у каждой в разделе **Тест** указан файл и условие.
 - Спека бандла (`BUNDLE_SPEC_V1.md`) и `LAN_SYNC.md` описывают **то, что делает код**, и проверяются

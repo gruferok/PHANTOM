@@ -298,7 +298,7 @@ beacon-окна), может заменить маршрутизацию на т
 **Правки.**
 1. `SyncViewModel.kt:108-140` — перед применением выставить `state = AwaitingConfirmation(preview)` и
    дождаться решения пользователя (`CompletableDeferred<Boolean>`).
-2. `SOURCE_CODE/mobile/app/src/main/kotlin/app/phantom/ui/sync/SyncScreen.kt` — диалог с предпросмотром
+2. `SOURCE_CODE/mobile/app/src/main/kotlin/app/phantom/mobile/ui/sync/SyncScreen.kt` — диалог с предпросмотром
    (сколько подписок, маршрутов, что станет активным) и кнопками «Применить» / «Отмена».
 3. Отмена → `BundleApplyResult(REJECTED, "пользователь отклонил пакет")` → отправитель видит ошибку
    (замыкается с V-L03).
