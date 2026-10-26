@@ -116,16 +116,28 @@ val body = String(bytes, bodyStart, declared.toInt(), Charsets.UTF_8)
 `ParseRequest` эту разницу уже различает (`:122-127`), поэтому расхождение внутреннее: один и тот же
 `contentLength` используется по-разному.
 
+**Что нашлось при проверке сверх карточки.** В `contentLength` (`:31-42`) длина больше `kMaxBodyBytes`
+тоже возвращается как `-2` («не число»). Из этого следует, что ветка `length > kMaxBodyBytes` в
+`ParseRequest` (`:123-126`, ответ `"body too large"`) **недостижима**: до неё не доходит ни одно значение.
+Поэтому ПК на объявленное слишком большое тело отвечает `400 malformed content length`, а телефон на то же
+самое — `413` (V-L10). Иными словами, V-L10 нельзя починить в `LanSyncService.cpp`: сначала надо перестать
+смешивать «не число» и «слишком много» в одном `-2`.
+
 **Правки.**
-1. `LanSyncProtocol.cpp:170-199` — различать три случая: заголовка нет (`length == -1`, тело до закрытия
+1. `LanSyncProtocol.cpp:31-42` — `contentLength` перестаёт быть тремя значениями в одном `long long`:
+   возвращает `struct { bool present; bool valid; long long value; }` (или `std::optional<long long>` +
+   отдельный `hasContentLength`). Иначе «слишком много» и «не число» неразличимы, и мёртвая ветка
+   `:123-126` остаётся мёртвой.
+2. `LanSyncProtocol.cpp:170-199` — различать три случая: заголовка нет (`length == -1`, тело до закрытия
    соединения — это законный HTTP/1.0-стиль, которым отвечают не все, но который мы принимаем),
    значение битое (`-2` или `< -1`) → `error = "malformed content length"`, значение больше `kMaxBodyBytes`
    → `"body too large"` (сейчас такой ветки в `ParseResponse` нет вовсе).
-2. Хелпер `bool hasContentLength(const std::string &rawHeaders)` рядом с `contentLength` — чтобы условие
+3. Хелпер `bool hasContentLength(const std::string &rawHeaders)` рядом с `contentLength` — чтобы условие
    «заголовок есть» не выводилось из знака результата.
-3. `LanSyncProtocol.cpp:118-130` (`ParseRequest`) — привести к тем же трём случаям (сейчас `length == -2`
+4. `LanSyncProtocol.cpp:118-130` (`ParseRequest`) — привести к тем же трём случаям (сейчас `length == -2`
    уже ошибка, но текст `"malformed content length"` отличается от `"malformed content-length"` в
-   телефоне; выровнять написание, иначе тесты паритета сравнивают строки).
+   телефоне; выровнять написание, иначе тесты паритета сравнивают строки). После п. 1 ветка
+   `:123-126` становится достижимой, и объявленное слишком большое тело наконец получает `413`.
 
 **Код.**
 ```cpp
@@ -210,39 +222,69 @@ finishClient(connection.peerId, true, tr("Sent."));
 
 ---
 
-## V-L04 · ПК: пакет перезаписывает активный маршрут, выбранный вручную
-`M/H` · волна **W1** · оценка **S** · зависит от: V-L03
+## V-L04 · Пакет перезаписывает активный маршрут — и обе стороны врут о том, что это не так
+`M/H` · волна **W1** · оценка **M** · зависит от: V-L03
 
-**Причина.** `BundleImporter.cpp:480-492` применяет `activeRouteId` из пакета безусловно. Пользователь выбрал
-маршрут на ПК руками, синхронизировал телефон — и маршрут сменился, а весь трафик пошёл по чужому `final`.
-Это самый дорогой вид ошибки в приложении: «VPN включён, но ведёт не туда».
+**Что проверено.** `src/configs/import/BundleImporter.cpp:474-492`: если в пакете у профиля `active == true`,
+`current_route_id` присваивается безусловно (единственное условие — `current_route_id != profileID`), затем
+`Save()` и `report.activeRouteChanged = true` (`:487`). Комментарий прямо над этим местом (`:474-478`)
+утверждает обратное: «Applied only if this side has not been told otherwise since — the same rule the phone's
+importer uses: a bundle never silently re-routes a device that already chose». Флага, о котором говорит
+комментарий, нет ни на одной стороне: телефон делает то же самое —
+`mobile/sub/…/bundle/BundleImporter.kt:58-69` (`activeRouteId?.let { setActiveRoute(it) }` сразу после
+коммита транзакции, id приходит из `:215-235`).
+
+**Причина (исправлено против карточки).** Карточка говорила «на ПК перезаписывается, на телефоне — нет».
+Проверка: перезаписывается **на обеих** сторонах; различие только в том, что телефон откладывает запись
+активного маршрута до успешного коммита (`:58-69`) и потому не оставляет полуприменённого состояния.
+Опаснее всего третье: `report.activeRouteChanged` **не читает никто** — ни UI, ни ответ на `POST /v1/bundle`
+(единственное упоминание в коде — объявление `include/configs/import/BundleImporter.h:42` и присваивание
+`:487`). То есть сигнал «вас перенаправили» производится и выбрасывается, а комментарий уверяет читателя, что
+перенаправления и не было. Комментарий, описывающий защиту, которой нет, — худший вид дефекта: он
+останавливает того, кто мог бы его найти.
 
 **Правки.**
-1. `SOURCE_CODE/pc/include/database/SettingsRepo.h` — новое поле `bool routeChosenByUser = false;` (+ запись
-   в таблицу настроек `SettingsRepo.cpp:305-315`, ключ `route_chosen_by_user`).
-2. `SOURCE_CODE/pc/src/ui/mainwindow/mainwindow_events.cpp:159-161` — при ручном выборе маршрута ставить
-   `routeChosenByUser = true`.
-3. `BundleImporter.cpp:480-492` — применять `activeRoute` только если `!routeChosenByUser`; иначе добавить
-   маршрут в список и вернуть `BundleApplyResult{Applied, reason: "маршрут добавлен, активный не изменён"}`.
+1. `include/database/SettingsRepo.h` — `bool routeChosenByUser = false;` + ключ `route_chosen_by_user`
+   (по образцу соседних `bool`-настроек; таблица `settings`, `SettingsRepo.cpp`).
+2. **Один** сеттер вместо трёх прямых присваиваний: `SettingsRepo::SetActiveRouteByUser(int id)` ставит
+   `current_route_id`, `routeChosenByUser = true`, `Save()`. Заменить все ручные пути:
+   `mainwindow_events.cpp:159-160`, `mainwindow_setup.cpp:1162-1163`, `dialog_manage_routes.cpp:281`.
+   (Карточка называла только первый — их три, и четвёртый появится, если оставить прямые присваивания.)
+3. `BundleImporter.cpp:474-492` — применять `active` только при `!routeChosenByUser`; иначе маршрут
+   добавляется, `activeRouteChanged` остаётся `false`, а в отчёт пишется `note`.
+4. `report.activeRouteChanged` довести до пользователя: строка в `DialogLanSync`/`MW_show_log` и поле
+   `activeRouteChanged` в теле ответа `POST /v1/bundle` (это же тело нужно V-L03), чтобы отправитель видел
+   «на приёмнике активный маршрут сменён».
+5. Телефон — симметрично: `routeChosenByUser` в `SettingsStore` (`mobile/data/…/SettingsStore.kt:58`),
+   ставится в `RouteActivator.kt:14` (единственный пользовательский путь), проверяется в
+   `BundleImporter.kt:69`. Без этого п. 3 даёт паритет только на бумаге.
 
 **Код.**
 ```cpp
-if (!settings.routeChosenByUser) {
-    if (const auto id = ResolveRouteByName(bundle.activeRoute); id > 0) settings.activeRouteId = id;
-} else {
-    note.route = QObject::tr("Маршрут «%1» добавлен, активный маршрут не изменён").arg(bundle.activeRoute);
+if (source.value("active").toBool()) {
+    if (const int id = findRouteProfileId(name); id >= 0) {
+        if (!settings->routeChosenByUser && settings->current_route_id != id) {
+            settings->current_route_id = id;
+            settings->Save();
+            report.activeRouteChanged = true;          // теперь это поле кто-то читает
+        } else if (settings->routeChosenByUser) {
+            report.note = tr("Route \"%1\" added; the active route was left alone.").arg(name);
+        }
+    }
 }
 ```
 
-**Совместимость.** Старые профили настроек не содержат ключа → `false` → поведение как раньше (первый импорт
-применяется). После первого ручного выбора флаг включается и больше не сбрасывается (сброс — только вручную в
-настройках, отдельным пунктом меню, вне этого плана).
+**Совместимость.** Для нового пользователя (`routeChosenByUser == false`) пакет по-прежнему задаёт активный
+маршрут — сценарий «настроил на телефоне, пришёл на чистый ПК» не ломается. Меняется только случай, когда
+на приёмнике маршрут уже выбирали руками.
 
-**Тест.** `BundleImporterTest` (новый, C++): импорт с `routeChosenByUser=false` → `activeRouteId` изменён;
-с `true` → не изменён, маршрут добавлен, `reason` непустой.
+**Тест.** `BundleImportActiveRouteTest`: (а) флаг `false` → `current_route_id` сменился, `activeRouteChanged`;
+(б) флаг `true` → id не изменился, `note` непустой, маршрут в списке есть; (в) телефон:
+`BundleImporterTest` — то же с `RouteActivator`-путём; (г) `grep`-ассерт: прямых `current_route_id =`
+вне `SettingsRepo` не осталось.
 
-**Риск.** Средний: флаг добавляет ещё одно состояние настроек; покрыт тестом и миграционно безопасен
-(отсутствующий ключ = `false`).
+**Риск.** Средний: три UI-точки переходят на сеттер, и одна из них (`mainwindow_setup.cpp`) строит меню
+маршрутов — там нужно не потерять `setChecked`.
 
 ---
 
@@ -385,16 +427,27 @@ attempts_.Success(socket->peerAddress());
 ## V-L08 · ПК: beacon уходит только на `255.255.255.255`
 `L` · волна **W3** · оценка **S** · зависит от: —
 
-**Причина.** `LanSyncService.cpp:255-262` (`sendBeacon`) шлёт на `QHostAddress::Broadcast`. На машине с
+**Причина.** `LanSyncService.cpp:255-263` (`sendBeacon`) шлёт на `QHostAddress::Broadcast`. На машине с
 несколькими интерфейсами (VPN, докер-бридж, Wi-Fi) глобальный broadcast уходит не в тот интерфейс, и телефон
-в той же Wi-Fi сети устройство не видит. Телефонная реализация уже перебирает интерфейсы — стороны ведут себя
-по-разному.
+в той же Wi-Fi сети устройство не видит. Телефонная реализация перебирает интерфейсы
+(`LanSyncService.kt:188-200`, `broadcastAddresses()`), но — проверено — считает список **один раз** перед
+входом в цикл (`:190`), поэтому смена сети (Wi-Fi → точка доступа) не подхватывается до перезапуска
+сервиса. То есть расхождение не «перебор vs broadcast», а «статический снимок на телефоне vs глобальный
+адрес на ПК».
+
+**Сверх карточки.** Возврат `writeDatagram` (`:262-263`) не проверяется: неудачная отправка (нет маршрута до
+адреса, отказ в broadcast) не оставляет ни строки в логе, поэтому «телефон не видит ПК» диагностируется
+только догадками. Это чинится одной строкой, и без неё проверка V-L08 после правки будет такой же слепой.
 
 **Правки.**
-1. `LanSyncService.cpp:255-262` — собирать адреса из `QNetworkInterface::allInterfaces()`
+1. `LanSyncService.cpp:255-263` — собирать адреса из `QNetworkInterface::allInterfaces()`
    (`QNetworkInterface::IsUp && !IsLoopback`), брать `QNetworkAddressEntry::broadcast()` для IPv4; отправлять
    на каждый; если список пуст — фолбэк на `QHostAddress::Broadcast`.
-2. Кэшировать список интерфейсов на 30 с (`QNetworkInterface` дорогой на каждый beacon раз в 2 с).
+2. Кэшировать список интерфейсов на 30 с (`QNetworkInterface` дорогой на каждый beacon раз в 2 с) и
+   **пересобирать при смене сети**: `QNetworkInformation::reachabilityChanged` (Qt 6.1+) или таймер-кэш;
+   телефону — то же самое (`broadcastAddresses()` внутрь цикла, а не до него, `:190`).
+3. Проверять возврат каждой отправки: `if (!sent) LOG_WARN("[sync] beacon to %1 failed: %2")` — один раз на
+   адрес, не каждый beacon (иначе лог станет шумом).
 
 **Код.**
 ```cpp
@@ -418,7 +471,11 @@ for (const auto& address : broadcastAddresses()) {
 **Причина.** Эндпоинт реализован по-разному в трёх местах сразу:
 
 1. **Код.** ПК обслуживает `hello` **до** проверки кода (`LanSyncService.cpp:438-448`); телефон проверяет
-   код раньше маршрутизации (`LanSyncService.kt:309-317`), поэтому `GET /v1/hello` без кода получает `403`.
+   код раньше маршрутизации (`LanSyncService.kt:310-318`). Уточнение против карточки: «получает `403`» верно
+   не всегда. `isAuthorized` (`LanSyncProtocol.kt:89-97`) при открытом окне сопряжения возвращает `true`,
+   поэтому во время пятиминутного окна `GET /v1/hello` без кода проходит, а после его закрытия — отвечает
+   `403`. Поведение одного и того же запроса зависит от времени, и это хуже, чем стабильный `403`: код,
+   написанный и проверенный в окне сопряжения, перестаёт работать позже.
 2. **Тело.** ПК отдаёт `{app, v, id, name, platform, code_required}`
    (`LanSyncService.cpp:331-340`); телефон — `{"ok":true,"name":…}` (`LanSyncService.kt:319-321`).
 3. **Документация.** `DOCUMENTATION/LAN_SYNC.md:68` описывает `{"ok":true,"name":"…"}` — то есть спеку
@@ -558,14 +615,14 @@ void LanSyncService::handleServerConnection(QTcpSocket *socket, Connection &conn
 | ID | Волна | Оценка | Зависит от | Основная точка правки |
 |---|---|---|---|---|
 | V-L01 | W3 | S | — | `LanSyncProtocol.kt:151-158, 250-262`, `LanSyncService.kt:300-304, 384-388` |
-| V-L02 | W3 | S | V-L01 | `LanSyncProtocol.cpp:30-42, 118-130, 170-199` |
+| V-L02 | W3 | S | V-L01 | `LanSyncProtocol.cpp:31-42, 118-130, 170-199` (мёртвая ветка `:123-126`) |
 | V-L03 | W1 | M | — | `LanSyncService.kt:334-338`, `LanSyncService.cpp:517-537`, `DialogLanSync.cpp:271-282` |
-| V-L04 | W1 | S | V-L03 | `BundleImporter.cpp:480-492` + флаг в `SettingsRepo` |
+| V-L04 | W1 | M | V-L03 | `BundleImporter.cpp:474-492`, `BundleImporter.h:42`, `mobile/…/BundleImporter.kt:58-69`, 3 ручных пути `current_route_id` |
 | V-L05 | W1 | M | V-L03 | `SyncViewModel.kt:108-140`, `SyncScreen.kt` |
-| V-L06 | W1 | M | — | `LanSyncAttempts.{h,cpp}`, `LanSyncService.cpp`, `mainwindow_sync.cpp:121-125` |
-| V-L07 | W3 | S | — | `LanSyncService.kt:438`, `LanSyncProtocol.h` |
-| V-L08 | W3 | S | — | `LanSyncService.cpp:255-262` |
-| V-L09 | W3 | S | — | `LanSyncService.kt:309-321`, `LanSyncService.cpp:331-340, 438-452`, `LAN_SYNC.md:68` |
+| V-L06 | W1 | M | — | `LanSyncAttempts.{h,cpp}`, `LanSyncService.cpp`, `mainwindow_sync.cpp:123-124` |
+| V-L07 | W3 | S | — | `LanSyncService.kt:440`, `LanSyncService.cpp:27` |
+| V-L08 | W3 | S | — | `LanSyncService.cpp:255-263`, `LanSyncService.kt:188-200` |
+| V-L09 | W3 | S | — | `LanSyncService.kt:310-323`, `LanSyncProtocol.kt:89-97`, `LanSyncService.cpp:331-340, 438-448`, `LAN_SYNC.md:68` |
 | V-L10 | W3 | S | V-L02 | `LanSyncService.cpp:391-399, 415-418`, `LanSyncService.kt:300-304` |
 | V-L11 | W3 | M | V-L02 | `LanSyncService.{h,cpp}:412-420`, `LanSyncProtocol.kt:189-230` |
 

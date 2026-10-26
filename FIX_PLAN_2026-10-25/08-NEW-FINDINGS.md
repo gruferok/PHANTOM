@@ -5,25 +5,26 @@
 
 | ID | Тяжесть | Волна | Оценка | Где |
 |---|---|---|---|---|
-| N1 | M | W1 | M | `CoreController.kt:67,72,104`, `:128-150`, `RuleSetManager.kt:31-52` |
+| N1 | M | W1 | M | `CoreController.kt:67,72,104`, `:127-131`, `:133-157`, `RuleSetManager.kt:31-52` |
 | N2 | L | W3 | S | `LanSyncProtocol.kt:240-262` |
 | N3 | L | W1 | S | `ConfigGenerator.kt:19-30, 57-62, 110-120`, `XrayBridge.kt:24-45`, `CoreController.kt:77` |
 | N4 | L | W1 | S | `RoutesRepo.cpp:530-539` |
-| N5 | L (покрытие) | W1 | S | `config/src/test/.../ConfigGeneratorTest.kt:33-56` |
+| N5 | L (покрытие) | W1 | S | `config/src/test/.../ConfigGeneratorTest.kt:36-56` |
 
 ---
 
 ## N1 · `CoreController` держит общий `lock` на время скачивания rule-set
 `M` · волна **W1** · оценка **M** · зависит от: V-M03 (тот же код)
 
-**Причина.** `CoreController.start` (`:67`), `switchTo` (`:72`) и `restart` (`:104`) — все под `lock.withLock`,
-а внутри `startLocked` (`:128-150`) вызывается `ruleSets(names)`, где `RuleSetManager.ensure` скачивает каждый
+**Что проверено.** `CoreController.start` (`:67`), `switchTo` (`:72`) и `restart` (`:104`) — все под
+`lock.withLock`; `restartLocked` — `:127-131`, `startLocked` — `:133-157`. Внутри `startLocked` вызывается
+`ruleSets(names)`, где `RuleSetManager.ensure` скачивает каждый
 rule-set **последовательно** (`RuleSetManager.kt:31-52`) с `callTimeout(60 s)` на клиенте. На это время
 заблокированы `stop()`, `restart()` и любой переключатель в UI: пользователь нажимает «выключить» — ничего не
 происходит, иногда минуты.
 
 **Правки.**
-1. `CoreController.kt:128-150` — разделить на `prepare(serverId)` (чтение конфига + разрешение rule-set, **вне**
+1. `CoreController.kt:133-157` — разделить на `prepare(serverId)` (чтение конфига + разрешение rule-set, **вне**
    `lock`) и `commit(input)` (генерация + `core.start`, под `lock`).
 2. `CoreController.kt:67` — `start`: `prepare` → `lock.withLock { commit }`.
 3. `CoreController.kt:104` — `restart`: то же; `stop()` остаётся коротким и не ждёт загрузок.
@@ -183,11 +184,15 @@ void RoutesRepo::UpdateRouteProfiles(const QList<std::shared_ptr<RouteProfile>>&
 ## N5 · `ConfigGeneratorTest` не покрывает `ONLY = [ownPackage]`
 `L` (тестовое покрытие) · волна **W1** · оценка **S** · зависит от: V-M01
 
-**Причина.** `config/src/test/.../ConfigGeneratorTest.kt:33-56` проверяет `ALL`, `EXCEPT`, `ONLY` с чужим
-пакетом — и ни одного случая, где allow-list после фильтра пустеет. Именно поэтому V-M01 проходит CI.
+**Что проверено.** `config/src/test/.../ConfigGeneratorTest.kt:36-56`: `onlyModeUsesIncludePackage` (`:37-41`)
+и `onlyModeDoesNotAlsoWriteADenyList` (`:42-50`) берут `listOf("org.telegram.messenger")`,
+`onlyModeWithNoAppsCapturesEverythingButOurselves` (`:51-56`) — **пустой** список. Случая, где allow-list
+состоит ровно из своего пакета и после фильтра становится пустым, нет ни одного — при том что тест с пустым
+списком уже проверяет вырожденный случай и создаёт впечатление покрытого. Именно поэтому V-M01 проходит CI.
 
 **Правки.** Три теста в `ConfigGeneratorTest.kt`: `ONLY = [ownPackage]`, `ONLY = [ownPackage, чужой]`,
-`ONLY = []` — это и есть regression-набор для V-M01 (см. карточку V-M01, «Тест»).
+`ONLY = []` — это и есть regression-набор для V-M01 (см. карточку V-M01, «Тест»). Первый обязан падать до
+правки V-M01 (иначе он ничего не доказывает) — это условие приёмки, а не пожелание.
 
 **Совместимость.** Только тесты.
 

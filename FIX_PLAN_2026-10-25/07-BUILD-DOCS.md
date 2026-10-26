@@ -62,19 +62,33 @@ proto:
 ## V-D02 · `phantomcore.aar` отсутствует, а три источника говорят разное
 `H (build)` · волна **W0** · оценка **M** · зависит от: V-D01
 
-**Причина.** `SOURCE_CODE/mobile/app/libs/` содержит только `.gitignore`;
-`mobile/core/build.gradle.kts:18` объявляет `api(files("../app/libs/phantomcore.aar"))`; при этом
-`BUILD_INSTRUCTIONS.md:52` утверждает, что готовый aar «уже включён»; `.gitattributes:4` требует LFS для
-`*.aar`. Три источника — три разных ответа; на чистом клоне `:app:assembleDebug` падает.
+**Что проверено.** `SOURCE_CODE/mobile/app/libs/` содержит один файл — `.gitignore` с единственной строкой
+`phantomcore-sources.jar` (24 байта); `mobile/core/build.gradle.kts:18` —
+`api(files("../app/libs/phantomcore.aar"))`; `BUILD_INSTRUCTIONS.md:52` утверждает, что готовый aar «уже
+включен в `SOURCE_CODE/mobile/app/libs/`»; `.gitattributes:4` включает LFS для `*.aar`; скрипт сборки лежит в
+`SOURCE_CODE/core/server/mobile/phantomcore/build.ps1` и существует (1696 байт) — именно его и вызывает
+инструкция (`:55`).
+
+**Причина (исправлено против карточки).** Карточка предлагала «удалить `app/libs/.gitignore`, потому что
+`*.aar` больше не игнорируется». Это неверно на обоих пунктах: (а) `app/libs/.gitignore` игнорирует
+`phantomcore-sources.jar`, а не aar; (б) aar действительно игнорируется, но другим файлом —
+`SOURCE_CODE/mobile/.gitignore:7`: `app/libs/*.aar` (проверено `git check-ignore -v`: правило срабатывает
+именно оттуда). То есть три источника расходятся не в трёх местах, а в четырёх, и настоящая причина
+отсутствия файла — игнор-правило уровнем выше, из-за которого LFS-фильтр из `.gitattributes` не имеет что
+фильтровать. На чистом клоне `:app:assembleDebug` падает на отсутствующей зависимости — это подтверждается
+тем, что файл, на который ссылается `core/build.gradle.kts`, физически отсутствует и **не** является
+LFS-указателем (его нет вообще).
 
 **Правки.**
 1. Выбрать политику и записать её в `BUILD_INSTRUCTIONS.md`: aar **в репозитории через LFS** (паллиатив,
-   см. «Риск»), сборка — `SOURCE_CODE/core/gomobile/build.ps1` (уже есть) → `mobile/app/libs/phantomcore.aar`
-   + `phantomcore.aar.sha256`.
-2. `SOURCE_CODE/mobile/app/libs/.gitignore` — удалить (`*.aar` больше не игнорируется; LFS-фильтр в
-   `.gitattributes` остаётся).
+   см. «Риск»), сборка — `SOURCE_CODE/core/server/mobile/phantomcore/build.ps1` (существует; карточка
+   называла несуществующий `SOURCE_CODE/core/gomobile/build.ps1`) → `mobile/app/libs/phantomcore.aar` +
+   `phantomcore.aar.sha256`.
+2. `SOURCE_CODE/mobile/.gitignore:7` — убрать строку `app/libs/*.aar` (оставить остальные правила файла).
+   `SOURCE_CODE/mobile/app/libs/.gitignore` **не трогать**: он прикрывает `phantomcore-sources.jar`, который
+   в репозиторий не нужен.
 3. `BUILD_INSTRUCTIONS.md:52` — заменить «уже включён» на точную инструкцию сборки aar и требования
-   (`gomobile bind`, NDK, Go).
+   (`gomobile bind`, NDK, Go) + строку о том, что файл тянется через `git lfs pull` (V-D06).
 4. CI-джоб `aar-verify`: файл существует, не является LFS-указателем (`head -c 100 | grep -q "version
    https://git-lfs"` → fail), `sha256sum -c phantomcore.aar.sha256`.
 5. **Build-stamp внутри aar.** `build.ps1` пишет в архив `META-INF/phantomcore-build.txt`:
@@ -121,14 +135,25 @@ proto:
 ## V-D04 · `myproto.cmake` ищет `.proto` в несуществующем пути
 `M (build)` · волна **W0** · оценка **S** · зависит от: —
 
-**Причина.** `SOURCE_CODE/pc/cmake/myproto.cmake:3`:
-`spb_protobuf_generate_cpp(PROTO_SRCS PROTO_HDRS core/server/gen/libcore.proto)` — путь относительно
-`SOURCE_CODE/pc` (каталог, из которого включается cmake-файл), то есть ищется
-`SOURCE_CODE/pc/core/server/gen/libcore.proto`. Ядро лежит **рядом** (`SOURCE_CODE/core`), поэтому файла нет и
-конфигурация CMake падает.
+**Что проверено.** `SOURCE_CODE/pc/cmake/myproto.cmake:3`:
+`spb_protobuf_generate_cpp(PROTO_SRCS PROTO_HDRS core/server/gen/libcore.proto)`; файл включается из
+`pc/CMakeLists.txt:79`, а `spb_protobuf_generate` резолвит путь через
+`get_filename_component(... ABSOLUTE)` (`3rdparty/simple-protobuf/cmake/spb_protobuf.cmake:85-86`), то есть
+относительно `CMAKE_CURRENT_SOURCE_DIR` = `SOURCE_CODE/pc`. Реальный `.proto` — один во всём репозитории:
+`SOURCE_CODE/core/server/gen/libcore.proto` (импортов у него нет). Значит ищется
+`SOURCE_CODE/pc/core/server/gen/libcore.proto`, которого не существует.
+
+**Причина.** Уточнение против карточки: конфигурация CMake, скорее всего, **не** падает — `ABSOLUTE` на
+несуществующем пути возвращает строку, а не ошибку. Отказ наступает на сборке: `add_library(myproto STATIC
+${PROTO_SRCS} ${PROTO_HDRS})` получает имена, которые никто не создаст, а `DEPENDS ${_abs_file}` указывает на
+отсутствующий файл — protoc-правило не может быть выполнено («No rule to make target … libcore.proto»).
+Формулировка важна для бюджета W0: это не «конфигурация сломана», а «сборка не стартует», и проверять надо
+`cmake --build`, а не только `cmake -S`.
 
 **Правки.**
-1. `myproto.cmake:3` — `../core/server/gen/libcore.proto`.
+1. `myproto.cmake:3` — `${CMAKE_CURRENT_SOURCE_DIR}/../core/server/gen/libcore.proto` (якорь на
+   `CMAKE_CURRENT_SOURCE_DIR`, а не голый `../`: при `add_subdirectory`/`include` из другого каталога
+   относительный путь снова поедет).
 2. `myproto.cmake:1-8` — явная проверка с внятной ошибкой:
 ```cmake
 set(PHANTOM_CORE_PROTO "${CMAKE_CURRENT_SOURCE_DIR}/../core/server/gen/libcore.proto")
@@ -284,9 +309,9 @@ android { defaultConfig {
 | ID | Волна | Оценка | Зависит от | Основная точка правки |
 |---|---|---|---|---|
 | V-D01 | W0 | M | — | `core/.gitignore:7-8`, `core/server/gen/libcore.proto:4`, `core/server/go.mod:1`, `server/gen/libcore.pb.go` |
-| V-D02 | W0 | M | V-D01 | `mobile/app/libs/`, `mobile/core/build.gradle.kts:18`, `BUILD_INSTRUCTIONS.md:52` |
+| V-D02 | W0 | M | V-D01 | `mobile/.gitignore:7`, `mobile/app/libs/.gitignore`, `mobile/core/build.gradle.kts:18`, `BUILD_INSTRUCTIONS.md:52`, `core/server/mobile/phantomcore/build.ps1` |
 | V-D03 | W0 | S | — | `BUILD_INSTRUCTIONS.md:14,49`, CI `setup-go` |
-| V-D04 | W0 | S | — | `pc/cmake/myproto.cmake:3` |
+| V-D04 | W0 | S | — | `pc/cmake/myproto.cmake:3`, `pc/CMakeLists.txt:79`, `3rdparty/simple-protobuf/cmake/spb_protobuf.cmake` |
 | V-D05 | W0 | M | — | `mobile/app/build.gradle.kts:16-17`, `version.properties` (новый) |
 | V-D06 | W0 | S | V-D02 | `README.md`, `BUILD_INSTRUCTIONS.md`, CI `no-lfs-pointers` |
 | V-D07 | W6 | S | — | `mobile/AGENTS.md`, `BUGFIX_CASE_STUDIES.md:58` |

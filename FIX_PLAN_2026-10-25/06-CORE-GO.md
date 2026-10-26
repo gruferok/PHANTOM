@@ -383,7 +383,7 @@ func (s *TestSession) run(ctx context.Context) error { /* ... */ }
 | V-C01 | W5 | S | — | `server.go:478-483, 492-504, 580-583` |
 | V-C02 | W5 | M | — | `server_swap.go:640-655, 882-923` |
 | V-C03 | W5 | M | — | `internal/xray/gate.go:107-178` |
-| V-C04 | W5 | M | — | `dispatch.go:55-100, 145-165` |
+| V-C04 | W5 | M | — | `dispatch.go:55-100, 145-155` |
 | V-C05 | W5 | S | — | `server.go:444-506` |
 | V-C06 | W5 | S | — | `test_utils/common.go:59-86, 118-165`, `test_utils/speedtest_utils.go:21-58` |
 
