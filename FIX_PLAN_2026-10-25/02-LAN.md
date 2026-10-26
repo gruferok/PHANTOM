@@ -1,391 +1,528 @@
 # B. LAN-синхронизация (V-L01…V-L11)
 
 Две реализации одного протокола: ПК — `SOURCE_CODE/pc/src/sync/LanSyncProtocol.cpp` +
-`SOURCE_CODE/pc/src/sync/LanSyncService.cpp`; телефон — `SOURCE_CODE/mobile/sub/src/main/kotlin/app/phantom/sub/sync/LanSyncProtocol.kt`
-+ `LanSyncService.kt`. Спецификация — `DOCUMENTATION/LAN_SYNC.md`.
+`SOURCE_CODE/pc/src/sync/LanSyncService.cpp`; телефон —
+`SOURCE_CODE/mobile/sub/src/main/kotlin/app/phantom/sub/sync/LanSyncProtocol.kt` + `LanSyncService.kt`.
+Спецификация — `DOCUMENTATION/LAN_SYNC.md`.
 
-**Порядок внутри волны W3:** V-L01 и V-L02 (разбор) → V-L09, V-L10 (коды ответов и авторизация) →
-V-L11 (производительность) → V-L08, V-L07 (обнаружение и таймауты, вместе с доком).
+Дефекты распадаются на три группы, и их **нельзя** чинить в порядке номеров:
 
-**В волне W1** — V-L03, V-L04, V-L05, V-L06: это не «гигиена протокола», а потеря данных и подмена
-маршрутизации (V-L03 — отправитель считает отказ успехом; V-L05 зависит от типа результата из V-L03, поэтому
-обе карточки обязаны быть в одной волне).
+1. **Разбор входа** (V-L01, V-L02, V-L11, N2) — здесь сегодня падения и квадратичное чтение.
+2. **Исход применения** (V-L03, V-L05, V-L04) — здесь молча теряются данные; это волна W1, потому что
+   «синхронизация прошла успешно» при неизменённой базе — потеря данных, а не косметика протокола.
+3. **Гигиена протокола** (V-L07…V-L10) — обнаружение, таймауты, лимиты.
+4. **Авторизация** (V-L06, V-L09) — но V-L06 в волне W1: незащищённый перебор кода — это доступ к чужим
+   подпискам, а не косметика.
 
-**Общая инфраструктура:** `pc/tests/LanSyncProtocolTest.cpp` и
-`mobile/sub/src/test/kotlin/app/phantom/sub/sync/LanSyncProtocolTest.kt` уже есть и держат одинаковые кейсы.
-Все новые кейсы добавляются в **оба** файла с одинаковыми именами — это и есть механизм I2.
+**Порядок внутри волны W3:** V-L01 → V-L02 → N2 → V-L11 (разбор) → V-L07 (таймаут) → V-L08 → V-L10 (обнаружение
+и размер) → V-L09 (hello до авторизации).
+
+**Волна W1:** V-L03 → V-L04 → V-L05 → V-L06. V-L03 вводит тип `BundleApplyResult`, который используют
+V-L04/V-L05, поэтому он идёт первым; V-L06 не зависит от W3 (счётчик неудач считает только `/v1/bundle`,
+а путь `/v1/hello` его не касается) — иначе получилась бы та же инверсия волн, что в первой редакции плана.
+
+**Общая инфраструктура.** `LanSyncProtocolTest` существует на обеих сторонах
+(`pc/tests/LanSyncProtocolTest.cpp`, `mobile/sub/src/test/.../LanSyncProtocolTest.kt`) и держит одинаковые
+кейсы. Все новые кейсы добавляются в **оба** файла с одинаковыми именами — это и есть механизм I2 (один формат
+для обеих сторон).
+
+## Общий примитив: `BundleApplyResult`
+
+```kotlin
+// mobile/sub/.../bundle/BundleApplyResult.kt
+enum class BundleApplyStatus { APPLIED, REJECTED, FAILED }
+
+data class BundleApplyResult(
+    val status: BundleApplyStatus,
+    val reason: String? = null,     // текст для пользователя, не для лога
+)
+```
+```cpp
+// pc/include/configs/import/BundleApplyResult.h
+struct BundleApplyResult {
+    enum class Status { Applied, Rejected, Failed };
+    Status status = Status::Failed;
+    QString reason;                 // показывается в диалоге синхронизации
+};
+```
+`REJECTED` — «пакет понятен, но применять нельзя» (нет прав, версия 0, битые правила): ответ `409/422`, ничего
+не изменено. `FAILED` — «сломалось по дороге» (БД, диск): ответ `500`. Сегодня обе стороны отвечают `200`
+во всех случаях — это V-L03.
 
 ---
 
-#### V-L01 · Телефон: отрицательный `Content-Length` → `StringIndexOutOfBoundsException`
-`M/H` · волна **W3** · оценка **S**
+## V-L01 · Телефон: отрицательный `Content-Length` в ответе роняет клиент
+`M` · волна **W3** · оценка **S** · зависит от: —
 
-**Причина.** `parseResponse` (`LanSyncProtocol.kt:251-259`) приводит `Content-Length` к `Int` без проверки знака;
-`String(bytes, bodyStart, -1)` бросает `StringIndexOutOfBoundsException`, а `serve()`/`request()` ловят только
-`IOException` — исключение уходит в `viewModelScope` и роняет корутину (в худшем случае приложение).
+**Причина.** `LanSyncProtocol.kt:250-262` (`parseResponse`) читает длину через `toIntOrNull()`. Для
+`Content-Length: -5` это даёт `-5`, проверка `bytes.size - bodyStart < declared` проходит (отрицательное
+меньше любого остатка), и дальше выполняется `String(bytes, bodyStart, -5, Charsets.UTF_8)` — это
+`IndexOutOfBoundsException`, а не `IOException`. В `LanSyncService.kt:384-388` перехватывается только
+`IOException`, поэтому исключение вылетает из корутины сканирования: телефон падает от одного ответа
+подделанного «ПК» (beacon легко подделать, V-L07). ПК на тот же вход не падает, но и не ошибается: `-5`
+превращается в `-2` в `contentLength` (`LanSyncProtocol.cpp:30-42`) и трактуется как «заголовка нет» —
+тело до закрытия (V-L02).
+
+Вторая половина расхождения — отсутствие `Content-Length` у `POST`: `LanSyncProtocol.kt:151-153` считает
+пустой заголовок длиной `0`, то есть запрос с телом, но без длины, молча превращается в пустое тело, и
+ошибка всплывает позже как «не JSON». Ни на одной стороне нет `411`.
 
 **Правки.**
-1. `LanSyncProtocol.kt:251-259` — проверка знака и предела.
-2. `LanSyncService.kt:295-344` (`serve`) — ловить `Exception` (после `IOException`) и отвечать `400`, логируя.
-3. `LanSyncService.kt:390-410` (`request`) — то же на клиентской стороне.
+1. `LanSyncProtocol.kt:250-262` — разбирать длину как `Long` с явной проверкой «только цифры»:
+   нецифры/переполнение → `error = "malformed content length"`; `> MAX_BODY_BYTES` → `"body too large"`;
+   `> available` → `"truncated body"`. Ни одного `String(..., count, ...)` с непроверенным `count`.
+2. `LanSyncProtocol.kt:151-158` (`parseRequest`) — `POST` без `content-length` → `error = "length required"`;
+   `GET` с непустым телом → `"unexpected body"`. Это ужесточение только для битых запросов.
+3. `LanSyncService.kt:300-304` — `"length required"` → `411`, `"unexpected body"` → `400` (сейчас любой
+   текст ошибки даёт `400`, если не содержит `too large`).
+4. `LanSyncService.kt:384-388` — ловить не только `IOException`, но и `RuntimeException` с записью в лог:
+   разбор чужого ответа не должен ронять корутину, даже если правка п. 1 что-то пропустит.
 
 **Код.**
 ```kotlin
-val declared = length.toIntOrNull() ?: return LanSyncResponse(error = "malformed content length")
-if (declared < 0) return LanSyncResponse(error = "malformed content length")
-if (declared > LanSync.MAX_BODY_BYTES) return LanSyncResponse(error = "body too large")
-if (bytes.size - bodyStart < declared) return LanSyncResponse(error = "truncated body")
-String(bytes, bodyStart, declared, Charsets.UTF_8)
-```
-```kotlin
-} catch (e: IOException) {
-    say("Соединение прервалось: ${e.message}")
-} catch (e: Exception) {
-    // Разбор чужого ответа не должен ронять корутину сервиса.
-    say("Ошибка обработки соединения: ${e.message}")
+// parseResponse
+val declared: Long
+if (length.isEmpty()) {
+    declared = (bytes.size - bodyStart).toLong()          // ответ до закрытия соединения
+} else {
+    if (length.any { it !in '0'..'9' }) return LanSyncResponse(error = "malformed content length")
+    declared = length.toLongOrNull() ?: return LanSyncResponse(error = "malformed content length")
+    if (declared > LanSync.MAX_BODY_BYTES) return LanSyncResponse(error = "body too large")
+    if ((bytes.size - bodyStart).toLong() < declared) return LanSyncResponse(error = "truncated body")
 }
+val body = String(bytes, bodyStart, declared.toInt(), Charsets.UTF_8)
 ```
 
-**Совместимость.** Негативные/битые ответы теперь отвергаются вместо исключения. Валидные ответы не затронуты.
+**Совместимость.** ПК-сервер всегда пишет `Content-Length` (`LanSyncProtocol.cpp:155-168`), ПК-отправитель —
+тоже, поэтому корректные пары не меняются. `411` на `POST` без длины — новое поведение, но такого запроса
+сейчас никто не шлёт (телефон и ПК пишут длину всегда).
 
-**Тест.** `LanSyncProtocolTest`: `parseResponse("HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n")` → `ok == false`,
-`error == "malformed content length"`, и **не** бросает. Плюс тест `serve` на `Content-Length: -5` → ответ `400`.
+**Тест.** `LanSyncProtocolTest` (Kotlin): `responseNegativeLength`, `responseMalformedLength`,
+`responseOverCap`, `postWithoutLengthIs411`, `getWithBodyIs400` — последние два через `LanSyncServiceTest` с
+фейковым сокетом. Те же имена кейсов в `LanSyncProtocolTest.cpp` (там уже есть `responseNegativeLength` в
+плане V-L02 — один и тот же список кейсов на два файла, это механизм I2).
 
-**Риск.** Низкий.
+**Риск.** Низкий: меняется обработка заведомо битых сообщений.
 
 ---
 
-#### V-L02 · ПК: `-2` (нечисло/превышение) трактуется как `npos`, ответ `ok = true`
-`M` · волна **W3** · оценка **S**
+## V-L02 · ПК: битый `Content-Length` в ответе трактуется как «тело до закрытия»
+`M` · волна **W3** · оценка **S** · зависит от: V-L01 (общие кейсы тестов)
 
-**Причина.** `ParseResponse` (`LanSyncProtocol.cpp:170-199`) для любого отрицательного `length` берёт остаток
-буфера и ставит `ok = true`; `ParseRequest` (`:118-126`) при `-2` отвечает ошибкой. Итог: битый ответ ПК
-считает успешным, а битый запрос — нет.
+**Причина.** `LanSyncProtocol.cpp:170-199` (`ParseResponse`): `contentLength(headers)` возвращает `-1`, если
+заголовка нет, и `-2`, если значение не число (`:30-42`). `ParseResponse` проверяет только `length >= 0`, то
+есть `-2` неотличим от `-1`, и тело берётся до конца буфера. Ответ с `Content-Length: -5` или
+`Content-Length: 12x` проходит как валидный с телом произвольной длины — ошибка протокола скрыта.
+`ParseRequest` эту разницу уже различает (`:122-127`), поэтому расхождение внутреннее: один и тот же
+`contentLength` используется по-разному.
 
 **Правки.**
-1. `LanSyncProtocol.cpp:170-199` — `-2` → `error = "malformed content length"`; предел `kMaxBodyBytes`.
-2. `LanSyncProtocol.h:60-70` — в `Request` добавить `bool tooLarge = false;` (используется в V-L10).
+1. `LanSyncProtocol.cpp:170-199` — различать три случая: заголовка нет (`length == -1`, тело до закрытия
+   соединения — это законный HTTP/1.0-стиль, которым отвечают не все, но который мы принимаем),
+   значение битое (`-2` или `< -1`) → `error = "malformed content length"`, значение больше `kMaxBodyBytes`
+   → `"body too large"` (сейчас такой ветки в `ParseResponse` нет вовсе).
+2. Хелпер `bool hasContentLength(const std::string &rawHeaders)` рядом с `contentLength` — чтобы условие
+   «заголовок есть» не выводилось из знака результата.
+3. `LanSyncProtocol.cpp:118-130` (`ParseRequest`) — привести к тем же трём случаям (сейчас `length == -2`
+   уже ошибка, но текст `"malformed content length"` отличается от `"malformed content-length"` в
+   телефоне; выровнять написание, иначе тесты паритета сравнивают строки).
 
 **Код.**
 ```cpp
+const bool hasLength = hasContentLength(headers);
 const long long length = contentLength(headers);
-if (length == -2) {
-    response.error = "malformed content length";
-    return response;
-}
 const auto available = raw.size() - (headerEnd + 4);
-if (length >= 0 && static_cast<std::size_t>(length) > available) {
-    response.error = "truncated body";
+if (hasLength && length < 0) { response.error = "malformed content length"; return response; }
+if (hasLength && static_cast<std::size_t>(length) > kMaxBodyBytes) {
+    response.error = "body too large";
     return response;
 }
+if (hasLength && static_cast<std::size_t>(length) > available) { response.error = "truncated body"; return response; }
+response.body = raw.substr(headerEnd + 4, hasLength ? static_cast<std::size_t>(length) : std::string::npos);
 ```
 
-**Совместимость.** Ужесточение только для невалидных ответов; телефон такие ответы не отправляет
-(`buildResponse` всегда пишет `Content-Length`).
+**Совместимость.** Собственные ответы ПК всегда содержат корректный `Content-Length`
+(`BuildResponse`, `:155-168`), ответы телефона — тоже, поэтому штатный обмен не меняется. Меняется приём
+ответов от сторонних/битых реализаций: раньше — «тело произвольной длины», теперь — ошибка.
 
-**Тест.** `LanSyncProtocolTest.cpp`: `ParseResponse("HTTP/1.1 200 OK\r\nContent-Length: 12x\r\n\r\nbody")` →
-`!ok`, `error == "malformed content length"`; зеркальный кейс в Kotlin-тесте для симметрии.
+**Тест.** `LanSyncProtocolTest.cpp`: `responseNegativeLength`, `responseMalformedLength`, `responseOverCap`,
+`responseWithoutLength` (положительный кейс: тело до закрытия). Первые три имени повторяются в Kotlin-тесте
+(V-L01) — один список кейсов на обе реализации.
 
-**Риск.** Низкий, но проверить, что ветка «ответ без `Content-Length`» (обрыв соединения) остаётся рабочей —
-на ней построено чтение до EOF в `LanSyncService::onDisconnected`.
+**Риск.** Низкий.
 
 ---
 
-#### V-L03 · Телефон: результат применения пакета игнорируется, ответ всегда `200 {"ok":true}`
-`M` · волна **W1** · оценка **M**
+## V-L03 · Телефон: результат применения пакета игнорируется, ответ всегда `200 {"ok":true}`
+`M` · волна **W1** · оценка **M** · зависит от: —
 
-**Причина.** `LanSyncService.kt:330-336` получает от `bundleReceiver` строку «Пакет не применён: …» и всё равно
-отвечает `200 {"ok":true}`. Отправитель (ПК или телефон) считает синхронизацию успешной, хотя база не изменилась.
+**Причина.** `LanSyncService.kt:334-338` получает от `bundleReceiver` строку «Пакет не применён: …»,
+пишет её в лог (`say(line)`) и всё равно отвечает `200 {"ok":true}`. Отправитель на `200` докладывает
+«Отправлено» (`LanSyncService.cpp:535-537`), хотя на приёмнике ничего не изменилось. Симметрии нет: когда
+пакет принимает **ПК**, ошибка импорта возвращается как `failure` и превращается в `transferFinished(ok=false)`
+с текстом (`LanSyncService.cpp:546-552`).
 
 **Правки.**
-1. `LanSyncService.kt:44-52` — тип приёмника (сигнатура конструктора): `suspend (String) -> BundleApplyResult`.
-2. `LanSyncService.kt:330-336` — по результату вернуть `200`/`400` (и `500` при исключении).
-3. `LanSyncService.kt:361-380` (`runTransfer`, ветка pull) — то же: не печатать «Принято», если приём отклонён.
-4. `SyncViewModel.kt:111-135` — `receiveBundle` возвращает `BundleApplyResult`, текст — в `summary`.
-5. ПК (`LanSyncService.cpp:496-513`) уже отвечает `400/500` — менять не нужно, но добавить кейс в тест.
+1. `src/sync/LanSyncService.kt` (телефон) — `bundleReceiver` возвращает `BundleApplyResult`
+   (`APPLIED | REJECTED | FAILED`) вместо строки; ответ: `APPLIED → 200`, `REJECTED → 422`,
+   `FAILED → 500`, тело `{"ok": bool, "error": "текст"}`. Тип — часть общего `BundleApplyResult`
+   (см. выше).
+2. `src/sync/LanSyncService.cpp:528-537` (ветка `Kind::Push`) — после `response.status == 200` разобрать тело и
+   при `ok == false` вызвать `finishClient(peerId, false, reason)`; сейчас ветка молча считает «Отправлено».
+3. `src/ui/phantom/DialogLanSync.cpp:271-282` (`onTransferFinished`) — уже показывает «Failed: …»; правок не
+   требует, но тест должен проверять именно эту строку.
+4. Телефон-отправитель (`LanSyncService.kt:382-406`) — уже разбирает статус и тело; проверить, что `422`
+   попадает в `error` с текстом, а не в «HTTP 422».
 
-**Код.**
+**Код (телефон).**
 ```kotlin
-/** Итог применения входящего пакета: `ok == false` — отправителю уходит 400 с [summary]. */
-data class BundleApplyResult(val ok: Boolean, val summary: String)
-```
-```kotlin
-request.method == "POST" && request.path == "/v1/bundle" -> {
-    val result = bundleReceiver(request.body)
-    say(result.summary)
-    if (result.ok) LanSyncProtocol.buildResponse(200, """{"ok":true}""")
-    else LanSyncProtocol.buildResponse(400, error(result.summary))
+val result = bundleReceiver(request.body)
+val status = when (result.status) {
+    BundleApplyStatus.APPLIED -> 200
+    BundleApplyStatus.REJECTED -> 422
+    BundleApplyStatus.FAILED -> 500
 }
+LanSyncProtocol.buildResponse(status, buildOkBody(result))
+```
+```cpp
+// LanSyncService.cpp, ветка Push после успешного статуса
+const auto document = QJsonDocument::fromJson(QByteArray::fromStdString(response.body));
+const auto ok = document.isObject() && document.object().value("ok").toBool(true);
+if (!ok) {
+    const auto reason = document.isObject() ? document.object().value("error").toString()
+                                             : tr("The other device did not apply the package.");
+    finishClient(connection.peerId, false, reason);
+    return;
+}
+finishClient(connection.peerId, true, tr("Sent."));
 ```
 
-**Совместимость.** Со старым ПК (он верит статусу) поведение становится корректным; старый телефон-получатель
-по-прежнему отвечает `200` — новый отправитель просто не узнает об отказе (обратная деградация, не поломка).
-Версия протокола остаётся 1.
+**Совместимость.** Старый ПК-отправитель с новым телефоном: `422/500` он уже трактует как ошибку и
+показывает `error` из тела (`LanSyncService.cpp:517-531`) — то есть молчаливого успеха не будет и в смешанной
+паре. Новый ПК со старым телефоном: `ok` в теле отсутствует → `toBool(true)` → «Отправлено», как раньше.
 
-**Тест.** `LanSyncServiceTest` (новый, `sub/src/test`): фейковый приёмник, возвращающий `ok=false` → ответ
-содержит `HTTP/1.1 400` и текст причины. `LanSyncProtocolTest`: парсинг такого ответа клиентом → `status == 400`.
+**Тест.** `LanSyncServiceTest` (Kotlin, JVM): приёмник вернул `REJECTED` → ответ `422`, тело содержит текст.
+`LanSyncServiceTest` (C++): push получает `200 {"ok":false,"error":"…"}` → `transferFinished(ok=false)` с этим
+текстом; `200 {"ok":true}` → `ok=true`.
 
-**Риск.** Средний: меняется контракт конструктора `LanSyncService` — правятся все вызывающие (один:
-`SyncViewModel.kt:52-58`).
+**Риск.** Средний: меняется тип `bundleReceiver` (единственный продовый вызывающий — `MainWindow`) и
+поведение ветки push; покрыто тестами обеих сторон с одинаковыми именами кейсов.
 
 ---
 
-#### V-L04 · ПК: пакет с `active:true` переключает маршрут без согласия
-`M/H` · волна **W1** · оценка **S** · зависит от: ничего
+## V-L04 · ПК: пакет перезаписывает активный маршрут, выбранный вручную
+`M/H` · волна **W1** · оценка **S** · зависит от: V-L03
 
-**Причина.** `BundleImporter.cpp:472-490` переключает `current_route_id`, если он ещё не равен присланному —
-то есть всегда, когда профили разные. Комментарий выше обещает обратное.
+**Причина.** `BundleImporter.cpp:480-492` применяет `activeRouteId` из пакета безусловно. Пользователь выбрал
+маршрут на ПК руками, синхронизировал телефон — и маршрут сменился, а весь трафик пошёл по чужому `final`.
+Это самый дорогой вид ошибки в приложении: «VPN включён, но ведёт не туда».
 
 **Правки.**
-1. `SOURCE_CODE/pc/include/database/SettingsRepo.h:225-245` — новое поле `bool route_chosen_by_user = false;`.
-2. `SOURCE_CODE/pc/src/database/SettingsRepo.cpp:110-125` — сериализация поля (таблица `keyPtr`).
-3. `SOURCE_CODE/pc/src/ui/mainWindow/mainwindow_events.cpp:155-165` — при ручном выборе маршрута ставить
-   `route_chosen_by_user = true`.
-4. `SOURCE_CODE/pc/src/configs/import/BundleImporter.cpp:480-492` — применять `active` только если флаг `false`;
-   иначе добавить в `report.warnings` строку «маршрут не переключён: на этом устройстве выбран вручную».
+1. `SOURCE_CODE/pc/include/database/SettingsRepo.h` — новое поле `bool routeChosenByUser = false;` (+ запись
+   в таблицу настроек `SettingsRepo.cpp:305-315`, ключ `route_chosen_by_user`).
+2. `SOURCE_CODE/pc/src/ui/mainwindow/mainwindow_events.cpp:159-161` — при ручном выборе маршрута ставить
+   `routeChosenByUser = true`.
+3. `BundleImporter.cpp:480-492` — применять `activeRoute` только если `!routeChosenByUser`; иначе добавить
+   маршрут в список и вернуть `BundleApplyResult{Applied, reason: "маршрут добавлен, активный не изменён"}`.
 
 **Код.**
 ```cpp
-if (source.value("active").toBool() && !dataManager->settingsRepo->route_chosen_by_user) {
-    /* … как сейчас … */
-} else if (source.value("active").toBool()) {
-    report.warnings << QObject::tr(
-        "Маршрут «%1» не активирован: на этом устройстве профиль уже выбран вручную.").arg(name);
+if (!settings.routeChosenByUser) {
+    if (const auto id = ResolveRouteByName(bundle.activeRoute); id > 0) settings.activeRouteId = id;
+} else {
+    note.route = QObject::tr("Маршрут «%1» добавлен, активный маршрут не изменён").arg(bundle.activeRoute);
 }
 ```
 
-**Совместимость.** У существующих пользователей флаг `false` (значение по умолчанию) → первое применение
-пакета с `active` сработает как раньше; после первого ручного переключения — нет. Это и есть требуемая
-семантика «never silently re-routes».
+**Совместимость.** Старые профили настроек не содержат ключа → `false` → поведение как раньше (первый импорт
+применяется). После первого ручного выбора флаг включается и больше не сбрасывается (сброс — только вручную в
+настройках, отдельным пунктом меню, вне этого плана).
 
-**Тест.** `pc/tests/BundleImportActiveTest.cpp` (новый): (а) флаг `false` → `current_route_id` меняется;
-(б) флаг `true` → не меняется и есть предупреждение. Требуется вынести решение в чистую функцию
-`ShouldApplyActive(bool bundleActive, bool chosenByUser)` в `src/testing/`, чтобы тест не поднимал БД.
+**Тест.** `BundleImporterTest` (новый, C++): импорт с `routeChosenByUser=false` → `activeRouteId` изменён;
+с `true` → не изменён, маршрут добавлен, `reason` непустой.
 
-**Риск.** Низкий; UI-флаг нужно выставить во всех местах ручного выбора (сейчас одно — `mainwindow_events.cpp`).
+**Риск.** Средний: флаг добавляет ещё одно состояние настроек; покрыт тестом и миграционно безопасен
+(отсутствующий ключ = `false`).
 
 ---
 
-#### V-L05 · Телефон: пакет применяется без предпросмотра и сразу переключает маршрут
-`M/H` · волна **W1** · оценка **M**
+## V-L05 · Телефон: входящий пакет применяется без подтверждения
+`M/H` · волна **W1** · оценка **M** · зависит от: V-L03
 
-**Причина.** `SyncViewModel.kt:111-135` вызывает `importer.apply` напрямую (превью не показывается),
-`BundleImporter.apply` → `setActiveRoute` после коммита.
+**Причина.** `SyncViewModel.kt:108-140` применяет пакет сразу. Любой, кто знает код (или поймал его из
+beacon-окна), может заменить маршрутизацию на телефоне без ведома пользователя. На ПК диалог подтверждения
+есть; на телефоне — нет, то есть две стороны одного протокола ведут себя по-разному (нарушение I2).
 
 **Правки.**
-1. `SOURCE_CODE/mobile/app/.../ui/sync/SyncViewModel.kt:108-140` — сначала `importer.preview(bundle)`,
-   публиковать в `StateFlow<PendingBundle?>`, применять только после подтверждения пользователем.
-2. `SOURCE_CODE/mobile/app/.../ui/sync/SyncScreen.kt` — диалог «Принять пакет: N новых подписок, M профилей,
-   K предупреждений» с кнопками «Применить» / «Отмена»; предупреждения показывать списком.
-3. `SOURCE_CODE/mobile/sub/.../bundle/BundleImporter.kt:52-72` — `setActiveRoute` только если
-   `settings.routeChosenByUser == false`.
-4. `SOURCE_CODE/mobile/app/.../SettingsAccess.kt:15-30` + `data/.../SettingsStore.kt:50-70` — флаг
-   `routeChosenByUser` (по умолчанию `false`), ставится в `RouteActivator.activate` и при ручном выборе на Home.
+1. `SyncViewModel.kt:108-140` — перед применением выставить `state = AwaitingConfirmation(preview)` и
+   дождаться решения пользователя (`CompletableDeferred<Boolean>`).
+2. `SOURCE_CODE/mobile/app/src/main/kotlin/app/phantom/ui/sync/SyncScreen.kt` — диалог с предпросмотром
+   (сколько подписок, маршрутов, что станет активным) и кнопками «Применить» / «Отмена».
+3. Отмена → `BundleApplyResult(REJECTED, "пользователь отклонил пакет")` → отправитель видит ошибку
+   (замыкается с V-L03).
 
 **Код.**
 ```kotlin
-private val _pending = MutableStateFlow<PendingBundle?>(null)
-val pending: StateFlow<PendingBundle?> = _pending.asStateFlow()
+private val confirmation = MutableStateFlow<CompletableDeferred<Boolean>?>(null)
 
-private suspend fun receiveBundle(text: String): BundleApplyResult {
-    val bundle = BundleCodec.decode(text).getOrElse {
-        return BundleApplyResult(false, "Пакет не разобран: ${it.message}")
+suspend fun onBundleReceived(preview: BundlePreview): BundleApplyResult {
+    val decision = CompletableDeferred<Boolean>()
+    confirmation.value = decision
+    _preview.value = preview
+    val accepted = withTimeoutOrNull(PREVIEW_TIMEOUT_MS) { decision.await() } ?: false
+    confirmation.value = null
+    if (!accepted) return BundleApplyResult(REJECTED, "пользователь отклонил пакет")
+    return bundleReceiver.apply(preview)
+}
+```
+
+**Совместимость.** Поведение меняется только для входящих пакетов; исходящие не затрагиваются. Таймаут
+предпросмотра (30 с) не даёт зависшему сокету держать сервис.
+
+**Тест.** `SyncViewModelTest` (JVM): `apply` не вызывается до подтверждения; отмена → `REJECTED` и
+`LanSyncService` ответил `422`; таймаут → `REJECTED`.
+
+**Риск.** Средний: добавляется состояние в UI; тест покрывает оба исхода.
+
+---
+
+## V-L06 · ПК: неверные коды не ограничены, сервис живёт после закрытия диалога
+`M` · волна **W1** · оценка **M** · зависит от: —
+
+**Причина.** `LanSyncProtocol.cpp:201-215` (`IsAuthorized`) сравнивает код, но никакого счётчика нет:
+6-значный код перебирается за 10^6 попыток, а локальная сеть это позволяет. Плюс
+`mainwindow_sync.cpp:121-125` закрывает диалог, не останавливая `LanSyncService`, — сервис продолжает
+слушать и после того, как пользователь закончил.
+
+**Правки.**
+1. `SOURCE_CODE/pc/include/sync/LanSyncAttempts.h` + `src/sync/LanSyncAttempts.cpp` — счётчик **на источник**
+   (`QHostAddress`): окно 5 минут, задержка `min(2^(n-3)·1000, 5000)` мс после 3-й неудачи, блокировка
+   **60 секунд** после 10-й, `reset()` при успехе. Класс без Qt-сети — тестируется юнит-тестом.
+   Регистрация в `pc/CMakeLists.txt` (D8).
+2. `LanSyncService.cpp` (`handleServerConnection`, ветка авторизации `/v1/bundle`) — на неверный код
+   `attempts.Fail(peer)`; ответ отправляется **немедленно**, а пауза делается через
+   `QTimer::singleShot(delay, socket, &QTcpSocket::disconnectFromHost)` — не `msleep`, иначе встанет поток
+   сервиса.
+3. При активной блокировке источника: `429 Too Many Requests` + `Retry-After: <секунды>`, код не проверяется
+   вовсе; для остальных адресов сервис работает нормально.
+4. `src/ui/mainWindow/mainwindow_sync.cpp:121-125` — после `dialog.exec()` вызвать `lanSync->stop()`; при повторном открытии —
+   новый `start()` и новый код (`rotateCode()`).
+5. Ротация кода после блокировки: тот же код, который 10 раз не подошёл, не должен оставаться валидным после
+   паузы.
+
+**Код.**
+```cpp
+class LanSyncAttempts {
+public:
+    // Ключ — адрес источника: жёсткая общая блокировка была бы рычагом DoS
+    // (любой в сети мог бы заблокировать пейринг владельцу на 5 минут).
+    bool Allowed(const QHostAddress &peer, QDateTime now) const;
+    int  Fail(const QHostAddress &peer, QDateTime now);   // возвращает паузу в мс (0 — без паузы)
+    void Success(const QHostAddress &peer);
+private:
+    struct State { QList<QDateTime> failures; QDateTime lockoutUntil; };
+    QHash<QHostAddress, State> states_;                    // чистится по таймеру (окно 5 мин)
+    static constexpr int kLockoutAfter = 10;
+    static constexpr int kLockoutSeconds = 60;
+    static constexpr int kWindowSeconds = 300;
+};
+```
+```cpp
+// handleServerConnection, ветка /v1/bundle
+if (!attempts_.Allowed(socket->peerAddress(), QDateTime::currentDateTime())) {
+    answer(LanSync::Status::TooManyRequests, errorJson("too many attempts"));   // 429 + Retry-After
+    return;
+}
+if (!LanSync::IsAuthorized(expectedCode, request.code, pairingWindowOpen())) {
+    const int delayMs = attempts_.Fail(socket->peerAddress(), QDateTime::currentDateTime());
+    answer(LanSync::Status::Forbidden, errorJson("invalid code"));
+    if (delayMs > 0) {
+        QTimer::singleShot(delayMs, socket, &QTcpSocket::disconnectFromHost);
     }
-    val preview = importer.preview(bundle)
-    val answer = confirmWithUser(preview)          // suspendCancellableCoroutine + диалог
-    if (!answer) return BundleApplyResult(false, "Пакет отклонён получателем")
-    importer.apply(bundle)
-    return BundleApplyResult(true, summaryOf(preview))
-}
-```
-
-**Совместимость.** Пакеты, пришедшие по LAN, больше не применяются молча — это и есть требование.
-Импорт из файла/строки (`ImportViewModel`) уже показывает превью и не меняется.
-
-**Тест.** `SyncApplyTest` (androidTest): подсунуть бандл с 1 подпиской и «нет» в диалоге → в БД ничего не
-добавлено, отправителю ушёл `ok=false` (связка с V-L03). Плюс `BundleImporterTest` на флаг `routeChosenByUser`.
-
-**Риск.** Средний: `receiveBundle` вызывается из `scope.launch` сервиса — диалог должен подниматься на UI-потоке
-через `withContext(Dispatchers.Main)`; иначе ANR. Требование зафиксировано в тесте с таймаутом.
-
----
-
-#### V-L06 · Код из 6 цифр: без счётчика, задержки и ротации
-`M` · волна **W1** · оценка **M**
-
-**Причина.** `IsAuthorized` (`LanSyncProtocol.cpp:201-214`, `LanSyncProtocol.kt:89-97`) не считает неудачи;
-сервис на ПК создаётся один раз и не останавливается при закрытии диалога (`mainwindow_sync.cpp:91-125`),
-то есть слушает и принимает попытки бесконечно.
-
-**Правки.**
-1. Новый `AttemptLimiter` — одинаковые правила в обеих реализациях:
-   `maxFailuresBeforeDelay = 3`, `delay = min(2^(n-3)·500 мс, 5 с)`, `lockoutAfter = 10`,
-   `lockout = 60 с` **на источник** (`QHostAddress` на ПК, `remoteAddress` на телефоне) + общий
-   «мягкий» троттлинг 20 неудач/мин на устройство.
-   ПК: `SOURCE_CODE/pc/src/sync/LanSyncAttempts.h/.cpp` (+ регистрация в `pc/CMakeLists.txt`, см. D8).
-   Телефон: класс в `mobile/sub/.../sync/LanSyncAttempts.kt`.
-   **Почему не 5 минут глобально:** жёсткий общий lockout — рычаг DoS: любой в сети блокирует пейринг
-   владельцу. Блокировка по источнику ограничена 60 с, а легитимный пользователь при этом может позвать
-   пейринг с другого устройства.
-2. `LanSyncProtocol.h:45-53` — добавить в `enum class Status` значение `TooManyRequests = 429` и строку
-   `"Too Many Requests"` в `StatusText` (`LanSyncProtocol.cpp:43-56`); иначе на ПК нет способа ответить `429`.
-3. `LanSyncService.cpp:465-475` — перед ответом `403` вызвать `attempts_.failure()`, при `!attempts_.allowed()`
-   отвечать `429` с `Retry-After`; на успехе — `attempts_.success()`.
-4. `LanSyncService.kt:310-318` — то же; задержку реализовать через `delay()` в корутине, не `Thread.sleep`.
-5. `mainwindow_sync.cpp:121-126` — после `dialog.exec()` вызывать `lanSync->stop()` (сейчас не вызывается).
-6. `LanSyncService.cpp` — по истечении `lockout` и при повторном `Start()` генерировать новый код.
-7. `DOCUMENTATION/LAN_SYNC.md` §3 — описать лимиты и что окно пейринга закрывается вместе с диалогом.
-
-**Код (общий контракт).**
-```
-allowed()  -> bool            // не в lockout
-delayFor() -> milliseconds    // 0 до 3 неудач, дальше экспонента до 5 с
-failure()                     // ++, при >= 10 -> lockoutUntil = now + 5 мин
-success()                     // сброс
-```
-```cpp
-if (!attempts_.allowed()) {
-    answer(LanSync::Status::TooManyRequests, errorJson(tr("Слишком много попыток. Подождите 5 минут.")));
     return;
 }
-if (!LanSync::IsAuthorized(code, request.code, windowOpen())) {
-    attempts_.failure();
-    QThread::msleep(attempts_.delayFor());
-    answer(LanSync::Status::Forbidden, errorJson(tr("Неверный код.")));
-    return;
-}
-attempts_.success();
+attempts_.Success(socket->peerAddress());
 ```
+(статус `429` уже объявлен в `LanSync::Status` на телефоне; на ПК добавляется в enum `Status` и
+`StatusText`.)
 
-**Совместимость.** Обычный пейринг (1–2 попытки) не меняется. Добавляется `429` — телефон уже различает
-любой не-200 как ошибку, менять парсер не нужно.
+**Совместимость.** Легитимный пейринг: 0–1 промах, пауз нет. Блокировка — только для адреса, который
+перебирает; второй адрес (например, второй телефон) обслуживается сразу. Сервис больше не остаётся
+запущенным после закрытия диалога — это видимое улучшение приватности.
 
-**Тест.** `LanSyncAttemptsTest` (C++ и Kotlin, одинаковые кейсы): 3 неудачи → задержка 0, 4-я → 500 мс,
-10-я с одного адреса → lockout 60 с **только для этого адреса** (второй адрес обслуживается сразу);
-успех сбрасывает счётчик. Тест `mainwindow_sync`: после закрытия диалога `isRunning() == false`.
+**Тест.** `pc/tests/LanSyncAttemptsTest.cpp` (R14): 3 неудачи → 0 мс, 4-я → 1000 мс, 10-я → блокировка на
+60 с; `Allowed` для другого адреса — `true` даже во время блокировки; `Success` сбрасывает; через 61 с
+блокировка снята; старые неудачи выпадают за окно. `LanSyncServiceTest`: 10 неверных кодов → `429`,
+соединение закрыто, а `/v1/bundle` с верным кодом с другого адреса проходит.
 
-**Риск.** Средний: задержка не должна блокировать поток сервиса. Решение: ответ `403`/`429` уходит
-**немедленно**, а задержка реализуется как пауза перед `disconnectFromHost()` того же сокета
-(`QTimer::singleShot(delay, socket, &QTcpSocket::disconnectFromHost)` на ПК, `delay()` перед закрытием на
-телефоне). Тогда ожидание не держит ни поток, ни UI, и следующий запрос этого источника приходит уже после
-паузы.
-
----
-
-#### V-L07 · Таймаут «15 с» в доке против 20 с в телефоне
-`L` · волна **W3** · оценка **S**
-
-**Правки.**
-1. `LanSyncService.kt:438` — `IO_TIMEOUT_MS = 15_000` (совпадает с ПК `LanSyncService.cpp:27` и `LAN_SYNC.md:45`).
-2. `DOCUMENTATION/LAN_SYNC.md:45` — уточнить: «таймаут простоя (per-read), а не общий бюджет передачи».
-
-**Совместимость.** Не влияет на протокол; медленная передача 16 МиБ по слабому Wi-Fi не рвётся, пока идут байты.
-
-**Тест.** Кейс в `LanSyncServiceTest`: сервер, который отдаёт по 8 КиБ раз в 2 с, не обрывается; полная тишина
-15 с → закрытие.
-
-**Риск.** Низкий.
+**Риск.** Низкий: задержка не блокирует поток (она в `QTimer`), блокировка ограничена одним адресом.
 
 ---
 
-#### V-L08 · ПК объявляет только `255.255.255.255`
-`L` · волна **W3** · оценка **S**
+## V-L07 · Разные таймауты: телефон 20 с, ПК 15 с
+`L` · волна **W3** · оценка **S** · зависит от: —
+
+**Причина.** `LanSyncService.kt:438` (`IO_TIMEOUT_MS = 20_000`) против ПК `kConnectionTimeoutMs = 15000`
+(`LanSyncService.cpp:27`), при этом `DOCUMENTATION/LAN_SYNC.md:45` обещает 15 с. В смешанной паре ПК рвёт соединение раньше, чем телефон считает попытку
+провалившейся, и в логе обеих сторон — «таймаут» без причины.
 
 **Правки.**
-1. `LanSyncService.cpp:255-262` — отправлять на `QHostAddress::Broadcast` **и** на broadcast-адреса интерфейсов.
-2. `LanSyncService.h` — `QList<QHostAddress> beaconTargets() const;` (кэш на 5 с, чтобы не перебирать интерфейсы
-   каждые 2 с).
+1. `LanSyncService.kt:438` — `IO_TIMEOUT_MS = 15_000`.
+2. `LanSyncProtocol.h` — вынести `kIdleTimeoutMs = 15'000` рядом с прочими константами и использовать в
+   `LanSyncService.cpp` вместо локальной константы.
+3. `DOCUMENTATION/LAN_SYNC.md:45` — зафиксировать: таймаут **простоя**, а не общий; отсчитывается от последнего
+   байта.
+
+**Совместимость.** Уже выпущенные версии с 20 с работают: победит меньший таймаут, поведение — как сейчас.
+
+**Тест.** `LanSyncProtocolTest` (обе стороны): кейс `idleTimeout` на сокете-заглушке проверяет, что константа
+одна (`LanSync::kIdleTimeoutMs` используется в сервисе — grep-ассерт в ctest).
+
+**Риск.** Нет.
+
+---
+
+## V-L08 · ПК: beacon уходит только на `255.255.255.255`
+`L` · волна **W3** · оценка **S** · зависит от: —
+
+**Причина.** `LanSyncService.cpp:255-262` (`sendBeacon`) шлёт на `QHostAddress::Broadcast`. На машине с
+несколькими интерфейсами (VPN, докер-бридж, Wi-Fi) глобальный broadcast уходит не в тот интерфейс, и телефон
+в той же Wi-Fi сети устройство не видит. Телефонная реализация уже перебирает интерфейсы — стороны ведут себя
+по-разному.
+
+**Правки.**
+1. `LanSyncService.cpp:255-262` — собирать адреса из `QNetworkInterface::allInterfaces()`
+   (`QNetworkInterface::IsUp && !IsLoopback`), брать `QNetworkAddressEntry::broadcast()` для IPv4; отправлять
+   на каждый; если список пуст — фолбэк на `QHostAddress::Broadcast`.
+2. Кэшировать список интерфейсов на 30 с (`QNetworkInterface` дорогой на каждый beacon раз в 2 с).
 
 **Код.**
 ```cpp
-for (const auto& target : beaconTargets()) {
-    beacon_->writeDatagram(compactJson(beacon), target, static_cast<quint16>(LanSync::kDefaultUdpPort));
+for (const auto& address : broadcastAddresses()) {
+    beacon_->writeDatagram(payload, address, static_cast<quint16>(LanSync::kDefaultUdpPort));
 }
-// beaconTargets(): QHostAddress::Broadcast + для каждого QNetworkInterface::allInterfaces()
-//   (IsUp && !IsLoopback) его QNetworkAddressEntry::broadcast() с IPv4.
 ```
 
-**Совместимость.** Только расширяет доставку; дубликаты на другой стороне отсекаются по `id`.
+**Совместимость.** Формат датаграммы не меняется; на однопользовательской машине поведение идентично.
 
-**Тест.** Юнит-тест на `beaconTargets()` с двумя фейковыми интерфейсами через инъекцию списка адресов
-(вынести в чистую функцию `BeaconTargets(const QList<BroadcastCandidate>&)`).
+**Тест.** `LanSyncBeaconTest` (C++, без сети): `broadcastAddresses()` на подставленном списке интерфейсов
+возвращает адреса направленного broadcast и не возвращает loopback/VPN без broadcast.
 
-**Риск.** Низкий.
+**Риск.** Низкий: дубли датаграмм отбрасываются по `id` пира (`:280-300`).
 
 ---
 
-#### V-L09 · ПК отвечает на `/v1/hello` без кода, телефон требует код до маршрутизации
-`L` · волна **W3** · оценка **S**
+## V-L09 · `/v1/hello` — три разных ответа на один запрос (нарушение I2)
+`L` · волна **W3** · оценка **S** · зависит от: —
+
+**Причина.** Эндпоинт реализован по-разному в трёх местах сразу:
+
+1. **Код.** ПК обслуживает `hello` **до** проверки кода (`LanSyncService.cpp:438-448`); телефон проверяет
+   код раньше маршрутизации (`LanSyncService.kt:309-317`), поэтому `GET /v1/hello` без кода получает `403`.
+2. **Тело.** ПК отдаёт `{app, v, id, name, platform, code_required}`
+   (`LanSyncService.cpp:331-340`); телефон — `{"ok":true,"name":…}` (`LanSyncService.kt:319-321`).
+3. **Документация.** `DOCUMENTATION/LAN_SYNC.md:68` описывает `{"ok":true,"name":"…"}` — то есть спеку
+   выполняет телефон, а ПК — нет, и при этом спеку не выполняет телефон в части «без кода» (в спеке про код
+   не сказано вовсе).
+
+Сегодня `hello` не запрашивает **никто** из продакшн-кода (проверено: `grep -rn "v1/hello"` даёт только
+`LanSyncService` обеих сторон и тесты телефона), поэтому дефект латентный — и это аргумент закрыть его до
+того, как появится первый вызывающий.
 
 **Правки.**
-1. `LanSyncService.kt:305-320` — обработать `GET /v1/hello` **до** проверки авторизации (как на ПК,
-   `LanSyncService.cpp:441-450`), остальные пути — после.
-2. `DOCUMENTATION/LAN_SYNC.md` — зафиксировать: `/v1/hello` без кода, данные — только то, что уже в
-   широковещательном объявлении.
+1. **Канон тела — вариант ПК** (в нём есть то, ради чего эндпоинт существует: подтверждение, что за
+   адресом из beacon’а то самое устройство — `id`, `name`, `platform`, `code_required`). Спека
+   `LAN_SYNC.md:68` переписывается под него, телефон отдаёт те же поля.
+2. `LanSyncService.kt:309-317` — `GET /v1/hello` обслуживается **до** проверки кода; код требуется на
+   `/v1/bundle`. Счётчик неудач (V-L06) считается только на `/v1/bundle`.
+3. Неизвестный путь → `404` **без** кода на обеих сторонах (ПК: `:450-452`; телефон: сейчас до `else` не
+   доходит без кода).
 
-**Код.**
+**Код (телефон).**
 ```kotlin
+private fun helloJson(): String = """{"app":"phantom","v":$PROTOCOL_VERSION,"id":${jsonString(selfId)},
+    "name":${jsonString(deviceName)},"platform":"android","code_required":${!_pairingWindowSecondsLeft.value.let { it > 0 }}}"""
+    .replace("\n", "")
+
+// в serve(): до isAuthorized
 if (request.method == "GET" && request.path == "/v1/hello") {
-    socket.getOutputStream().write(
-        LanSyncProtocol.buildResponse(200, """{"ok":true,"name":${jsonString(deviceName)}}""")
-            .toByteArray(Charsets.UTF_8))
+    socket.getOutputStream().write(LanSyncProtocol.buildResponse(200, helloJson()).toByteArray())
     return
 }
-// ...дальше проверка isAuthorized(...)
 ```
 
-**Совместимость.** Расширяет доступность `hello`; `/v1/bundle` остаётся под кодом.
+**Совместимость.** Ничего не ломается: вызывающих нет. Если появится внешний клиент, он увидит более полный
+ответ; поля `ok` в каноне нет — телефон его и не отдавал ни одному продовому клиенту.
 
-**Тест.** `LanSyncServiceTest`: `GET /v1/hello` без заголовка кода → `200`; `GET /v1/bundle` без кода → `403`.
+**Тест.** `LanSyncServiceTest.kt` и `LanSyncServiceTest` (C++), одинаковые имена кейсов:
+`helloWithoutCodeIs200`, `helloBodyHasIdentity` (сравнение множества ключей с каноном),
+`bundleWithoutCodeIs403`, `unknownPathWithoutCodeIs404`.
 
-**Риск.** Низкий (информационная поверхность `hello` уже публична через beacon).
+**Риск.** Низкий: эндпоинт без вызывающих; единственное, что реально меняется, — телефон перестаёт отвечать
+`403` на `hello`.
 
 ---
 
-#### V-L10 · ПК на «слишком большое тело» отвечает `400`, телефон ожидает `413`
-`L` · волна **W3** · оценка **S**
+## V-L10 · Одни и те же ошибки разбора: телефон отвечает `413`, ПК — `400`
+`L` · волна **W3** · оценка **S** · зависит от: V-L02
+
+**Причина.** Пределы реализованы на обеих сторонах и совпадают по смыслу: `kMaxHeaderBytes` = 16 КиБ,
+`kMaxBodyBytes` = 16 МиБ, ошибки `message too large` / `headers too large` / `body too large`
+(`LanSyncProtocol.cpp:75-92`, `:122-126`; телефон — `LanSyncProtocol.kt:125`, `:158`, `:191`). Расходятся
+**коды ответа**. Телефон выводит статус из текста ошибки — `error.contains("too large")` → `413`, иначе
+`400` (`LanSyncService.kt:300-304`). ПК отвечает `400` на **любую** ошибку разбора
+(`LanSyncService.cpp:415-418`); `413` на ПК достижим только из отдельной проверки размера сокетного буфера
+(`:391-399`), то есть уже после того, как байты пришли, и с другим текстом.
+
+Практическое следствие небольшое, но это ровно тот класс, который ловит I2: один и тот же вход даёт разные
+коды на двух сторонах, и клиент, различающий «слишком большой» и «битый» по коду, ведёт себя по-разному в
+зависимости от того, кто принял пакет.
 
 **Правки.**
-1. `LanSyncProtocol.h:60-70` — в `Request` добавить `bool tooLarge = false;`.
-2. `LanSyncProtocol.cpp:29-42` — `contentLength(rawHeaders, bool* tooLarge = nullptr)`; при превышении предела
-   выставлять `*tooLarge = true` вместе с возвратом `-2`.
-3. `LanSyncProtocol.cpp:118-126` — переносить флаг в `Request` (см. код ниже).
-4. `LanSyncService.cpp:414-424` — маппить `tooLarge` в `Status::PayloadTooLarge`; `onReadyRead` (`:382-396`)
-   уже отвечает `413` при превышении буфера — оставить как есть.
+1. `LanSyncService.cpp:415-418` — выводить статус из ошибки разбора тем же правилом, что у телефона:
+   `message too large` / `headers too large` / `body too large` → `PayloadTooLarge` (413), остальное →
+   `BadRequest`.
+2. `LanSyncService.cpp:391-399` — оставить как есть (это последняя линия защиты до разбора) и переиспользовать
+   тот же текст ошибки, чтобы клиент не различал два источника 413.
+3. `DOCUMENTATION/LAN_SYNC.md` — добавить таблицу «ошибка разбора → код» с требованием паритета
+   (её отсутствие и позволило кодам разойтись).
 
 **Код.**
 ```cpp
-// contentLength() уже различает эти два случая — отдаём признак наружу через out-параметр
-bool tooLarge = false;
-const long long length = contentLength(headers, &tooLarge);
-if (length == -2) {
-    request.tooLarge = tooLarge;
-    request.error = tooLarge ? "body too large" : "malformed content length";
-    return request;
+if (!request.error.empty()) {
+    const auto message = QString::fromStdString(request.error);
+    const bool tooLarge = message.contains(QLatin1String("too large"));
+    answer(tooLarge ? LanSync::Status::PayloadTooLarge : LanSync::Status::BadRequest, errorJson(message));
+    return;
 }
 ```
-```cpp
-const auto status = request.tooLarge ? LanSync::Status::PayloadTooLarge : LanSync::Status::BadRequest;
-```
 
-**Совместимость.** Телефон уже различает `413` (`LanSyncService.kt:299-309`); старое поведение (`400`) он
-показывает как обычную ошибку — деградация, не поломка.
+**Совместимость.** Успешные пути не затрагиваются. Старый клиент трактует любой `4xx` как «не удалось»; тела
+ошибок не меняются. `413` вместо `400` — уточнение кода, не смена семантики.
 
-**Тест.** `LanSyncProtocolTest.cpp`: `ParseRequest` с `Content-Length: 999999999999` → `tooLarge == true`;
-`Content-Length: abc` → `tooLarge == false`, `error == "malformed content length"`.
+**Тест.** `LanSyncProtocolTest` (C++): `oversizeBodyIs413` (`Content-Length: 33554432`), `oversizeHeadersIs413`
+(17 КиБ без терминатора), `malformedContentLengthIs400`, `badRequestLineIs400`. Те же имена кейсов на
+телефоне: у телефона все четыре уже проходят — тест фиксирует паритет, а не новое поведение.
 
-**Риск.** Низкий.
+**Риск.** Низкий: правка одного маппинга в ветке битых запросов.
 
 ---
 
-#### V-L11 · ПК перепарсивает весь буфер на каждый `readyRead` (квадратично, до 16 МиБ)
-`L` · волна **W3** · оценка **M**
+## V-L11 · ПК: запрос разбирается заново на каждый `readyRead`
+`L` · волна **W3** · оценка **M** · зависит от: V-L02
+
+**Причина.** `LanSyncService.cpp:412-420` вызывает `LanSync::ParseRequest(connection.buffer)` на каждый
+пришедший фрагмент, а `ParseRequest` заново ищет `\r\n\r\n` и заново разбирает заголовки с начала. Для
+пакета в 16 МиБ и MTU 1500 это ~11 000 полных проходов по буферу — O(n²) на одном соединении. На телефоне
+этого нет: `LanSyncProtocol.readMessage` (`:189-230`) читает инкрементально и запоминает `required`, поэтому
+дефект только у ПК-сервера.
 
 **Правки.**
-1. `SOURCE_CODE/pc/include/sync/LanSyncService.h:114-127` — в `Connection` добавить
-   `qint64 required = -1; bool headerKnown = false;`.
-2. `SOURCE_CODE/pc/src/sync/LanSyncService.cpp:410-424` — разбирать заголовки один раз, тело — один раз по
-   достижении `required`.
+1. `SOURCE_CODE/pc/include/sync/LanSyncService.h` — в `Connection` добавить `bool headerKnown = false;`,
+   `std::size_t required = 0;`.
+2. `LanSyncService.cpp:412-420` — если `!headerKnown`: разобрать один раз; при `error` — ответить; при
+   `complete` — обработать; иначе запомнить `required` и `headerKnown = true`. Если `headerKnown` —
+   сравнивать `buffer.size()` с `required` и не разбирать до готовности.
 
 **Код.**
 ```cpp
@@ -393,46 +530,45 @@ void LanSyncService::handleServerConnection(QTcpSocket *socket, Connection &conn
     if (connection.answered) return;
 
     if (!connection.headerKnown) {
-        const auto probe = LanSync::ParseRequest(connection.buffer.toStdString());
-        if (!probe.error.empty()) { /* ответ как сейчас */ return; }
-        if (!probe.complete && probe.required == 0) return;      // заголовки ещё идут
+        const auto request = LanSync::ParseRequest(connection.buffer.toStdString());
+        if (!request.error.empty()) return answerError(socket, connection, request.error);
+        if (request.complete) return answerRequest(socket, connection, request);
+        connection.required = request.required;      // требует только заголовков
         connection.headerKnown = true;
-        connection.required = static_cast<qint64>(probe.required);
-        if (connection.required < 0) connection.required = 0;
     }
-    if (connection.buffer.size() < connection.required) return;  // тело ещё идёт
-
-    const auto request = LanSync::ParseRequest(connection.buffer.toStdString());
-    if (!request.error.empty() || !request.complete) { /* ответ как сейчас */ return; }
-    /* … остальная логика без изменений … */
+    if (connection.buffer.size() < static_cast<qint64>(connection.required)) return;
+    const auto request = LanSync::ParseRequest(connection.buffer.toStdString());  // второй и последний раз
+    answerRequest(socket, connection, request);
 }
 ```
 
-**Совместимость.** Протокол не меняется; меняется только число разборов (2 вместо N).
+**Совместимость.** Протокол не меняется; меняется только стоимость разбора. Поведение при медленном
+клиенте сохраняется (ожидание по `readyRead` + таймаут простоя из V-L07).
 
-**Тест.** Перформанс-тест в `LanSyncProtocolTest.cpp`: 1000 вызовов `handleServerConnection` с телом 8 МиБ,
-поданным по 8 КиБ, завершается и укладывается в бюджет (например, < 200 мс на релизной сборке;
-замер логируется, но ассерт — по числу вызовов `ParseRequest`, которое передаётся через счётчик-хук).
-Функциональный ассерт (обязательный): после подачи по кускам запрос всё равно распознан и обработан.
+**Тест.** `LanSyncProtocolTest.cpp`: `incrementalParse` — буфер подаётся по 16 байт, результат совпадает с
+разовым разбором; `LanSyncServiceTest`: метрика `parseCalls` (счётчик в тестовой сборке) ≤ 2 на соединение.
 
-**Риск.** Средний: неверная работа с `required == 0` (GET без тела) может «залипнуть» — в коде выше
-`headerKnown` ставится только когда заголовки полны, а `required == 0` для GET допустим и обрабатывается
-сразу. Покрыть кейсами GET/POST/битый заголовок.
+**Риск.** Средний: состояние в `Connection` — новое место для ошибки («заголовок разобран, тело пришло не
+целиком»); покрыто кейсом «тело приходит в 100 фрагментов».
 
 ---
 
-## Итог по части B
+## Сводка
 
-| ID | Волна | Оценка | Основная точка правки |
-|---|---|---|---|
-| V-L01 | W3 | S | `LanSyncProtocol.kt:251-259` |
-| V-L02 | W3 | S | `LanSyncProtocol.cpp:180-200` |
-| V-L03 | W1 | M | `LanSyncService.kt:330-336, 44-52` |
-| V-L04 | W1 | S | `BundleImporter.cpp:480-492` + флаг в `SettingsRepo` |
-| V-L05 | W1 | M | `SyncViewModel.kt:108-140` |
-| V-L06 | W1 | M | `LanSyncProtocol.{h,cpp}` + `mainwindow_sync.cpp:121-126` |
-| V-L07 | W3 | S | `LanSyncService.kt:436-442` |
-| V-L08 | W3 | S | `LanSyncService.cpp:255-262` |
-| V-L09 | W3 | S | `LanSyncService.kt:305-320` |
-| V-L10 | W3 | S | `LanSyncProtocol.h:60-70`, `LanSyncService.cpp:414-424` |
-| V-L11 | W3 | M | `LanSyncService.{h,cpp}:410-424` |
+| ID | Волна | Оценка | Зависит от | Основная точка правки |
+|---|---|---|---|---|
+| V-L01 | W3 | S | — | `LanSyncProtocol.kt:151-158, 250-262`, `LanSyncService.kt:300-304, 384-388` |
+| V-L02 | W3 | S | V-L01 | `LanSyncProtocol.cpp:30-42, 118-130, 170-199` |
+| V-L03 | W1 | M | — | `LanSyncService.kt:334-338`, `LanSyncService.cpp:517-537`, `DialogLanSync.cpp:271-282` |
+| V-L04 | W1 | S | V-L03 | `BundleImporter.cpp:480-492` + флаг в `SettingsRepo` |
+| V-L05 | W1 | M | V-L03 | `SyncViewModel.kt:108-140`, `SyncScreen.kt` |
+| V-L06 | W1 | M | — | `LanSyncAttempts.{h,cpp}`, `LanSyncService.cpp`, `mainwindow_sync.cpp:121-125` |
+| V-L07 | W3 | S | — | `LanSyncService.kt:438`, `LanSyncProtocol.h` |
+| V-L08 | W3 | S | — | `LanSyncService.cpp:255-262` |
+| V-L09 | W3 | S | — | `LanSyncService.kt:309-321`, `LanSyncService.cpp:331-340, 438-452`, `LAN_SYNC.md:68` |
+| V-L10 | W3 | S | V-L02 | `LanSyncService.cpp:391-399, 415-418`, `LanSyncService.kt:300-304` |
+| V-L11 | W3 | M | V-L02 | `LanSyncService.{h,cpp}:412-420`, `LanSyncProtocol.kt:189-230` |
+
+**Гейт волны W3:** `LanSyncProtocolTest` на обеих сторонах (все кейсы с одинаковыми именами), `LanSyncAttemptsTest`,
+`LanSyncBeaconTest`, `LanSyncServiceTest`; фаззинг обеих реализаций (`lan_pc_fuzz.cpp` из отчёта и его
+Kotlin-аналог) 10 минут без исключений.

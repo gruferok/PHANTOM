@@ -1,196 +1,225 @@
-# A. Стык ПК ↔ телефон: формат ссылок (V-X01…V-X09)
+# A. Стык ПК ↔ телефон: share-links (V-X01…V-X09)
 
-Общий контекст: ПК (`SOURCE_CODE/pc/src/configs/outbounds/*.cpp`) экспортирует ссылки в собственной
-query-диалектике Throne, телефон (`SOURCE_CODE/mobile/config/src/main/kotlin/app/phantom/config/parse/*.kt`)
-читает подмножество форматов v2rayN/nekoray/SIP002. Каждая карточка ниже закрывает один разрыв.
-Все правки этой части опираются на решение **D1** (`README.md` §4): один документ + один корпус фикстур.
+Общая причина всех девяти дефектов одна: **у формата ссылки нет владельца**. Экспортёр на ПК
+(`SOURCE_CODE/pc/src/configs/outbounds/*.cpp`), парсеры на телефоне
+(`SOURCE_CODE/mobile/config/src/main/kotlin/app/phantom/config/parse/*.kt`) и импортёр-«диспетчер»
+(`LinkParser.kt:28-47`) писали формат независимо, и каждый добавил своё. Фикстур, общих для двух сторон,
+в репозитории нет вообще, поэтому расхождение не ловится ни одним тестом.
 
-**Общая инфраструктура (делается первой, один коммит перед V-X01):**
+Поэтому волна W2 начинается не с дефекта, а с **D1 — канонического формата**, и только потом идут карточки.
 
-1. `SOURCE_CODE/testdata/links/interop.tsv` — по строке на кейс:
-   `схема<TAB>ссылка<TAB>ожидаемый JSON ServerSpec`. 40+ строк: по 2–4 на каждый протокол, включая legacy-формы.
-2. `SOURCE_CODE/pc/tests/LinkInteropTest.cpp` — читает `testdata/links/interop.tsv`, парсит через
-   `Configs::ProfilesRepo::NewProfile(...)->ParseFromLink()` и сравнивает нормализованный JSON.
-3. `SOURCE_CODE/mobile/config/src/test/kotlin/app/phantom/config/parse/LinkInteropCorpusTest.kt` — тот же
-   файл, `LinkParser.parse(link)` → `Json.encodeToString(spec)`.
-4. `DOCUMENTATION/LINK_FORMATS.md` — таблица канона из README §4 + правила совместимости.
-5. CI: обе команды в джобе `interop`.
+## D1. Канонические форматы ссылок (делается первым коммитом W2)
+
+| Протокол | Схема | Обязательные поля | Где записано |
+|---|---|---|---|
+| VMess | `vmess://base64(JSON)` | `v,ps,add,port,id,aid,scy,net,type,host,path,tls,sni,alpn,fp` | v2rayN-совместимый JSON |
+| VLESS | `vless://uuid@host:port?…` | `encryption,flow,security,sni,fp,pbk,sid,spx,type,path,host,serviceName,mode` | Xray-совместимый URI |
+| Trojan | `trojan://password@host:port?…` | как VLESS, без `encryption/flow` | Xray-совместимый URI |
+| Shadowsocks | `ss://base64(method:password)@host:port?plugin&uot` | `plugin` = `name;opts` | SIP002 |
+| Hysteria2 | `hysteria2://auth@host:port?…` | `sni,insecure,obfs,obfs-password,mport,upmbps,downmbps,alpn` | hysteria2 URI + `mport` |
+| TUIC | `tuic://uuid:password@host:port?…` | `congestion_control,udp_relay_mode,udp_over_stream,zero_rtt_handshake,heartbeat,alpn,insecure` | TUIC v5 URI |
+| WireGuard | `wireguard://…` | `private_key,public_key,pre_shared_key,local_address,reserved,mtu` | wg-quick-подобный |
+
+Правила, которые действуют на обе стороны:
+
+1. **Схема-синонимы принимаются, но не экспортируются.** Вход: `hy2://`, `wg://`, `vmess://` в старой
+   URL-форме. Выход — только каноническая схема из таблицы.
+2. **Списки — через запятую.** `local_address=10.0.0.2/32,fd00::2/128`, `reserved=0,5,0`, `alpn=h2,http/1.1`.
+   Приёмник обязан понимать и старый разделитель (`-`) — иначе уже отправленные ссылки перестанут работать.
+3. **Булевы флаги — `true|false`,** приёмник принимает дополнительно `1|0`. Это снимает V-X09.
+4. **Неизвестные query-параметры не ошибка,** но и не повод менять протокол: игнорируются с логом.
+5. **Тело base64** — стандартный алфавит с padding; приёмник терпит URL-safe и отсутствие padding.
+6. **Порядок полей в query** не важен; фрагмент `#name` — последний элемент и не кодируется повторно.
+
+**Инфраструктура (первый коммит W2):**
+
+- `SOURCE_CODE/pc/tests/testdata/links/<protocol>/<case>.txt` — по файлу на кейс, содержимое = одна ссылка
+  (оканчивается `\n`), имя файла = имя кейса.
+- `SOURCE_CODE/pc/tests/LinkInteropTest.cpp` — читает каталог, `Configs::Profile` → `ToLink()` → сравнивает с
+  ожидаемым из `<case>.expected` (если есть) и проверяет round-trip `Parse → Export → Parse` (идемпотентность).
+- `SOURCE_CODE/mobile/config/src/test/kotlin/app/phantom/config/LinkInteropTest.kt` — тот же каталог, но не
+  через относительный путь, а как тестовые ресурсы Gradle:
+  `sourceSets["test"].resources.srcDir("../../pc/tests/testdata")`. Один источник фикстур, две реализации.
+- `DOCUMENTATION/LINK_FORMATS.md` — таблица выше + примеры; проверяется тестом `DocsLinkFormatsTest`
+  (парсит примеры из документа и прогоняет через оба парсера).
+
+Оценка инфраструктуры: **2 дня** (входит в W2 отдельным коммитом, не в карточки).
 
 ---
 
-#### V-X01 · VMess: ПК экспортирует URL-форму, телефон читает только base64(JSON)
-`H` · волна **W2** · оценка **M** · зависит от: каркас корпуса (см. выше)
+## V-X01 · VMess: ПК экспортирует URL-форму, телефон понимает только base64(JSON)
+`H` · волна **W2** · оценка **M** · зависит от: D1
 
-**Причина.** `vmess::ExportToLink` собирает `vmess://uuid@host:port?...`, а `VmessParser` декодирует payload
-как JSON — ссылка с ПК на телефоне не разбирается вообще.
+**Причина.** ПК собирает `vmess://uuid@host:port?encryption=…&security=tls…` (`vmess.cpp:104-129`, `url.setScheme`
+на `:108`), телефон разбирает только v2rayN-JSON (`VmessParser.kt:13-24`). Ссылка, экспортированная на ПК,
+на телефоне не импортируется вообще — а это единственный массовый сценарий переезда.
+
+**Что делать с полями, которых нет в JSON (важно).** В v2rayN-JSON нет места для `packetEncoding`,
+`globalPadding`, `authenticatedLength` и `multiplex`, а ПК сейчас пишет их в query (`vmess.cpp:118-121`).
+Молча потерять их нельзя, поэтому экспорт **пишет их в query после base64-payload**:
+
+```
+vmess://<base64(JSON)>?packetEncoding=xudp&globalPadding=true&authenticatedLength=true&multiplex=1
+```
+
+Такую ссылку сторонние клиенты понимают (лишние query-параметры игнорируются), телефон тоже (он их не
+поддерживает и не читает), а ПК при импорте снова их подхватывает — round-trip «ПК → ссылка → ПК» остаётся
+точным, включая эти четыре поля. Дополнительная страховка: если `multiplex` включён, экспорт по-прежнему
+допустим, но в `LINK_FORMATS.md` отмечено, что другие клиенты мультиплексирование из ссылки не восстановят.
 
 **Правки.**
-1. `SOURCE_CODE/pc/src/configs/outbounds/vmess.cpp:104-129` — экспорт в v2rayN v2 (`base64(JSON)`).
-2. `SOURCE_CODE/mobile/config/src/main/kotlin/app/phantom/config/parse/VmessParser.kt:13-24` — при неудаче
-   base64/JSON разобрать URL-форму (обратная совместимость с уже сохранёнными ссылками ПК).
-3. `SOURCE_CODE/pc/src/configs/outbounds/vmess.cpp:9-70` — импорт: если payload не URL — попробовать
-   base64(JSON) (сейчас ПК понимает только URL-форму, т.е. обратный разрыв тоже есть).
+1. `SOURCE_CODE/pc/src/configs/outbounds/vmess.cpp:100-129` — `ExportToLink` собирает JSON и base64.
+2. `SOURCE_CODE/mobile/config/src/main/kotlin/app/phantom/config/parse/VmessParser.kt:13-24` — после неудачи
+   base64-JSON пробовать старую URL-форму (обратная совместимость с уже сохранёнными ссылками).
+3. `SOURCE_CODE/mobile/config/src/main/kotlin/app/phantom/config/parse/LinkParser.kt:24-31` — `vmess` идёт в
+   `VmessParser` (уже так), но `ParseResult.Failed` должен содержать текст, а не «unsupported».
+4. `vmess.cpp:120-128` — после base64 дописать в query `packetEncoding`, `globalPadding`,
+   `authenticatedLength`, `multiplex`, если они отличаются от дефолтов; `vmess::ParseFromLink` — читать их
+   обратно. Для этого в `vmess::ParseFromLink` нужна новая ветка: если в строке после `vmess://` до первого
+   `?` нет `@`, считать её base64-JSON (query разбирается как обычно). Ветка «uuid@host:port» остаётся для
+   старых ссылок.
 
-**Код (ПК, экспорт).**
+**Код (ПК).**
 ```cpp
 QString vmess::ExportToLink() {
-    const QUrlQuery tlsQuery(tls->ExportToLink());
-    const QUrlQuery netQuery(transport->ExportToLink());
-    QJsonObject o{
-        {"v", "2"}, {"ps", name}, {"add", server}, {"port", QString::number(server_port)},
-        {"id", uuid}, {"aid", QString::number(alter_id)},
-        {"scy", security.isEmpty() ? "auto" : security},
-        {"net", netQuery.queryItemValue("type").isEmpty() ? "tcp" : netQuery.queryItemValue("type")},
-        {"type", netQuery.queryItemValue("headerType")},
-        {"host", netQuery.queryItemValue("host")},
-        {"path", netQuery.queryItemValue("path")},
-        {"tls", tlsQuery.queryItemValue("security") == "tls" ? "tls" : ""},
-        {"sni", tlsQuery.queryItemValue("sni")},
-        {"alpn", tlsQuery.queryItemValue("alpn")},
-        {"fp", tlsQuery.queryItemValue("fp")},
+    const auto tlsQuery = QUrlQuery(tls->ExportToLink());
+    const auto netQuery = QUrlQuery(transport->ExportToLink());
+
+    QJsonObject object{
+            {"v", "2"}, {"ps", name}, {"add", server}, {"port", QString::number(server_port)},
+            {"id", uuid}, {"aid", QString::number(alter_id)},
+            {"scy", security.isEmpty() ? "auto" : security},
+            {"net", netQuery.queryItemValue("type").isEmpty() ? "tcp" : netQuery.queryItemValue("type")},
+            {"type", netQuery.queryItemValue("headerType")},
+            {"host", netQuery.queryItemValue("host")},
+            {"path", netQuery.queryItemValue("path")},
+            {"tls", tlsQuery.queryItemValue("security") == "tls" ? "tls" : ""},
+            {"sni", tlsQuery.queryItemValue("sni")},
+            {"alpn", tlsQuery.queryItemValue("alpn")},
+            {"fp", tlsQuery.queryItemValue("fp")},
     };
-    return "vmess://" + QString::fromUtf8(
-        QJsonDocument(o).toJson(QJsonDocument::Compact).toBase64());
+    // v2rayN-диалект: пустые поля остаются пустыми строками, а не отсутствуют.
+    return "vmess://" + QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Compact).toBase64());
 }
 ```
-
-**Код (телефон, приём legacy).**
 ```kotlin
-private fun parseLegacyUrlForm(link: String): ServerSpec? {
-    val p = parseUrl(link) ?: return null
-    if (p.scheme != "vmess" || p.username.isEmpty() || p.host.isEmpty()) return null
-    var net = p.query["type"] ?: "tcp"
-    if (net == "h2" || p.query["headerType"] == "http") net = "http"
-    return ServerSpec(
-        protocol = "vmess", name = p.fragment ?: "", address = p.host,
-        port = p.port ?: return null, core = CoreKind.SINGBOX,
-        uuid = p.username, alterId = p.query["alterId"]?.toIntOrNull() ?: 0,
-        security = p.query["encryption"],
-        transport = Transport(type = net, host = p.query["host"], path = p.query["path"]),
-        tls = tlsFromQuery(p.query),
-    )
+// VmessParser: JSON остаётся основным путём, URL-форма — только чтение.
+fun parse(link: String): ServerSpec? {
+    val body = link.removePrefix("vmess://").substringBefore('#')
+    decodeV2rayN(body)?.let { return it }
+    return parseLegacyUrlForm(link)      // uuid@host:port?encryption=&security=&type=
 }
 ```
 
-**Совместимость.** Старые ссылки ПК (URL-форма) продолжают импортироваться обеими сторонами; новые —
+**Совместимость.** Старые ПК-ссылки (URL-форма) продолжают импортироваться обеими сторонами; новые —
 v2rayN-форма, которую понимают и сторонние клиенты. Сохранённые в БД профили не мигрируют: они хранят поля,
 а ссылка строится при экспорте.
 
-**Что теряется и как это закрыто (важно).** В v2rayN-JSON нет места для `packetEncoding`,
-`globalPadding`, `authenticatedLength` и `multiplex` (`vmess.cpp:118-121`), которые ПК сейчас пишет в query.
-Потерять их молча нельзя, поэтому:
-- при экспорте эти значения остаются в query-строке **после** base64-payload
-  (`vmess://<base64>?packetEncoding=xudp&globalPadding=true…`) — телефон их игнорирует (он их не поддерживает),
-  а ПК при импорте снова их читает;
-- если хотя бы одно из полей задано не по умолчанию и включена настройка `vmess_export_legacy` — экспорт
-  идёт прежней URL-формой (полный round-trip важнее совместимости со сторонними клиентами).
+**Тест.** `LinkInteropTest` / `LinkInteropTest.kt` на каталоге `testdata/links/vmess`:
+`canonical`, `with-alpn-fp`, `legacy-url-form`, `garbage-base64` (→ `Failed`, не исключение),
+`base64-urlsafe-no-padding`. Плюс round-trip: `ToLink() → Parse → ToLink()` совпадает побайтно.
 
-**Тест.** `LinkInteropCorpusTest` / `LinkInteropTest` на строках `vmess/*`: (а) ссылка из ПК-экспорта →
-`VmessParser` даёт тот же `ServerSpec`; (б) legacy URL-форма → тот же результат; (в) `vmess://` с мусором →
-`ParseResult.Failed`, не исключение; (г) `vmess/extra-query`: профиль с `packetEncoding=xudp` → экспорт
-содержит его в query, повторный импорт на ПК даёт то же значение, телефон разбирает ссылку без ошибки.
-
-**Риск.** Средний: сторонний софт, ожидающий от PHANTOM URL-форму, перестанет понимать экспорт. Митигация:
-настройка `vmess_export_legacy` (по умолчанию off) и запись в `LINK_FORMATS.md`.
+**Риск.** Низкий: экспорт меняет только текстовое представление; ядро получает конфиг из БД, а не из ссылки.
 
 ---
 
-#### V-X02 · WireGuard: `wg://` + `-` против `wireguard://` + `,`
-`H` · волна **W2** · оценка **M**
+## V-X02 · WireGuard: разные схемы (`wg://` vs `wireguard://`) и разные разделители списков
+`H` · волна **W2** · оценка **M** · зависит от: D1
 
-**Причина.** Схема, разделители списков и имена ключей (`local_address` vs `address`) у сторон разные —
-WireGuard-профиль с ПК на телефон не переносится.
+**Причина.** ПК экспортирует `wg://` (`wireguard.cpp:240`), импортирует только `wg://` (`GroupUpdater.cpp:399`)
+и разбирает/пишет списки через `-` (`wireguard.cpp:181-184`, `:247`); телефон ждёт `wireguard://`
+(`WireGuardParser.kt:10`) и читает `address`/`,` (`:18-26`). Любая ссылка WG не проходит в одну из сторон.
 
 **Правки.**
-1. `SOURCE_CODE/pc/src/configs/outbounds/wireguard.cpp:236-286` — экспорт: схема `wireguard://`,
-   `address=a,b`, `reserved=1,2,3`.
-2. `SOURCE_CODE/pc/src/configs/outbounds/wireguard.cpp:169-231` — импорт обоих вариантов
-   (`wg://`/`wireguard://`, `local_address`/`address`, разделители `-` и `,`).
-3. `SOURCE_CODE/pc/src/configs/sub/GroupUpdater.cpp:398-404` — принимать обе схемы.
-4. `SOURCE_CODE/mobile/config/src/main/kotlin/app/phantom/config/parse/WireGuardParser.kt:9-45` — принимать
-   `wg://`, `local_address`, разделитель `-`.
+1. `wireguard.cpp:240` — схема `wireguard`.
+2. `wireguard.cpp:225-255` — `local_address` и `reserved` через запятую.
+3. `wireguard.cpp:19-29` и `:181-184` — разбор принимает и `,` и `-`.
+4. `SOURCE_CODE/pc/src/configs/sub/GroupUpdater.cpp:399` — `startsWith("wg://") || startsWith("wireguard://")`.
+5. `SOURCE_CODE/mobile/.../parse/WireGuardParser.kt:10-30` — принимать обе схемы, `local_address` как синоним
+   `address`, разделители `,` и `-`.
+6. `SOURCE_CODE/mobile/.../gen/Outbounds.kt` (ветка `wireguard`) — уже отдаёт `reserved` как массив int,
+   проверить, что список из `ServerSpec.reserved` не теряет нули (это V-X03 на стороне телефона).
 
-**Код (ПК, экспорт/импорт).**
+**Код (ПК, экспорт).**
 ```cpp
-// экспорт
 url.setScheme("wireguard");
-if (!address.isEmpty()) query.addQueryItem("address", address.join(","));
-// Peer::ExportToLink(): reservedStr.join(",")
-
-// импорт
-const auto scheme = url.scheme();
-if (scheme != "wg" && scheme != "wireguard") return false;
-const auto list = [](QString raw) { raw.replace('-', ','); return raw.split(',', Qt::SkipEmptyParts); };
-const QString rawLocalAddr = query.queryItemValue("local_address").isEmpty()
-                                 ? query.queryItemValue("address")
-                                 : query.queryItemValue("local_address");
-address = list(rawLocalAddr);
+// ...
+if (!address.empty()) query.addQueryItem("local_address", QStringList(address).join(","));
+if (!reserved.empty()) {
+    QStringList parts;
+    for (int part : reserved) parts.append(QString::number(part));
+    query.addQueryItem("reserved", parts.join(","));
+}
 ```
-
-**Код (телефон).**
 ```kotlin
+// WireGuardParser
 if (parsed.scheme != "wireguard" && parsed.scheme != "wg") return null
-val localAddress = (parsed.query["local_address"] ?: parsed.query["address"])
-    ?.split(',', '-')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
-val reserved = parsed.query["reserved"]?.split(',', '-')?.mapNotNull { it.trim().toIntOrNull() } ?: emptyList()
+val local = (parsed.query["local_address"] ?: parsed.query["address"])
+    ?.split(',', '-')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
 ```
 
-**Совместимость.** Обе стороны читают обе формы — старые ссылки в буфере обмена и в подписках работают.
-Миграция не нужна.
+**Совместимость.** Обе схемы и оба разделителя читаются; экспорт — только канонический. Ссылки, сохранённые
+в подписках, продолжают работать, `GroupUpdater` их узнаёт.
 
-**Тест.** Корпус `wireguard/*`: 4 строки (`wg://`+`-`, `wireguard://`+`,`, `local_address`, `reserved=0,5,0`);
-round-trip «ПК экспорт → телефон импорт → телефон-`ServerSpec` равен ожидаемому».
+**Тест.** `testdata/links/wireguard`: `canonical`, `wg-scheme`, `dash-separated`, `ipv6-local`, `no-reserved`.
+Round-trip на обеих сторонах; отдельный кейс — импорт через `GroupUpdater` (`GroupUpdaterTest`, PC).
 
-**Риск.** Низкий. Проверить, что `FixAddress()` в ПК не отбрасывает адреса после смены разделителя.
+**Риск.** Средний: `GroupUpdater` — общая точка для всех протоколов; правка ограничена одним `if`, но
+покрывается тестом на список из 4 схем.
 
 ---
 
-#### V-X03 · `reserved`: нули выбрасываются
-`M` · волна **W2** · оценка **S**
+## V-X03 · WireGuard: `reserved` теряет нули
+`M` · волна **W2** · оценка **S** · зависит от: V-X02
 
-**Причина.** `if (val > 0) reserved.append(val)` превращает `[0,5,0]` в `[5]`; AmneziaWG требует ровно три
-байта, и клиент получает нерабочий или иной конфиг.
+**Причина.** `if (val > 0) reserved.append(val)` (`wireguard.cpp:27`): `[0,5,0] → [5]`. `reserved` — три байта
+в заголовке, нули в них значимы; искажение ломает подключение у части провайдеров и делает его
+невоспроизводимым.
 
 **Правки.**
-1. `SOURCE_CODE/pc/src/configs/outbounds/wireguard.cpp:19-29` — не фильтровать по `> 0`, а отбрасывать только
-   нечисловые/пустые; принимать значения 0…255; требовать ровно 3 (иначе сброс с предупреждением).
-2. `SOURCE_CODE/mobile/config/src/main/kotlin/app/phantom/config/parse/WireGuardParser.kt:27-31` — то же.
+1. `wireguard.cpp:19-29` — принимать `0`, проверять диапазон `0…255`, требовать ровно 3 значения (иначе
+   предупреждение и пустой список).
+2. `SOURCE_CODE/mobile/.../parse/WireGuardParser.kt` (разбор `reserved`) — то же правило.
 
 **Код.**
 ```cpp
 if (query.hasQueryItem("reserved")) {
-    QString raw = query.queryItemValue("reserved");
-    raw.replace('-', ',');
-    reserved.clear();
-    for (const auto& item : raw.split(',', Qt::SkipEmptyParts)) {
+    const auto raw = query.queryItemValue("reserved");
+    const auto parts = raw.split(QRegularExpression("[,|-]"), Qt::SkipEmptyParts);
+    QList<int> parsed;
+    for (const auto& part : parts) {
         bool ok = false;
-        const int v = item.trimmed().toInt(&ok);
-        if (ok && v >= 0 && v <= 255) reserved.append(v);
+        const int value = part.trimmed().toInt(&ok);
+        if (!ok || value < 0 || value > 255) { parsed.clear(); break; }
+        parsed.append(value);
     }
-    if (reserved.size() != 3) { reserved.clear(); /* log: reserved needs exactly 3 bytes */ }
+    reserved = parsed.size() == 3 ? parsed : QList<int>{};
 }
 ```
 
-**Совместимость.** Уже сохранённые профили ПК с потерянным `reserved` восстановить нельзя (данных нет);
-повторный импорт ссылки исправит.
+**Совместимость.** Валидные ссылки читаются как раньше; невалидные (2 значения, 300) теперь дают пустой
+`reserved` вместо усечённого — это безопаснее, чем неверный заголовок.
 
-**Тест.** Корпус `wireguard/reserved-zero`: `reserved=0,5,0` → `[0,5,0]`; `reserved=1,2` → `[]` + предупреждение.
+**Тест.** `testdata/links/wireguard`: `reserved-zero` (`0,5,0 → [0,5,0]`), `reserved-two` (`1,2 → []`),
+`reserved-out-of-range` (`0,256,1 → []`). Тест на телефоне — тот же набор, потому что правило общее.
 
-**Риск.** Низкий: изменится поведение только для невалидных конфигов.
+**Риск.** Низкий.
 
 ---
 
-#### V-X04 · Hysteria2: тип obfs теряется
-`M` · волна **W2** · оценка **S**
+## V-X04 · Hysteria2: ПК не пишет тип obfs, телефон без типа не выпускает obfs
+`M` · волна **W2** · оценка **S** · зависит от: D1
 
-**Причина.** ПК пишет только `obfs-password`; телефон берёт тип из `obfs=` и при пустом типе не выпускает блок —
-obfs молча выключается, соединение не устанавливается.
+**Причина.** ПК пишет только `obfs-password` (`hysteria.cpp:221-223`); телефон берёт тип из `obfs=`
+(`Hysteria2Parser.kt:24-27`), а генератор выпускает блок obfs лишь при непустом типе (`gen/Outbounds.kt:53-59`).
+Итог: сервер с obfs подключается без obfs и молча не работает.
 
 **Правки.**
-1. `SOURCE_CODE/pc/src/configs/outbounds/hysteria.cpp:219-223` — добавить `obfs=salamander` рядом с паролем.
-2. `SOURCE_CODE/pc/src/configs/outbounds/hysteria.cpp:59-65` — при импорте читать `obfs` (тип), предупреждать
-   при типе ≠ `salamander` (в ПК-модели тип не хранится).
-3. `SOURCE_CODE/mobile/.../parse/Hysteria2Parser.kt:24-27` — без изменений; проверить корпусом.
+1. `hysteria.cpp:221-223` — писать `obfs=salamander` (единственный поддерживаемый тип в hysteria2) вместе с
+   `obfs-password`.
+2. `SOURCE_CODE/mobile/.../parse/Hysteria2Parser.kt:24-27` — если `obfs-password` есть, а `obfs` нет, считать
+   тип `salamander` (совместимость со старыми ПК-ссылками).
+3. `SOURCE_CODE/mobile/.../gen/Outbounds.kt:53-59` — выпускать блок при непустом пароле, а не только типе.
 
 **Код (ПК).**
 ```cpp
@@ -199,230 +228,237 @@ if (!obfs.isEmpty()) {
     query.addQueryItem("obfs-password", QUrl::toPercentEncoding(obfs));
 }
 ```
+```kotlin
+// Hysteria2Parser
+val obfsPassword = parsed.query["obfs-password"]?.ifEmpty { null }
+val obfsType = parsed.query["obfs"]?.ifEmpty { null } ?: obfsPassword?.let { "salamander" }
+```
 
-**Совместимость.** Ссылки без `obfs=` продолжают разбираться (телефон не выпускает блок). Старые ссылки ПК
-теряли тип — при импорте такой ссылки ПК пишет в лог предупреждение «obfs type missing, assuming salamander».
+**Совместимость.** Старые ссылки (`obfs-password` без типа) начинают работать на телефоне; новые несут оба
+поля. Серверы без obfs не затрагиваются (`obfsPassword == null`).
 
-**Тест.** Корпус `hysteria2/obfs`: телефон → `spec.hysteria.obfsType == "salamander"`,
-`spec.hysteria.obfsPassword == "p"`; генератор выпускает `outbounds[0].obfs.type == "salamander"`.
+**Тест.** `testdata/links/hysteria2`: `obfs-canonical`, `obfs-password-only`, `no-obfs`. На телефоне —
+`Hysteria2ParserTest` + `ConfigGeneratorTest` (в JSON появляется `obfs: {type: salamander, password: …}`).
 
 **Риск.** Низкий.
 
 ---
 
-#### V-X05 · Hysteria2: диапазон портов в authority
-`M` · волна **W2** · оценка **M**
+## V-X05 · Hysteria2: диапазон портов ПК пишет в authority, телефон отказывается его разбирать
+`M` · волна **W2** · оценка **M** · зависит от: D1
 
-**Причина.** ПК вставляет `host:20000-30000` в authority; `parsePort("20000-30000")` возвращает `null` →
-вся ссылка отвергается. Поле `ServerSpec.hysteria.serverPorts` существует, но никто его не заполняет.
+**Причина.** ПК вставляет диапазон прямо в authority: `hysteria2://auth@host:20000-30000?…`
+(`hysteria.cpp:237-248`), а телефон зовёт `parsePort("20000-30000")` → `null` → ссылка отвергается целиком
+(`LinkParser.kt:101-103`, `:172-181`). Поле `ServerSpec.hysteria.serverPorts` (`model/ServerSpec.kt:36`)
+не заполняется и не выпускается.
 
 **Правки.**
-1. `SOURCE_CODE/pc/src/configs/outbounds/hysteria.cpp:236-256` — убрать вставку в authority; писать
-   `mport=20000-30000` (через `portsToPorts` → `:` → `-`).
-2. `SOURCE_CODE/mobile/.../parse/Hysteria2Parser.kt:17-34` — читать `mport`/`ports`, класть в
-   `Hysteria.serverPorts`, валидировать диапазон 1…65535.
-3. `SOURCE_CODE/mobile/config/src/main/kotlin/app/phantom/config/gen/Outbounds.kt:51-61` — выпускать
-   `server_ports` (sing-box `hysteria2`: `option/hysteria2.go:205`).
-4. `SOURCE_CODE/mobile/config/src/main/kotlin/app/phantom/config/parse/LinkParser.kt:100-102` — оставить
-   строгий `parsePort` (диапазон в authority — невалиден) и покрыть тестом.
+1. `hysteria.cpp:237-248` — убрать вставку в authority; писать `mport=20000-30000` в query.
+2. `Hysteria2Parser.kt` — читать `mport` (и `ports` как синоним), класть в `Hysteria.serverPorts`.
+3. `gen/Outbounds.kt` (ветка `hysteria2`) — выпускать `server_ports: ["20000:30000"]` (синтаксис sing-box
+   `option/hysteria2.go:205`).
 
-**Код (телефон).**
-```kotlin
-val ports = (parsed.query["mport"] ?: parsed.query["ports"])
-    ?.replace(':', '-')?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
-    ?.filter { r -> r.split('-').all { it.toIntOrNull() in 1..65535 } }
-    ?.takeIf { it.isNotEmpty() }?.joinToString(",")
+**Код (ПК).**
+```cpp
+if (!server_ports.empty()) {
+    QStringList ranges;
+    for (const auto& range : server_ports) ranges.append(QString(range).replace(":", "-"));
+    query.addQueryItem("mport", ranges.join(","));
+}
+url.setPort(server_port);   // authority всегда один порт — так его разбирает любой клиент
 ```
 ```kotlin
-// Outbounds.kt, ветка "hysteria2"
-h.serverPorts?.split(',')?.takeIf { it.isNotEmpty() }?.let { ports ->
-    put("server_ports", buildJsonArray { ports.forEach { add(it.replace('-', ':')) } })
+val serverPorts = (parsed.query["mport"] ?: parsed.query["ports"])
+    ?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.joinToString(",")
+// ...
+hysteria = Hysteria(..., serverPorts = serverPorts)
+```
+```kotlin
+// Outbounds.kt
+spec.hysteria?.serverPorts?.takeIf { it.isNotEmpty() }?.let { ports ->
+    put("server_ports", buildJsonArray { ports.split(',').forEach { add(it.replace('-', ':')) } })
 }
 ```
-(Синтаксис sing-box — `server_ports: ["20000:30000"]`, см. `option/hysteria2.go:205` + `protocol/hysteria2/outbound.go:172`.)
+
+**Проверено по sing-box.** `server_port` и `server_ports` — разные поля, и валидатор не требует
+взаимоисключения: единственная проверка «одно из двух» (`protocol/hysteria2/outbound.go:171-172`) относится к
+`realm`. Поэтому генерировать оба поля одновременно безопасно и не требует «или-или»: `server_port` остаётся
+для совместимости, `server_ports` добавляется рядом.
 
 **Совместимость.** ПК продолжает **принимать** диапазон в authority (`hysteria.cpp:33-37`) — старые ссылки
-читаются. Новые ссылки несут `mport`.
+читаются. Новые несут `mport`, который понимают hysteria-клиенты.
 
-**Проверено по sing-box (снимает перестраховку).** `server_ports` — отдельное поле
-(`option/hysteria2.go:205`), а единственная проверка взаимоисключения в `protocol/hysteria2/outbound.go:171-172`
-касается `realm`. Значит `server_port` и `server_ports` можно писать одновременно: генератор пишет оба
-(`server_port` — первый порт диапазона), и это не ломает валидацию.
+**Тест.** `testdata/links/hysteria2`: `port-range` (round-trip, `server_ports == ["20000:30000"]` в JSON),
+`legacy-authority-range` (ПК читает, телефон — нет: ожидаемый `Failed` с текстом «диапазон портов не
+поддерживается», а не «invalid port»).
 
-**Тест.** Корпус `hysteria2/ports`: (а) `mport=20000-30000` → `serverPorts == "20000-30000"` и генератор
-даёт `server_ports: ["20000:30000"]`; (б) legacy-ссылка с `host:20000-30000` → `ParseResult.Failed`
-с внятным текстом (не молчаливый отказ); (в) `mport=0-70000` → отброшено.
-
-**Риск.** Средний: если sing-box не примет `server_ports` в конфиге, ядро не стартует. Гейт: юнит-тест
-`ConfigGeneratorTest` + `SmokeTest` проверяют JSON против `option`-структур (см. как сделан golden-тест).
+**Риск.** Средний: диапазон портов на телефоне используется ядром при выборе сервера; если sing-box не
+примет `server_ports`, ядро не стартует. Митигация: golden-тест `ConfigGeneratorTest` сравнивает JSON с
+эталоном, собранным по структуре `option/hysteria2.go`.
 
 ---
 
-#### V-X06 · Shadowsocks: `plugin`/`uot` теряются
-`M` · волна **W2** · оценка **M**
+## V-X06 · Shadowsocks: `plugin` и `uot` не доезжают до телефона
+`M` · волна **W2** · оценка **M** · зависит от: D1
 
-**Причина.** ПК экспортирует `plugin=obfs-local;obfs=http` и `uot=1`; парсер телефона query не читает, в модели
-полей нет → сервер без плагина не подключается.
+**Причина.** ПК экспортирует `plugin`/`uot` (`shadowsocks.cpp:135-140`), а `ShadowsocksParser.kt` query не
+читает вовсе; в модели и генераторе полей нет. Сервер с `obfs-local`/`v2ray-plugin` на телефоне не работает.
 
 **Правки.**
-1. `SOURCE_CODE/mobile/config/src/main/kotlin/app/phantom/config/model/ServerSpec.kt:8-16,50-68` — добавить
-   в `Transport`/`ServerSpec` поля `plugin: String?`, `pluginOpts: String?`, `udpOverTcp: Boolean = false`.
-2. `SOURCE_CODE/mobile/.../parse/ShadowsocksParser.kt:9-40` — читать `plugin` (формат `name;opts`), `uot`.
-3. `SOURCE_CODE/mobile/.../gen/Outbounds.kt:39-45` — выпускать `plugin`, `plugin_opts`, `udp_over_tcp`
-   (`option/shadowsocks.go:30-33`).
-4. `SOURCE_CODE/pc/src/configs/outbounds/shadowsocks.cpp:135-140` — без изменений (уже экспортирует).
+1. `SOURCE_CODE/mobile/.../model/ServerSpec.kt` — `val plugin: Plugin? = null` и
+   `data class Plugin(val name: String, val opts: String?, val uot: Boolean = false)`.
+2. `ShadowsocksParser.kt` — разобрать `plugin` (`name;opts`, opts через `;`), `uot` (`1|true`).
+3. `gen/Outbounds.kt` (ветка `shadowsocks`) — `plugin: name`, `plugin_opts: opts`, `uot: true` (поля sing-box
+   `option/shadowsocks.go`).
+4. Room-схема: `ServerSpec` сериализуется целиком (`@Serializable`), миграция не нужна — проверить, что
+   `plugin` не попал в первичный ключ/индексы.
 
-**Код (телефон).**
+**Код.**
 ```kotlin
-val pluginRaw = parsed.query["plugin"]?.ifEmpty { null }
-val pluginName = pluginRaw?.substringBefore(';')?.ifEmpty { null }
-val pluginOpts = pluginRaw?.substringAfter(';', "")?.ifEmpty { null }
-// ...
-udpOverTcp = parsed.query["uot"] == "1" || parsed.query["uot"] == "true",
-```
-```kotlin
-"shadowsocks" -> buildJsonObject {
-    /* ... */
-    spec.plugin?.let { put("plugin", it) }
-    spec.pluginOpts?.let { put("plugin_opts", it) }
-    if (spec.udpOverTcp) put("udp_over_tcp", buildJsonObject { put("enabled", true) })
+val plugin = parsed.query["plugin"]?.let { raw ->
+    val decoded = URLDecoder.decode(raw, "UTF-8")
+    val name = decoded.substringBefore(';')
+    val opts = decoded.substringAfter(';', "").ifEmpty { null }
+    if (name.isEmpty()) null else Plugin(name, opts, uot = parsed.query["uot"] in setOf("1", "true"))
 }
 ```
 
-**Совместимость.** Новые поля `@Serializable` с дефолтами → миграция Room не нужна (модель хранится как JSON
-внутри `ServerEntity`; старые записи читаются с `null`).
+**Совместимость.** Серверы без плагина не меняются; ссылки с плагином начинают работать. Обратный экспорт
+(телефон → ПК) в проекте отсутствует, поэтому asymmetry не возникает.
 
-**Тест.** Корпус `ss/plugin`: `plugin=obfs-local;obfs=http%3Bobfs-host=x` → `plugin=="obfs-local"`,
-`pluginOpts=="obfs=http;obfs-host=x"`, генератор содержит одноимённые ключи.
+**Тест.** `testdata/links/shadowsocks`: `plugin-obfs`, `plugin-v2ray-opts`, `uot-only`, `ss2022`.
+`ConfigGeneratorTest` — в JSON `plugin: "obfs-local"`, `plugin_opts: "obfs=tls;obfs-host=…"`, `uot: true`.
 
-**Риск.** Низкий; проверить, что `plugin` не ломает sing-box при неизвестном имени (он вернёт ошибку старта —
-это ожидаемо и будет видно в логе).
-
----
-
-#### V-X07 · TUIC/Hysteria2: поля теряются, `allowInsecure` тоже
-`M` · волна **W2** · оценка **M**
-
-**Причина.** Парсеры телефона читают 2–3 поля; TLS собирается как `Tls(security="tls", sni=…)` без
-`insecure`/`alpn`. В итоге теряются `zero_rtt_handshake`, `heartbeat`, `udp_over_stream`, `upmbps`, `downmbps`,
-`hop_interval`, `allowInsecure`.
-
-**Правки.**
-1. `SOURCE_CODE/mobile/.../parse/TuicParser.kt:24-30` — читать `zero_rtt_handshake`, `heartbeat`,
-   `udp_over_stream`; TLS через `tlsFromQuery(parsed.query)`.
-2. `SOURCE_CODE/mobile/.../parse/Hysteria2Parser.kt:24-27` — `upmbps`, `downmbps`, `hop_interval`
-   (в `Hysteria` добавить `hopInterval`), TLS через `tlsFromQuery`.
-3. `SOURCE_CODE/mobile/.../gen/Outbounds.kt:51-70` — выпускать `zero_rtt_handshake`, `heartbeat`,
-   `udp_over_stream`, `hop_interval`.
-4. `SOURCE_CODE/mobile/.../parse/LinkParser.kt:215-236` — `tlsFromQuery` уже читает `allowInsecure`/`insecure`/`alpn`;
-   использовать его, а не ручной `Tls(...)`.
-
-**Код.**
-```kotlin
-// TuicParser
-tls = tlsFromQuery(parsed.query).let { it?.copy(security = "tls") ?: Tls(security = "tls") },
-tuic = Tuic(
-    congestion = parsed.query["congestion_control"]?.ifEmpty { null },
-    udpRelayMode = parsed.query["udp_relay_mode"]?.ifEmpty { null },
-    zeroRtt = parsed.query["zero_rtt_handshake"].isTrue(),
-    heartbeat = parsed.query["heartbeat"]?.ifEmpty { null },
-    udpOverStream = parsed.query["udp_over_stream"].isTrue(),
-)
-```
-```kotlin
-// Outbounds.kt, ветка "tuic"
-spec.tuic?.zeroRtt?.let { if (it) put("zero_rtt_handshake", true) }
-spec.tuic?.heartbeat?.let { put("heartbeat", it) }
-spec.tuic?.udpOverStream?.let { if (it) put("udp_over_stream", true) }
-```
-
-**Совместимость.** Только добавление полей с дефолтами; старые записи читаются.
-
-**Тест.** Корпус `tuic/full` и `hysteria2/full`: сравнение полного JSON `ServerSpec` + выборочные ассерты
-генератора (`tls.insecure == true`, `alpn == ["h2"]`, `zero_rtt_handshake == true`, `up_mbps == 100`).
-
-**Риск.** Средний: `tlsFromQuery` не знает про «TLS всегда включён» у TUIC/Hysteria2 — карточка требует
-`?: Tls(security="tls")`; тест на ссылку без `security=` обязателен.
+**Риск.** Средний: `plugin_opts` — строка со `;`, нельзя повторно кодировать; тест фиксирует точное значение.
 
 ---
 
-#### V-X08 · ПК: цепочка `replace` в разборе TLS
-`L` · волна **W2** · оценка **S**
+## V-X07 · TUIC/Hysteria2: теряются поля, включая TLS-флаги
+`M` · волна **W2** · оценка **M** · зависит от: D1
 
-**Причина.** `TLS::ParseFromLink` (`SOURCE_CODE/pc/src/configs/common/TLS.cpp:195-201`) превращает
-`security=false` в `tls` (строка 199), не включает TLS для `security=xtls`, а строка 226 включает TLS при
-любом `sni` — три независимых источника неверного `enabled`.
+**Причина.** ПК выгружает `zero_rtt_handshake`, `heartbeat`, `udp_over_stream` и TLS (`tuic.cpp:76-87`),
+`upmbps`/`downmbps`/`hop_interval` (`hysteria.cpp:226-230`); парсеры телефона читают по 2–3 поля, а TLS
+собирают как `Tls(security = "tls", sni = …)` без `insecure`/`alpn`/`fp` (`TuicParser.kt:24-30`,
+`Hysteria2Parser.kt:24-27`). Потеря `allowInsecure` — функциональная: сервер с самоподписанным
+сертификатом не подключается.
 
 **Правки.**
-1. `TLS.cpp:195-201` — явный разбор вместо `replace`-цепочки.
-2. `TLS.cpp:226` — убрать `if (!server_name.isEmpty()) enabled = true;`; `sni` без `security` не включает TLS
-   (для `xtls`/`reality`/`tls` `enabled` определяется значением `security`).
-3. `TLS.cpp:232-260` (`ParseFromJson`) — та же нормализация через общий helper `SecurityToBool`.
+1. `SOURCE_CODE/mobile/.../model/ServerSpec.kt` — `Tuic.zeroRtt: Boolean`, `Tuic.heartbeat: String?`,
+   `Tuic.udpOverStream: Boolean`; `Hysteria.upMbps/downMbps/hopInterval` уже есть — проверить типы.
+2. `TuicParser.kt:24-30`, `Hysteria2Parser.kt:24-27` — дочитать query-поля.
+3. Общий хелпер разбора TLS в `LinkParser.kt` — один на все парсеры: `security`, `sni`, `peer`, `alpn`, `fp`,
+   `allowInsecure|insecure|allow_insecure` (значения `1|true`).
+4. `gen/Outbounds.kt` — `zero_rtt_handshake`, `heartbeat`, `udp_over_stream` в JSON TUIC; `up_mbps`,
+   `down_mbps` в hysteria2 (это поля `option/hysteria2.go`, а не информационные).
 
 **Код.**
-```cpp
-static bool SecurityEnablesTls(const QString& raw) {
-    const auto v = raw.trimmed().toLower();
-    return v == "tls" || v == "reality" || v == "xtls" || v == "1" || v == "true" || v == "yes";
+```kotlin
+internal fun parseTls(q: Map<String, String>): Tls? {
+    val security = q["security"]?.lowercase()?.takeIf { it in setOf("tls", "reality", "xtls") } ?: return null
+    return Tls(
+        security = security,
+        sni = (q["sni"] ?: q["peer"])?.ifEmpty { null },
+        alpn = q["alpn"]?.split(',')?.filter { it.isNotBlank() }.orEmpty(),
+        fingerprint = q["fp"]?.ifEmpty { null },
+        insecure = q["allowInsecure"]?.isTruthy() ?: q["insecure"]?.isTruthy() ?: q["allow_insecure"]?.isTruthy() ?: false,
+        realityPublicKey = q["pbk"]?.ifEmpty { null },
+        realityShortId = q["sid"]?.ifEmpty { null },
+        spiderX = q["spx"]?.ifEmpty { null },
+    )
 }
-// ...
-if (query.hasQueryItem("security")) enabled = SecurityEnablesTls(query.queryItemValue("security"));
-```
-```cpp
-// строка 226 удаляется целиком:
-// if (!server_name.isEmpty()) enabled = true;
+
+private fun String.isTruthy() = this == "1" || equals("true", ignoreCase = true)
 ```
 
-**Совместимость.** Профили, у которых TLS был включён только из-за `sni`, начнут подключаться без TLS и не
-подключатся. Миграция: при загрузке профиля, если `sni` задан и `enabled == false`, писать предупреждение в
-лог и НЕ менять поведение автоматически; в отчёте о дефекте это ожидаемое ужесточение.
+**Совместимость.** Ссылки без этих полей не меняются; существующие профили в БД не мигрируют, потому что
+недостающие поля приходят только с новой ссылкой (переимпорт).
 
-**Тест.** `pc/tests/TlsParseTest.cpp` (новый, линкует `TLS.cpp`): таблица
-`{"security=false"→false, "security=tls"→true, "security=xtls"→true, "sni=a"→false, "security=none&sni=a"→false}`.
+**Тест.** `testdata/links/tuic`: `full-fields`, `udp-over-stream`, `zero-rtt`; `hysteria2`: `bandwidth`,
+`hop-interval`, `insecure-1`. На телефоне `TuicParserTest`/`Hysteria2ParserTest` сравнивают весь `ServerSpec`
+целиком, а не отдельные поля — иначе следующее забытое поле опять пройдёт незамеченным.
 
-**Риск.** Средний (см. совместимость). Гейт: ручная проверка 3 реальных подписок до мёржа.
+**Риск.** Низкий, но требует правки модели: `ServerSpec` сериализуется в Room (kotlinx.serialization), новые
+поля nullable/с дефолтами — старые записи читаются без миграции.
 
 ---
 
-#### V-X09 · `insecure`: ПК понимает `1`, телефон — только `"true"`
-`L` · волна **W2** · оценка **S**
+## V-X08 · ПК: `security=false` включает TLS, а `security=xtls` — нет
+`L` · волна **W2** · оценка **S** · зависит от: D1
 
-**Причина.** ПК нормализует `insecure`/`allowInsecure`/`allow_insecure` через `replace("1","true")`
-(`TLS.cpp:205-207`), телефон сравнивает только с `"true"` (`LinkParser.kt:219-234`) → `insecure=1` молча
-отключает проверку сертификата на ПК и не отключает на телефоне.
+**Причина.** `TLS::ParseFromLink` (`TLS.cpp:191-207`) — цепочка `replace`: `"false" → "tls"` (то есть
+`security=false` включает TLS), `"xtls"` не заменяется и не попадает в список «включено», при этом любой
+`sni` форсит `enabled = true` (`:226`). Ошибки тихие: сервер с `security=none` получает TLS и молча не
+подключается.
 
 **Правки.**
-1. `SOURCE_CODE/mobile/.../parse/LinkParser.kt:219-234` — общий `String?.isTrue()` для всех трёх ключей.
-2. Тот же хелпер использовать в `VmessParser`/`TuicParser`/`Hysteria2Parser` (после V-X07).
-3. `TLS.cpp:205-207` — оставить, но через `SecurityEnablesTls`-подобный `BoolFromQuery`.
+1. `TLS.cpp:191-207` — заменить цепочку на явный разбор:
 
-**Код.**
-```kotlin
-internal fun String?.isTrue(): Boolean =
-    this != null && (equals("true", true) || this == "1" || equals("yes", true))
+```cpp
+static std::optional<bool> ParseTlsSecurity(const QString& raw) {
+    const auto value = raw.trimmed().toLower();
+    if (value.isEmpty() || value == "none" || value == "false" || value == "0") return false;
+    if (value == "tls" || value == "reality" || value == "xtls" || value == "1" || value == "true") return true;
+    return std::nullopt;             // неизвестное значение — не угадываем
+}
 ```
-```kotlin
-val insecure = query["allowInsecure"].isTrue() || query["allow_insecure"].isTrue() || query["insecure"].isTrue()
-```
+2. `TLS.cpp:226` — не включать TLS из-за одного `sni`; `sni` без `security` — предупреждение в лог и
+   `enabled = false` (fail-closed для ссылки: сервер не «внезапно» станет TLS).
 
-**Совместимость.** Расширяет приём; ничего не ломает.
+**Совместимость.** Ссылки с `security=tls|reality` читаются как раньше; `security=false|none|0` больше не
+включают TLS (это исправление); `security=xtls` теперь включает TLS. Неизвестное значение — предупреждение
+`qWarning` и `false`.
 
-**Тест.** Корпус `tls/insecure`: `insecure=1`, `allowInsecure=true`, `insecure=0` → `false`.
+**Тест.** `pc/tests/TlsParseTest.cpp`: таблица `("tls",true) ("reality",true) ("xtls",true) ("none",false)
+("false",false) ("0",false) ("1",true) ("",false)`; отдельный кейс `sni` без `security` → `enabled == false`.
 
-**Риск.** Низкий.
+**Риск.** Средний: смена поведения для «случайно работавших» ссылок (`security=false` + `sni` раньше
+подключались по TLS). Тест фиксирует новое поведение, в `LINK_FORMATS.md` — строка о правиле.
 
 ---
 
-## Итог по части A
+## V-X09 · `insecure=1` понимает только ПК
+`L` · волна **W2** · оценка **S** · зависит от: V-X07
 
-| ID | Волна | Оценка | Основная точка правки |
-|---|---|---|---|
-| V-X01 | W2 | M | `vmess.cpp:104-129`, `VmessParser.kt:13-24` |
-| V-X02 | W2 | M | `wireguard.cpp:169-286`, `WireGuardParser.kt:9-45` |
-| V-X03 | W2 | S | `wireguard.cpp:19-29` |
-| V-X04 | W2 | S | `hysteria.cpp:219-223` |
-| V-X05 | W2 | M | `hysteria.cpp:236-256`, `Hysteria2Parser.kt`, `Outbounds.kt:51-61` |
-| V-X06 | W2 | M | `ShadowsocksParser.kt`, `Outbounds.kt:39-45` |
-| V-X07 | W2 | M | `TuicParser.kt`, `Hysteria2Parser.kt`, `Outbounds.kt:51-70` |
-| V-X08 | W2 | S | `TLS.cpp:195-201,226` |
-| V-X09 | W2 | S | `LinkParser.kt:219-234` |
+**Причина.** ПК: `insecure=1 → true` (`TLS.cpp:206-208`); телефон проверяет только строку `"true"`
+(`LinkParser.kt:219-234`). ПК экспортирует `allowInsecure=1` — и телефон теряет флаг, а с ним и подключение к
+серверу с самоподписанным сертификатом.
+
+**Правки.**
+1. `LinkParser.kt:219-234` — `isTruthy()` из V-X07 (`1|true`), три имени поля (`allowInsecure`, `insecure`,
+   `allow_insecure`).
+2. `TLS.cpp` — экспорт `allowInsecure=1` оставить как есть (это самое распространённое написание), но
+   приёмник на телефоне обязан понимать оба.
+
+**Код.** См. `parseTls` в V-X07 — отдельной правки не требуется, карточка закрывается тем же хелпером;
+тест ниже проверяет именно её.
+
+**Совместимость.** Обе стороны понимают `1` и `true`; экспорт не меняется.
+
+**Тест.** `testdata/links/{vless,trojan,tuic,hysteria2}`: `insecure-1`, `insecure-true`, `allow-insecure-alias`.
+На телефоне `TlsParseTest.kt` — таблица значений.
+
+**Риск.** Нет.
+
+---
+
+## Сводка волны W2
+
+| ID | Тяжесть | Оценка | Зависит от | Основная точка правки |
+|---|---|---|---|---|
+| D1 | — | M (2 дня) | — | `testdata/links`, `LinkInteropTest`, `LINK_FORMATS.md` |
+| V-X01 | H | M | D1 | `vmess.cpp:100-129`, `VmessParser.kt:13-24` |
+| V-X02 | H | M | D1 | `wireguard.cpp:19-29,225-255`, `GroupUpdater.cpp:399`, `WireGuardParser.kt:10-30` |
+| V-X03 | M | S | V-X02 | `wireguard.cpp:19-29`, `WireGuardParser.kt` |
+| V-X04 | M | S | D1 | `hysteria.cpp:221-223`, `Hysteria2Parser.kt:24-27` |
+| V-X05 | M | M | D1 | `hysteria.cpp:237-248`, `Hysteria2Parser.kt`, `gen/Outbounds.kt` |
+| V-X06 | M | M | D1 | `ServerSpec.kt`, `ShadowsocksParser.kt`, `gen/Outbounds.kt` |
+| V-X07 | M | M | D1 | `ServerSpec.kt`, `TuicParser.kt`, `Hysteria2Parser.kt`, `LinkParser.kt` |
+| V-X08 | L | S | D1 | `TLS.cpp:191-207,226` |
+| V-X09 | L | S | V-X07 | `LinkParser.kt:219-234` |
+
+**Порядок внутри волны:** D1 → V-X01 → V-X02 → V-X03 → V-X08 → X09 → V-X04 → V-X05 → V-X06 → V-X07.
+Причина: сначала формат и фикстуры (иначе каждый фикс меняет контракт), затем H-дефекты, затем TLS-мелочи,
+затем «поля» (V-X06/V-X07) — они самые объёмные и затрагивают модель.
+
+**Гейт волны:** `LinkInteropTest` (C++) и `LinkInteropTest.kt` зелёные на одном каталоге фикстур;
+`DOCUMENTATION/LINK_FORMATS.md` содержит таблицу D1 и проверяется `DocsLinkFormatsTest`.

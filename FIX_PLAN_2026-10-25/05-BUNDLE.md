@@ -1,215 +1,230 @@
 # E. Бандл `BUNDLE_SPEC_V1` (V-B01…V-B05)
 
 Экспорт — ПК: `SOURCE_CODE/pc/src/configs/export/MobileBundle.cpp`; импорт — ПК:
-`SOURCE_CODE/pc/src/configs/import/BundleImporter.cpp`, телефон: `SOURCE_CODE/mobile/sub/src/main/kotlin/app/phantom/sub/bundle/BundleImporter.kt`,
-кодек: `BundleCodec.kt`. Спецификация — `DOCUMENTATION/BUNDLE_SPEC_V1.md` (создаётся в W6, см. ниже).
+`SOURCE_CODE/pc/src/configs/import/BundleImporter.cpp`, телефон:
+`SOURCE_CODE/mobile/sub/src/main/kotlin/app/phantom/sub/bundle/BundleImporter.kt`, кодек: `BundleCodec.kt`.
+Формат на проводе: `DOCUMENTATION/BUNDLE_SPEC_V1.md` (файл **отсутствует**; создаётся коммитом
+`docs(bundle): BUNDLE_SPEC_V1.md` в волне W6 — это документ, а не дефект, поэтому отдельной карточки у него нет).
 
-Все правки — волна **W6**, кроме V-B01/V-B05, которые входят в W1 (I1: «правило не может молча исчезнуть»)
-и в W2 (V-B02 — часть решения D1).
+Все пять дефектов — один класс: **бандл несёт неполные данные, а импортёр восполняет пробелы дефолтами**.
+Дефолт `outbound="proxy"` (V-B01), дефолт `action="route"` (V-B05), `identityId = null` (V-B03) — каждый
+означает «маршрутизируй туда, куда пользователь не просил». Поэтому общее правило для всей волны:
+**отсутствующее или непонятное поле не заменяется дефолтом — пакет отклоняется с причиной** (I1).
 
-**Документ формата.** `DOCUMENTATION/BUNDLE_SPEC_V1.md` в репозитории отсутствует — он создаётся в W6 (описание
-полей, версий, правил совместимости). W1 и W2 правки спеки не ждут: они меняют поведение импорта, а не формат
-на проводе, и до появления документа фиксируются в `DOCUMENTATION/LAN_SYNC.md` §«Пакет».
+## Общий тип результата
 
----
-
-#### V-B01 · Неизвестный ключ сервера превращается в `outbound: "proxy"`
-`M` · волна **W1** · оценка **S**
-
-**Причина.** `BundleImporter.kt:282-286`: `idByKey[key] ?: return copy(outbound = "proxy")` — правило,
-которое должно было идти в конкретный сервер, начинает идти в основной прокси. Предупреждение есть только в
-`buildPreview` (`:119-125`), а LAN-путь превью не показывает (`SyncViewModel.kt:113-121`).
-
-**Правки.**
-1. `BundleImporter.kt:282-286` — неизвестный ключ → правило **не** переписывается в `proxy`; профиль целиком
-   не применяется (fail-closed), а причина попадает в результат импорта.
-2. `BundleImporter.kt:220-246` (`applyRouteProfiles`) — собирать `unresolved` и возвращать наружу вместе с
-   предупреждениями.
-3. `BundleImporter.kt:100-125` (`buildPreview`) — то же условие (сейчас проверка есть, но только как текст).
-4. `SyncViewModel` (после V-L05) — предупреждения показываются в диалоге подтверждения, поэтому «тихого»
-   пути больше нет.
-
-**Код.**
 ```kotlin
-private fun RuleSpec.resolveServerOutbound(serverIdByKey: Map<String, Long>): RuleSpec? {
-    val key = outbound.removePrefix(SERVER_OUTBOUND_PREFIX)
-    if (key == outbound) return this                       // не сервер: proxy/direct/block
-    val id = serverIdByKey[key] ?: return null              // сервер не разрешён — правило некуда вести
-    return copy(outbound = "$SERVER_OUTBOUND_PREFIX$id")
-}
+// mobile/sub/.../bundle/BundleApplyResult.kt (см. 02-LAN.md, V-L03)
+enum class BundleApplyStatus { APPLIED, REJECTED, FAILED }
+data class BundleApplyResult(val status: BundleApplyStatus, val reason: String? = null)
 ```
-```kotlin
-private suspend fun applyRouteProfiles(b: Bundle, serverIdByKey: Map<String, Long>): Long? {
-    ...
-    for (route in b.uniqueRouteProfiles()) {
-        val resolved = route.rules.map { it.resolveServerOutbound(serverIdByKey) }
-        if (resolved.any { it == null }) {
-            skippedRoutes += route.name
-            continue                                           // профиль не применяем вовсе
-        }
-        val spec = RouteSpec(rules = resolved.filterNotNull(), final = route.final)
-        ...
-    }
-}
-```
-
-**Совместимость.** Профили, импортированные раньше с `proxy`-подменой, останутся как есть (данные уже
-записаны); исправление действует на новые импорты. В предупреждении — имена пропущенных профилей.
-
-**Тест.** `sub/src/test/.../bundle/BundleImporterTest.kt`: бандл с правилом `server:s404` → профиль не создан,
-`result.warnings` содержит имя профиля и ключ; бандл с валидным ключом применяется без предупреждений.
-
-**Риск.** Низкий: раньше профиль создавался «криво», теперь не создаётся — пользователь видит текст.
-
----
-
-#### V-B02 · ПК считает «нельзя ссылкой» только 4 типа
-`M` · волна **W2** · оценка **S**
-
-**Причина.** `MobileBundle.cpp:182` — `linkless = {chain, autoselector, custom, extracore}`; телефон разбирает
-7 схем (`LinkParser.kt:38-47`). Всё остальное (socks/http/hysteria1/naive/ssh/juicity/trusttunnel/shadowtls)
-уезжает как `server:<key>`, и на приёмнике такой сервер не создаётся.
-
-**Правки.**
-1. `MobileBundle.cpp:181-192` — заменить чёрный список на **белый** из типов, которые телефон умеет
-   разбирать.
-2. `SOURCE_CODE/testdata/links/protocols.txt` (новый, часть корпуса D1) — список «тип ПК → схема ссылки →
-   поддержано телефоном (да/нет)»; тест на обеих сторонах сверяет белый список с этим файлом.
-
-**Код.**
 ```cpp
-// Телефон разбирает ровно эти схемы (LinkParser.parseByScheme); всё прочее
-// в бандл уходит как raw-конфиг, которого приёмник не понимает.
-static const QSet<QString> linkable = {
-    "vless", "vmess", "trojan", "shadowsocks", "hysteria2", "tuic", "wireguard",
+// pc/include/configs/import/BundleApplyResult.h
+struct BundleApplyResult {
+    enum class Status { Applied, Rejected, Failed };
+    Status status = Status::Failed;
+    QString reason;
+    int importedRules = 0;
+    int skippedServers = 0;
 };
-if (!linkable.contains(server->type) || server->link.isEmpty()) {
-    reason = QStringLiteral("outbound \"%1\": %2 cannot be exported as a link")
-                 .arg(server->name, server->type.isEmpty() ? QStringLiteral("profile") : server->type);
-    return {};
-}
 ```
-
-**Совместимость.** Часть профилей, которые раньше попадали в бандл «как сервер», теперь будут пропущены с
-причиной — это корректно (раньше они всё равно не создавались на телефоне).
-
-**Тест.** `pc/tests/BundleExportTypesTest.cpp` (чистая функция `IsLinkableForMobile(type)`): для каждого типа
-из `protocols.txt` результат совпадает с колонкой «поддержано телефоном». `LinkParserTest` — те же схемы.
-
-**Риск.** Низкий.
+`REJECTED` = «пакет понятен, но применять нельзя» (нет прав/версия/битые правила). `FAILED` = «сломалось по
+дороге» (БД, диск).
 
 ---
 
-#### V-B03 · Неизвестный `identity` затирает существующую привязку
-`L` · волна **W6** · оценка **S**
+## V-B01 · Неизвестный ключ сервера превращается в `outbound: "proxy"`
+`M` · волна **W1** · оценка **S** · зависит от: V-B05 (общая валидация)
 
-**Причина.** `BundleImporter.kt:166-170`: `identityId = sub.identity?.let { identityIdByKey[it] }` — если ключ
-не найден, получается `null`, и при `update` существующей подписки привязка к личности стирается.
+**Причина.** `BundleImporter.kt:282-286`: `idByKey[key] ?: return copy(outbound = "proxy")` (вызов `:221`).
+То есть правило, адресованное серверу, которого на приёмнике нет, отправляется в «proxy» — т.е. через
+активный VPN-сервер, хотя пользователь настраивал отдельный маршрут. Единственное предупреждение — в
+`buildPreview` (`:119-125`), а LAN-путь превью не показывает вовсе (`SyncViewModel.kt:113-121`).
 
 **Правки.**
-1. `BundleImporter.kt:161-180` — различать «в бандле нет поля» и «поле есть, но ключ неизвестен».
-2. `applySubscriptions` — при неизвестном ключе сохранять прежнее `identityId` и добавлять предупреждение.
+1. `BundleImporter.kt:282-286` — неизвестный ключ → правило не импортируется, `reason` пополняется
+   «правило «X»: сервер «key» отсутствует», результат `REJECTED` (весь пакет), а не `APPLIED`.
+2. `BundleImporter.kt:221` — пробросить причину наверх в `BundleApplyResult`.
+3. Если `final` или `route.final` указывает на неизвестный ключ — `REJECTED` всегда (маршрут по умолчанию
+   нельзя угадывать).
 
 **Код.**
 ```kotlin
-for (sub in b.uniqueSubscriptions()) {
-    val existing = existingByUrl[sub.url]
-    val resolved = sub.identity?.let { identityIdByKey[it] }
-    if (sub.identity != null && resolved == null) {
-        warnings += "Подписка «${sub.name}»: личность «${sub.identity}» не найдена, привязка не изменена"
-    }
-    val identityId = resolved ?: existing?.identityId
-    ...
+private fun resolveOutbound(key: String, idByKey: Map<String, Long>): String? {
+    if (key == "direct" || key == "block") return key
+    val id = idByKey[key] ?: return null        // null означает «не угадываем»
+    return "server:$id"
 }
+
+// ...
+val outbound = resolveOutbound(rule.outbound, idByKey)
+    ?: return Rejected("правило «${rule.name}»: сервер «${rule.outbound}» отсутствует на этом устройстве")
 ```
 
-**Совместимость.** Только сохранение данных; новые подписки без личности остаются без неё.
+**Совместимость.** Пакеты, где все ключи разрешаются, применяются как раньше. Пакеты с чужими ключами теперь
+отклоняются целиком — вместо тихой подмены маршрута. Пользователь видит причину в диалоге синхронизации
+(V-L03).
 
-**Тест.** `BundleImporterTest`: подписка уже существует с `identityId = 7`, бандл присылает `identity: "none"` →
-после импорта `identityId == 7`, есть предупреждение.
+**Тест.** `BundleImporterTest` (Kotlin): пакет с правилом на отсутствующий ключ → `REJECTED`, БД не
+изменена, `reason` содержит имя правила; пакет, где ключ есть → `APPLIED`. Тот же кейс в C++ для ПК-импорта
+(общая фикстура).
 
-**Риск.** Низкий.
+**Риск.** Низкий: единственное изменение — вместо неверного правила пакет не применяется.
 
 ---
 
-#### V-B04 · «Выключить автообновление» бандлом невозможно
-`L` · волна **W6** · оценка **S**
+## V-B02 · ПК кладёт в бандл серверы, которые телефон не умеет создавать
+`M` · волна **W2** · оценка **S** · зависит от: —
 
-**Причина.** `BundleImporter.cpp:322,338-341,353` — применяется только `hours > 0`; `autoUpdateHours: 0`
-неотличим от «поля нет».
+**Причина.** `pc/src/configs/export/MobileBundle.cpp:182` считает «нельзя ссылкой» только
+`chain/autoselector/custom/extracore`; телефон разбирает 7 схем (`LinkParser.kt:39-47`; `ss://`, а не `shadowsocks://`), а всё остальное
+(`socks`, `http`, `hysteria1`, `naive`, `ssh`, `juicity`, `trusttunnel`, `shadowtls`) уезжает как
+`server:<key>`. На приёмнике такие профили не создаются, а правила на них — по V-B01 — уходят в `proxy`.
 
 **Правки.**
-1. `BundleImporter.cpp:320-345` — различать наличие ключа (`source.contains("autoUpdateHours")`).
-2. `SOURCE_CODE/mobile/sub/.../bundle/Bundle.kt:48` (`BundleSubscription.autoUpdateHours: Int = 12`) —
-   сделать `Int?` без значения по умолчанию (сейчас дефолт 12 означает «поле всегда есть», и «нет поля» ≠
-   «оставить как есть»). Все конструкторы обновляются: `BundleExporter.kt:108`, `BundleImporter.kt:169,173`.
-3. `DOCUMENTATION/BUNDLE_*` — зафиксировать: отсутствие поля = «не менять», `0` = «выключить».
+1. `MobileBundle.cpp:170-195` — список «экспортируемых типов» = типы, для которых у телефона есть парсер
+   (`LinkParser.kt:39-47`): `vless`, `vmess`, `trojan`, `shadowsocks` (на телефоне схема `ss`), `hysteria2`, `tuic`, `wireguard`.
+2. Остальные не экспортируются; в результат добавляется `skippedServers` и список имён.
+3. Диалог «Экспорт на телефон» показывает «N серверов не перенесено (типы не поддерживаются телефоном)» с
+   перечнем; экспорт при этом успешен.
 
 **Код.**
 ```cpp
-const bool hasHours = source.contains("autoUpdateHours");
-const int hours = source.value("autoUpdateHours").toInt(0);
-...
-if (hasHours && group->auto_update_minutes != hours * 60) {
-    group->auto_update_minutes = hours * 60;      // 0 — выключено
-    changed = true;
-}
+static const QSet<QString> kMobileExportable = {
+    "vless", "vmess", "trojan", "shadowsocks", "hysteria2", "tuic", "wireguard"
+};
+// ...
+if (!kMobileExportable.contains(profile->type)) { skipped << profile->name; continue; }
 ```
 
-**Совместимость.** Старые бандлы без поля работают как раньше (`hasHours == false`).
+**Совместимость.** Бандл, собранный новой версией, не содержит непереносимых профилей — на телефоне
+импортируется без ошибок. Старые бандлы с такими профилями: телефон отклоняет пакет целиком (V-B01) с
+понятной причиной.
 
-**Тест.** `pc/tests/BundleAutoUpdateTest.cpp` (чистая функция `ShouldApplyAutoUpdate(hasField, hours, current)`):
-`(false, 0, 1440) → не менять`; `(true, 0, 1440) → 0`; `(true, 24, 1440) → не менять`.
+**Тест.** `MobileBundleTest` (C++): профили всех 7 поддерживаемых типов → в JSON 7 записей; профиль `socks` →
+в JSON нет, `skippedServers == 1`. Round-trip: `MobileBundleTest` → `BundleImporterTest` на телефоне → все
+профили созданы.
 
-**Риск.** Низкий.
+**Риск.** Средний: часть пользователей не перенесёт SOCKS-серверы (которых и сейчас не переносили — они
+ломались молча). Сообщение делает это явным.
 
 ---
 
-#### V-B05 · Версия 0 проходит, правило `{}` становится catch-all
-`L` · волна **W1** · оценка **M**
+## V-B03 · Неизвестный `identity` затирает существующую привязку
+`L` · волна **W6** · оценка **S** · зависит от: V-B01
 
-**Причина.** `BundleCodec.kt:50` проверяет только `version > SUPPORTED` (`0` проходит);
-`RouteSpec.kt:8-16` — все поля с дефолтами (`action="route"`, `outbound="proxy"`), поэтому правило `{}`
-превращается в catch-all через `Rules.kt:71-99`.
+**Причина.** `BundleImporter.kt:166-170`: `identityId = sub.identity?.let { identityIdByKey[it] }` —
+неизвестный ключ даёт `null`, и привязка подписки к identity **сбрасывается**. После этого запросы подписки
+уходят без заголовков/параметров identity, и сервер отвечает 403 — то есть подписка «ломается» после
+синхронизации.
 
 **Правки.**
-1. `BundleCodec.kt:48-60` — принимать только `version in 1..SUPPORTED_VERSION`.
-2. `BundleImporter.kt:220-246` — отбрасывать правила без селектора (через `RuleSpec.hasSelector()` из V-M02)
-   и, если таких правил больше нуля, отклонять профиль с предупреждением.
-3. `BundleCodec.kt` — отдельный тест-кейс на `version: 0` и `version: 99`.
-4. ПК-импорт (`BundleImporter.cpp:430-470`) — та же проверка на своей стороне (правило без селектора не
-   импортируется), чтобы не полагаться на «телефон прислал валидное».
+1. `BundleImporter.kt:166-170` — три случая: ключ отсутствует в пакете → **не менять** текущую привязку;
+   ключ есть и найден → применить; ключ есть, но не найден → `REJECTED` с причиной (не молчаливое `null`).
+2. То же в ПК-импортере (`BundleImporter.cpp`, соответствующий блок) для симметрии.
 
 **Код.**
 ```kotlin
-if (bundle.version !in 1..SUPPORTED_VERSION) {
-    return Result.failure(UnsupportedBundleVersionException("версия пакета ${bundle.version} не поддерживается"))
+val identityId = when {
+    !sub.hasIdentity -> existing?.identityId          // поля нет — оставить как было
+    else -> identityIdByKey[sub.identity]
+        ?: return Rejected("подписка «${sub.title}»: identity «${sub.identity}» отсутствует на этом устройстве")
 }
 ```
-```kotlin
-val empty = route.rules.filterNot { it.hasSelector() }
-if (empty.isNotEmpty()) {
-    warnings += "Профиль «${route.name}»: правила без условий не импортированы (${empty.size})"
-}
-val usable = route.rules.filter { it.hasSelector() }
-```
 
-**Совместимость.** Бандлы, где правило действительно пустое, теперь не создают «правило-всё»; это
-исправление уязвимости, а не регресс. Бандлы версии 1 без пустых правил не затронуты.
+**Совместимость.** Пакеты без поля `identity` больше не сбрасывают привязку (раньше сбрасывали). Пакеты с
+неизвестным ключом отклоняются.
 
-**Тест.** `BundleCodecTest`: `{"version":0,…}` → `Result.failure`; `version: 1` с правилом `{}` → импорт без
-правила + предупреждение (через `BundleImporterTest`).
+**Тест.** `BundleImporterTest`: подписка с существующей привязкой + пакет без `identity` → привязка не
+изменилась; пакет с неизвестным ключом → `REJECTED`; с известным → привязка обновлена.
 
 **Риск.** Низкий.
 
 ---
 
-## Итог по части E
+## V-B04 · «Выключить автообновление» бандлом невозможно
+`L` · волна **W6** · оценка **S** · зависит от: —
 
-| ID | Волна | Оценка | Основная точка правки |
-|---|---|---|---|
-| V-B01 | W1 | S | `BundleImporter.kt:220-246, 282-286` |
-| V-B02 | W2 | S | `MobileBundle.cpp:181-192` |
-| V-B03 | W6 | S | `BundleImporter.kt:161-180` |
-| V-B04 | W6 | S | `BundleImporter.cpp:320-345` |
-| V-B05 | W1 | M | `BundleCodec.kt:48-60`, `BundleImporter.kt:220-246`, `BundleImporter.cpp:430-470` |
+**Причина.** `pc/src/configs/import/BundleImporter.cpp:322,338-341,353` применяет только `hours > 0`, поэтому
+`autoUpdateHours = 0` (или отсутствие поля) означает «ничего не менять». Отправитель не может сказать
+«выключи автообновление»: значение `0` неотличимо от «поля нет».
+
+**Правки.**
+1. Формат: `autoUpdateHours: Int?` — `null`/отсутствует = «не менять», `0` = «выключить», `> 0` = «включить с
+   интервалом».
+2. `BundleImporter.cpp:322,338-353` — различать эти три случая.
+3. `BundleCodec.kt`/`BundleExporter.kt` — сохранять `null` как отсутствие поля, `0` как явный ноль.
+
+**Код.**
+```cpp
+if (object.contains("autoUpdateHours")) {
+    const auto value = object.value("autoUpdateHours").toInt(-1);
+    if (value < 0) { /* не менять */ }
+    else if (value == 0) { settings.autoUpdate = false; }
+    else { settings.autoUpdate = true; settings.autoUpdateHours = value; }
+}
+```
+
+**Совместимость.** Старые бандлы (поле отсутствует) — поведение как раньше.
+
+**Тест.** `BundleImporterTest` (C++): `0` → `autoUpdate == false`; `null` → настройка не изменилась; `12` →
+включено с 12.
+
+**Риск.** Низкий.
+
+---
+
+## V-B05 · Версия 0 проходит, правило `{}` становится catch-all
+`L` · волна **W1** · оценка **M** · зависит от: V-M02 (общий `RuleSpec.hasSelector`)
+
+**Причина.** `BundleCodec.kt:50` проверяет только `version > SUPPORTED` — `version: 0` проходит. В
+`RouteSpec.kt:8-16` все поля с дефолтами (`action = "route"`, `outbound = "proxy"`), поэтому правило `{}`
+превращается в правило без условий → `Rules.kt:71-99` выпускает его в конфиг → sing-box считает его
+совпадением со всем (`rule_abstract.go:54-57`). Один пустой объект в пакете отправляет весь трафик в `proxy`.
+
+**Правки.**
+1. `BundleCodec.kt:44-56` — `version !in 1..SUPPORTED` → отказ (0, отрицательные, будущие).
+2. `RouteSpec`/`RuleSpec` — убрать дефолты `action`/`outbound` (nullable), валидировать при импорте:
+   `action` обязателен, `outbound` обязателен для `route`.
+3. Импортёр — `rule.hasSelector()` (V-M02) обязателен для каждого правила; иначе `REJECTED` со списком
+   правил.
+4. `final` пакета должен ссылаться на известный outbound (`direct`, `block` или существующий сервер).
+
+**Код.**
+```kotlin
+require(bundle.version in 1..SUPPORTED_VERSION) {
+    "версия пакета ${bundle.version} не поддерживается (ожидается 1…$SUPPORTED_VERSION)"
+}
+bundle.routes.forEach { route ->
+    route.rules.forEach { rule ->
+        require(rule.action.isNotEmpty()) { "правило без action" }
+        require(rule.hasSelector()) { "правило «${rule.name}» без условий" }
+    }
+}
+```
+
+**Совместимость.** Бандлы версии 1, собранные текущей версией ПК, проходят (правила в них всегда с
+условиями). Правило `{}` в старом бандле теперь отклоняется с причиной вместо тихой подмены маршрута.
+
+**Тест.** `BundleCodecTest`: `version: 0` → отказ; `version: 2` при `SUPPORTED = 1` → отказ; `version: 1` →
+ок. `BundleImporterTest`: правило `{}` → `REJECTED`; правило с одним `domain` → `APPLIED`.
+
+**Риск.** Средний: строгая валидация может отклонить пакет, который раньше «применялся» (с опасным
+правилом). Это цель карточки.
+
+---
+
+## Сводка
+
+| ID | Волна | Оценка | Зависит от | Основная точка правки |
+|---|---|---|---|---|
+| V-B01 | W1 | S | V-B05 | `BundleImporter.kt:221,282-286` |
+| V-B02 | W2 | S | — | `MobileBundle.cpp:170-195` |
+| V-B03 | W6 | S | V-B01 | `BundleImporter.kt:166-170` |
+| V-B04 | W6 | S | — | `BundleImporter.cpp:322,338-353` |
+| V-B05 | W1 | M | V-M02 | `BundleCodec.kt:44-56`, `RouteSpec.kt:8-16`, импортёр |
+
+**Порядок:** V-B05 → V-B01 (общая валидация) в W1; V-B02 — в W2 вместе с корпусом ссылок; V-B03, V-B04 — в W6
+вместе со спекой.
+
+**Гейт:** `BundleCodecTest`, `BundleImporterTest` (обе стороны на общей фикстуре), `MobileBundleTest`.
