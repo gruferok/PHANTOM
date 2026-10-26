@@ -15,3 +15,24 @@ python3 tools/verify/run_all.py --verbose
 `protoc-gen-go`.
 
 Правило и карта сценариев: `DOCUMENTATION/VERIFICATION.md`.
+
+## `qt/` — проверки на настоящем QtCore
+
+`qt/link_parse.py` воспроизводит разбор ссылки WireGuard (`wireguard.cpp:11-34`, `:167-199`, `:236-248`)
+через `QUrl`, `QUrlQuery` и `QString::toInt` настоящей Qt (PySide6 — тот же QtCore, что линкуется в ПК).
+Сам C++ здесь не компилируется: dev-заголовков Qt в среде нет, поэтому пять строк вокруг вызовов
+перенесены руками, а все библиотечные вызовы — настоящие.
+
+```
+pip install --break-system-packages PySide6-Essentials
+python3 tools/verify/qt/link_parse.py            # напечатать измерения
+python3 tools/verify/qt/link_parse.py --check     # упасть, когда поведение изменится
+```
+
+`--check` фиксирует **текущее (дефектное)** поведение: `reserved=1,2,3` → `[]`, `reserved=0-1-2` → `[1,2]`,
+`address=` → `[]`, порт без `:port` → `-1`, а `PrettyDecoded` оставляет `%2B %2F %25 %3A %40`
+закодированными. Когда N6/N7 будут исправлены, скрипт начнёт падать — это и есть сигнал обновить его
+вместе с карточками.
+
+В `run_all.py` он намеренно не входит: справочный гейт не должен зависеть от колеса на 150 МБ. Три
+grep-маркера N6/N7 (группа B) проверяют то же самое по коду и работают без Qt.

@@ -328,6 +328,10 @@ MARKERS = [
     ("V-D04", "SOURCE_CODE/pc/cmake/myproto.cmake", r"PROTO_HDRS core/server/gen/libcore\.proto", "wrong proto path", 1),
     ("N3", "SOURCE_CODE/mobile/config/src/main/kotlin/app/phantom/config/gen/ConfigGenerator.kt", r'bridgeSecret: String = "phantom"', "working default secret", 1),
     ("V-M12", "SOURCE_CODE/mobile/service/src/main/kotlin/app/phantom/service/CoreController.kt", r"UnsupportedServerException \(WireGuard\) lands here", "refusal surfaced to the user", 1),
+    # N6/N7 — measured against real Qt 6.12, see tools/verify/qt/link_parse.py
+    ("N6", "SOURCE_CODE/pc/src/configs/outbounds/wireguard.cpp", r'rawReserved\.split\("-"\)', "reserved split only by dash", 1),
+    ("N6", "SOURCE_CODE/pc/src/configs/outbounds/wireguard.cpp", r"if \(val > 0\) reserved\.append\(val\);", "zero reserved byte dropped", 1),
+    ("N7", "SOURCE_CODE/pc/src/configs/outbounds/wireguard.cpp", r'queryItemValue\("private_key"\)', "query read in PrettyDecoded", 1),
 ]
 
 
