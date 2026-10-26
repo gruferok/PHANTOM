@@ -75,3 +75,27 @@ GOWORK=/tmp/work/go.work GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local \
 Режим `--test` дополнительно генерирует `gen/`, собирает ядро с тегами из
 `DOCUMENTATION/BUILD_INSTRUCTIONS.md` (без устаревшего `with_ech`) и прогоняет `go test ./...` самого
 `ThroneCore`. Требуется Go **1.26.x**: на 1.27 линковка падает на `//go:linkname` (карточка N8).
+
+## `qt/link_parse.cpp` — тот же разбор, но настоящим C++ по настоящим заголовкам Qt
+
+`qt/link_parse.py` проверяет семантику QtCore на реальной библиотеке, но переносит пять строк вокруг
+вызовов на Python. `qt/link_parse.cpp` — те же строки **дословно из `wireguard.cpp`** (`Peer::ParseFromLink`
+`:11-34`, `wireguard::ParseFromLink` `:167-199`, `ExportToLink` `:236-248`), скомпилированные g++ против
+заголовков Qt 6.12, собранных из исходников.
+
+Как получить Qt (в этой среде — только из GitHub, ~5 минут на 2 ядрах):
+
+```sh
+git clone --depth 1 --branch v6.12.0 https://github.com/qt/qtbase /tmp/qtsrc
+cmake -S /tmp/qtsrc -B /tmp/qtbuild -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_INSTALL_PREFIX=/tmp/qt6 -DQT_BUILD_SUBMODULES=Core \
+      -DQT_BUILD_TESTS=OFF -DQT_BUILD_EXAMPLES=OFF \
+      -DFEATURE_gui=OFF -DFEATURE_opengl=OFF -DFEATURE_vulkan=OFF \
+      -DFEATURE_icu=OFF -DFEATURE_glib=OFF -DFEATURE_dbus=OFF -DFEATURE_zstd=OFF \
+      -DFEATURE_system_pcre2=OFF -DFEATURE_system_zlib=OFF -DFEATURE_system_doubleconversion=OFF
+cmake --build /tmp/qtbuild --parallel 2 && cmake --install /tmp/qtbuild
+```
+
+Затем собрать и запустить харнесс (команда — в шапке файла). Вывод на Qt 6.12.0 (2026-10-26):
+round-trip экспорта ПК проходит (`key_ok=1 pub_ok=1`), `reserved=1,2,3` → `[]`, `reserved=0-1-2` → `[1,2]`,
+`address=` → игнорируется, порт без `:port` → `-1`, `PrettyDecoded` даёт 42-символьный мусор вместо ключа.
