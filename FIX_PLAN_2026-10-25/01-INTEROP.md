@@ -350,8 +350,11 @@ val plugin = parsed.query["plugin"]?.let { raw ->
 сертификатом не подключается.
 
 **Правки.**
-1. `SOURCE_CODE/mobile/.../model/ServerSpec.kt` — `Tuic.zeroRtt: Boolean`, `Tuic.heartbeat: String?`,
-   `Tuic.udpOverStream: Boolean`; `Hysteria.upMbps/downMbps/hopInterval` уже есть — проверить типы.
+1. `SOURCE_CODE/mobile/.../model/ServerSpec.kt:40-43` — `Tuic` сейчас содержит только
+   `congestion`/`udpRelayMode`: добавить `zeroRtt: Boolean = false`, `heartbeat: String? = null`,
+   `udpOverStream: Boolean = false`. В `Hysteria` (`:31-37`) есть `upMbps`/`downMbps`/`serverPorts`, но
+   `hopInterval` **нет** — добавить `hopInterval: String? = null` (ПК пишет `hop_interval`,
+   `hysteria.cpp:229`).
 2. `TuicParser.kt:24-30`, `Hysteria2Parser.kt:24-27` — дочитать query-поля.
 3. Общий хелпер разбора TLS в `LinkParser.kt` — один на все парсеры: `security`, `sni`, `peer`, `alpn`, `fp`,
    `allowInsecure|insecure|allow_insecure` (значения `1|true`).
@@ -459,7 +462,7 @@ static std::optional<bool> ParseTlsSecurity(const QString& raw) {
 | V-X04 | M | S | D1 | `hysteria.cpp:221-223`, `Hysteria2Parser.kt:24-27` |
 | V-X05 | M | M | D1 | `hysteria.cpp:237-248`, `Hysteria2Parser.kt`, `gen/Outbounds.kt` |
 | V-X06 | M | M | D1 | `ServerSpec.kt`, `ShadowsocksParser.kt`, `gen/Outbounds.kt` |
-| V-X07 | M | M | D1 | `ServerSpec.kt`, `TuicParser.kt`, `Hysteria2Parser.kt`, `LinkParser.kt` |
+| V-X07 | M | M | D1 | `tuic.cpp:76-87`, `hysteria.cpp:226-229`, `ServerSpec.kt:31-43`, `TuicParser.kt`, `Hysteria2Parser.kt`, `LinkParser.kt:216-234` |
 | V-X08 | L | S | D1 | `TLS.cpp:191-207,226` |
 | V-X09 | L | S | V-X07 | `LinkParser.kt:219-234` |
 
