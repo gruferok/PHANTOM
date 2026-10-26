@@ -56,3 +56,18 @@ tools/verify/net/wg_probe.sh '<link>' --conf-only --show-secret            # к�
 или root), `5` (ссылка не разобрана). Это же и есть ответ на «живой ли сервер»: молчание на handshake без
 валидных ключей ничего не доказывает — WireGuard по устройству не отвечает незнакомым ключам, поэтому
 вердикт ставится по `latest-handshakes` + `cdn-cgi/trace` (`warp=on`), а не по «есть ли ответ на пакет».
+
+## `go/github_only_build.sh` — сборка ядра без `proxy.golang.org`
+
+Воспроизводит граф зависимостей `ThroneCore` из github-исходников (31 зеркало + заглушки для
+Windows-only и тестовых модулей) и пишет `go.work` с `replace`, после чего собирает с `GOPROXY=off`.
+
+```sh
+tools/verify/go/github_only_build.sh /tmp/mirror /tmp/work          # зеркала + go.work
+GOWORK=/tmp/work/go.work GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local \
+    go build ./...                                                 # в SOURCE_CODE/core/server
+```
+
+Что этим измерено (`tools/verify/go/GITHUB_ONLY_BUILD.md`): репозиторий как есть не собирается —
+`package ThroneCore/gen is not in std` (V-D01); с сгенерированным `gen/` компилируется всё, а линковка
+падает на `//go:linkname` в `third_party/sing-box/transport/v2rayhttp/force_close.go:46`.
