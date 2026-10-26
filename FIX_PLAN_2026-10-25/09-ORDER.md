@@ -150,7 +150,7 @@ rule-set укладывается в 1 секунду».
 | 4 | `docs(mobile): WireGuard limitation is visible at import` | V-M12 |
 | 5 | `docs: relative paths in AGENTS.md, real file references` | V-D07 |
 | 6 | `docs: AUDIT_REPORTS contradictions fixed, line-ref check` | V-D08 |
-| 7 | `docs(bundle): BUNDLE_SPEC_V1.md` | спека бандла (документ) |
+| 7 | `docs(bundle): rejection semantics + fixture bundle-v1.json` | V-B01, V-B03, D1 |
 
 **Гейт W6:** `BundleCodecTest`, `BundleImporterTest`, `MobileBundleTest`, `ci:docs-paths`,
 `ci:docs-line-refs`.

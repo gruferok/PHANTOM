@@ -223,15 +223,18 @@ func dialTarget(ctx context.Context, target string) (net.Conn, error) {
 ## V-C04 · `dispatch`: аллокация по длине из провода и горутина на запрос без предела
 `L` · волна **W5** · оценка **M** · зависит от: —
 
-**Причина.** `dispatch.go:66-73`: `make([]byte, payloadLen)` по `uint32` из провода — `4 ГиБ` в одном
-заголовке; `:78` — горутина на каждый запрос без предела; `:153` — `context.Background()`, то есть у
-обработчиков нет ни дедлайна, ни отмены. Watchdog (`main.go:22-68`) паникует при живом heap ≥ 1.5 ГиБ — то
-есть достаточный запрос убивает ядро.
+**Причина.** `dispatch.go:70-74`: `make([]byte, payloadLen)` по `uint32` из провода — до `4 ГиБ` в одном
+заголовке, и аллокация происходит **до** чтения тела, то есть память требуется даже если тело не придёт.
+`methodLen` безопаснее: это `uint16` (`:55-61`), максимум 64 КиБ. `:79` — горутина на каждый запрос без
+предела; `:153` — `context.Background()`, то есть у обработчиков нет ни дедлайна, ни отмены. Watchdog
+(`main.go:20-70`, порог `memoryPanicThreshold = 1536 * 1024 * 1024`) убивает процесс при живом heap ≥ 1.5 ГиБ
+— значит достаточно нескольких крупных запросов.
 
 **Правки.**
-1. `dispatch.go:66-73` — предел `payloadLen` (`64 << 20`) и предел `methodLen` (`256`) **до** `make`;
-   превышение — ответ с ошибкой и закрытие соединения.
-2. `dispatch.go:78` — семафор на `maxInflight = 64`; при переполнении — ответ «too many requests», без
+1. `dispatch.go:70-74` — предел `payloadLen` (`64 << 20`) **до** `make`; превышение — ответ с ошибкой и
+   закрытие соединения. `methodLen` (`:55-61`) тоже ограничить `256`: это не спасение от аллокации
+   (там `uint16`), а отказ на заведомо бессмысленный метод.
+2. `dispatch.go:79` — семафор на `maxInflight = 64`; при переполнении — ответ «too many requests», без
    создания горутины.
 3. `dispatch.go:153` — `context.WithTimeout(context.Background(), 30*time.Second)` и передача его в
    обработчик; отмена по закрытию соединения.
@@ -244,9 +247,11 @@ const maxMethodBytes = 256
 // Переменная, а не константа: тест подменяет её, чтобы доказать, что значение
 // из провода сравнивается с пределом до аллокации (измерять память в CI — флаки).
 var maxPayloadBytes uint32 = 64 << 20
-```
 
-if methodLen == 0 || methodLen > 256 {
+var inflight = make(chan struct{}, maxInflightRequests)
+
+// В цикле чтения заголовков, до make([]byte, payloadLen):
+if methodLen == 0 || methodLen > maxMethodBytes {
     return
 }
 if payloadLen > maxPayloadBytes {
@@ -255,7 +260,7 @@ if payloadLen > maxPayloadBytes {
 }
 select {
 case inflight <- struct{}{}:
-    // ok
+    // слот занят, горутина обязана его вернуть
 default:
     writeResponse(reqId, 1, []byte("too many requests"))
     return
@@ -291,7 +296,7 @@ for {
 
 **Причина.** `server.go:444-506` разыменовывает `*in.CoreConfig`, `*in.NeedExtraProcess`,
 `*in.ExtraProcessPath` напрямую. Это `proto3 optional`-поля: при отсутствии значения указатель `nil`, и
-разыменование паникует. Паника ловится `recover` в `dispatch.go:78-96` и превращается в «core panic in …» —
+разыменование паникует. Паника ловится `recover` в `dispatch.go:79-95` и превращается в «core panic in …» —
 то есть выглядит как ошибка метода, а не как неверный ввод.
 
 **Правки.**
@@ -320,40 +325,54 @@ box, cancel, err := boxmain.Create([]byte(in.GetCoreConfig()))
 
 ---
 
-## V-C06 · Тестовый контур: `resMap` по тегу, глобальный «текущий» результат
+## V-C06 · Тестовый контур: `resMap` по тегу и общий буфер результатов на процесс
 `L` · волна **W5** · оценка **S** · зависит от: —
 
-**Причина.** `test_utils/common.go:116-160` — `resMap` ключуется тегом: если в конфиге два одинаковых тега
-(в норме запрещено, но генератор это не проверяет), результаты двух замеров делят одну ячейку, и один
-теряется. `test_utils/speedtest_utils.go` хранит «текущий» результат в глобальной переменной процесса — два
-параллельных теста (GUI умеет) перетирают друг друга.
+**Причина.** `test_utils/common.go:118-165` — `resMap` ключуется **тегом** (`:118`, `:124`, `:165`). Если в
+конфиге два одинаковых тега (генератор это не проверяет, V-C02 показывает, что теги вообще не уникальны),
+два замера делят одну ячейку и один результат теряется — молча, потому что `resMap[tag] = res` перезаписывает.
+
+Вторая часть — общие на процесс `var SpTQuerier SpeedTestResultQuerier` и `var CountryResults
+resultBuffer[SpeedTestResult]` (`test_utils/speedtest_utils.go:21-22`). Гонки данных **нет**: у обоих есть
+`sync.Mutex`/`RWMutex` (`common.go:59-76`, `speedtest_utils.go:45-58`), а `resultBuffer.Reclaim`
+(`common.go:78-86`) прямо существует, чтобы «дренаж» чужих результатов не ломал следующий тест. Но
+перекрёстное влияние двух параллельных тестов (GUI умеет запускать два) остаётся: второй замер видит
+`isRunning`/`current` первого, а `Results()` забирает всё, что накопилось.
 
 **Правки.**
-1. `test_utils/common.go:116-160` — `resMap map[int]*T`, ключ — индекс тега в срезе; результат собирается по
-   индексам.
-2. `test_utils/speedtest_utils.go` — состояние замера в структуре, создаваемой на вызов, а не в пакетной
-   переменной.
-3. Тест на дубликаты тегов: `runBatch` с `["a","a"]` возвращает два разных результата.
+1. `common.go:118-165` — ключ `resMap` = **индекс** тега в срезе (`map[int]*T`), результат собирается по
+   индексам; тег остаётся только для вывода.
+2. `speedtest_utils.go:21-22` — `SpTQuerier` и `CountryResults` перенести в структуру `TestSession`,
+   создаваемую на вызов (одно поле `session *TestSession` в обработчике); пакетных переменных не остаётся.
+   Это же снимает необходимость в `Reclaim` — оставить метод, но вызывать из `TestSession.Reset()`.
+3. Тест на дубликаты тегов: `runBatch` со срезом `["a","a"]` возвращает **два** результата, у обоих
+   `Tag == "a"`.
 
 **Код.**
 ```go
 resMap := make(map[int]*T, len(outboundTags))
 // ...
-for i, tag := range outboundTags {
-    go func(index int, t string) {
-        // ...
-        store(index, res)
-    }(i, tag)
+index := tagIndex[tag]          // tagIndex строится один раз по outboundTags
+resMap[index] = res
+```
+```go
+type TestSession struct {
+    querier SpeedTestResultQuerier
+    country resultBuffer[SpeedTestResult]
 }
+
+// обработчик держит сессию на вызов, а не пакетную переменную
+func (s *TestSession) run(ctx context.Context) error { /* ... */ }
 ```
 
-**Совместимость.** Внутренний API тестового контура; вызывающие (`Test`, `SpeedTest`, `QueryURLTest`) получают
-тот же срез в том же порядке.
+**Совместимость.** Сериализованные результаты и их формат не меняются: меняется только внутренний ключ карты
+и владелец состояния. GUI-протокол (теги в ответе) остаётся прежним.
 
-**Тест.** `test_utils/common_test.go`: дублирующиеся теги → 2 результата; параллельные `runBatch` не
-перетирают друг друга (гонка ловится `-race`).
+**Тест.** `test_utils_test.go` (новый): `duplicateTagsKeepBothResults`; `parallelSessionsDoNotMix` — две
+`TestSession` одновременно, каждая видит только свои `Results()`; существующие тесты контура — зелёные.
 
-**Риск.** Низкий.
+**Риск.** Низкий: тестовый контур, продового кода не касается; `TestSession` вводится как обёртка, чтобы не
+переписывать все вызовы сразу.
 
 ---
 
@@ -366,7 +385,7 @@ for i, tag := range outboundTags {
 | V-C03 | W5 | M | — | `internal/xray/gate.go:107-178` |
 | V-C04 | W5 | M | — | `dispatch.go:55-100, 145-165` |
 | V-C05 | W5 | S | — | `server.go:444-506` |
-| V-C06 | W5 | S | — | `test_utils/common.go:116-160`, `speedtest_utils.go` |
+| V-C06 | W5 | S | — | `test_utils/common.go:59-86, 118-165`, `test_utils/speedtest_utils.go:21-58` |
 
 **Порядок:** V-C05 → V-C01 (один файл, сначала убрать паники, потом утечки) → V-C04 → V-C02 → V-C03 → V-C06.
 

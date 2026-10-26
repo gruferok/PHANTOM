@@ -23,15 +23,21 @@ cd SOURCE_CODE/mobile && ./gradlew :app:assembleDebug
 не компилируется **вообще**. Шага генерации нет ни в одном скрипте и ни в `BUILD_INSTRUCTIONS.md`.
 
 **Правки.**
-1. `SOURCE_CODE/core/.gitignore` — удалить строки 7-8 (сгенерированный код в репозитории, как в большинстве
-   Go-проектов с protobuf).
-2. `SOURCE_CODE/core/Makefile` (новый) — цель `proto`:
-   `protoc --go_out=. --go_opt=paths=source_relative server/gen/libcore.proto` с проверкой версий
-   `protoc`/`protoc-gen-go` (пин в `tools.go`/`go.mod`).
-3. Сгенерировать и закоммитить `SOURCE_CODE/core/server/gen/libcore.pb.go`.
-4. `.github/workflows/ci.yml` — джоб `proto-up-to-date`: `make proto` + `git diff --exit-code` (ловушка: если
-   кто-то правит `.proto` и забывает перегенерировать).
-5. `DOCUMENTATION/BUILD_INSTRUCTIONS.md` — раздел «Генерация protobuf» с версиями и командой.
+1. `SOURCE_CODE/core/.gitignore:7-8` — удалить обе строки (сгенерированный код живёт в репозитории).
+2. `SOURCE_CODE/core/server/gen/libcore.proto:4` — `option go_package = "./;gen";` современный
+   `protoc-gen-go` **отвергает** (нужен полный путь импорта). Заменить на `option go_package =
+   "ThroneCore/gen;gen";` — модуль объявлен как `ThroneCore` в `SOURCE_CODE/core/server/go.mod:1`, корень
+   модуля — каталог `server/`, поэтому `server/gen` и есть `ThroneCore/gen` (именно так его импортируют
+   `dispatch.go:4` и `server.go:4`).
+3. `SOURCE_CODE/core/server/Makefile` (новый; **в корне модуля**, а не в `SOURCE_CODE/core`) — цель `proto`:
+   `protoc --go_out=. --go_opt=paths=source_relative gen/libcore.proto` (запуск из `server/`), с проверкой
+   версий `protoc`/`protoc-gen-go` (пин в `tools.go`).
+4. Сгенерировать и закоммитить `SOURCE_CODE/core/server/gen/libcore.pb.go` (+ `libcore_grpc.pb.go`, если
+   используется gRPC-код: `dispatch.go` вызывает обработчики напрямую, но `var _ gen.LibcoreServiceServer`
+   требует сгенерированного интерфейса — значит grpc-плагин тоже нужен).
+5. `.github/workflows/ci.yml` — джоб `proto-up-to-date`: `make -C SOURCE_CODE/core/server proto` +
+   `git diff --exit-code` (ловушка: если кто-то правит `.proto` и забывает перегенерировать).
+6. `DOCUMENTATION/BUILD_INSTRUCTIONS.md` — раздел «Генерация protobuf»: версии плагинов и команда из п. 3.
 
 **Код (Makefile).**
 ```make
@@ -233,30 +239,43 @@ android { defaultConfig {
 
 ---
 
-## V-D08 · `AUDIT_REPORTS` противоречат друг другу и коду
+## V-D08 · Отчёты и спеки противоречат сами себе и коду
 `L (info)` · волна **W6** · оценка **S** · зависит от: V-D07 (общий джоб `docs-paths`)
 
-**Причина.** `AUDIT_REPORTS/summary.md` п. 2 («утечка `openReaders`») и п. 3 («`std::thread`») противоречат
-`AUDIT_REPORTS/concurrency.md` §2 (`Refuted`) и коду: `std::thread` в `pc/src|include` не встречается,
-`StatementPtr` создаётся **до** `bindArgs` (`Database.h:181-193`). Номера строк в `concurrency.md` §3
-(`546,593`) не соответствуют реальным (`706,753`). Читатель отчётов получает ложную картину.
+**Причина.** Каталог `KNOWLEDGE_AND_MEMORY/AUDIT_REPORTS/` (в плане раньше значился как `AUDIT_REPORTS/` —
+путь неверный, такого каталога в корне нет). В нём три проверяемых расхождения:
+
+1. `summary.md:7` (п. 2) перечисляет утечку `openReaders` как находку, а `concurrency.md:11-17` §2 помечает её
+   **Refuted** — и код на стороне отчёта: в `Database.h:182-190` `openReaders.fetch_add(1)` стоит **после**
+   создания `SQLite::Statement` и **до** `bindArgs`, но `StatementPtr` (`:187`) уже владеет указателем, так что
+   `StatementReleaser` вернёт счётчик при любом исключении. Читатель summary получает ложную картину.
+2. `summary.md:8` (п. 3) называет механизм `std::thread`, тогда как `concurrency.md:21-25` §3 говорит
+   `runOnNewThread`/`QThread` — и это верно (`ProfilesRepo.cpp:753`). Номер строки в самой §3
+   (`ProfilesRepo.cpp` «lines 546, 593») устарел: `SaveTraffic` — `:699`, `SaveBatch` — `:752-754`.
+3. `DOCUMENTATION/BUNDLE_SPEC_V1.md:6` ссылается на пример `docs/mobile/fixtures/bundle-v1.json`, которого в
+   репозитории нет (нет и каталога `docs/`). Спека при этом — источник истины для W1/W2.
 
 **Правки.**
-1. `AUDIT_REPORTS/summary.md` — п. 2 и 3 переписать как «опровергнуто» со ссылкой на `concurrency.md` §2.
-2. `AUDIT_REPORTS/concurrency.md` §3 — исправить ссылки на строки (`ProfilesRepo.cpp:706,753`).
-3. В шапку каждого отчёта — коммит, на котором он сделан, и дату; ссылки на строки без коммита считать
-   недействительными.
-4. CI-джоб `docs-line-refs` — извлекает `файл:строка` из `*.md` и проверяет, что файл существует и в нём есть
-   такая строка (для отчётов, помеченных актуальными).
+1. `summary.md` — п. 2 переписать как «опровергнуто» со ссылкой на `concurrency.md` §2; в п. 3 заменить
+   `std::thread` на `QThread`/`runOnNewThread` и указать `ProfilesRepo.cpp:699,753`.
+2. `concurrency.md` §3 — обновить ссылки на строки (`:699`, `:753`).
+3. `BUNDLE_SPEC_V1.md:6` — ссылку на несуществующий файл заменить на реальный путь корпуса
+   (`testdata/bundle/bundle-v1.json` на обеих сторонах), файл создаётся вместе с D1.
+4. В шапку каждого отчёта — коммит и дату, на которых он сделан; ссылки на строки без такого штампа считать
+   недействительными (иначе они устаревают молча).
+5. CI-джоб `docs-line-refs` — извлекает `файл:строка` из `*.md` и проверяет, что файл существует и в нём есть
+   эта строка. Это ровно тот скрипт, которым проверялся этот план: 270 ссылок, 0 за пределами файла.
 
-**Код.** Документы + скрипт `ci/check_line_refs.py` (~40 строк).
+**Код.** Документы + `ci/check_line_refs.py` (~40 строк: обход `*.md`, регулярка `файл:строка`, индекс по
+`basename`, сверка с длиной файла).
 
-**Совместимость.** Не влияет на код; отчёты становятся проверяемыми.
+**Совместимость.** Кода не касается; отчёты становятся проверяемыми, а не «историческими».
 
-**Тест.** CI-джоб `docs-line-refs` на текущем дереве (после правок — зелёный).
+**Тест.** CI-джоб `docs-line-refs` на текущем дереве (после правок — зелёный). Известное ограничение:
+проверяется существование строки, а не её смысл, поэтому пункт 4 (штамп коммита) остаётся обязательным.
 
 **Риск.** Низкий: скрипт может шуметь на исторических отчётах — поэтому он проверяет только документы с
-пометкой «актуально на коммит».
+актуальным штампом.
 
 ---
 
@@ -264,14 +283,14 @@ android { defaultConfig {
 
 | ID | Волна | Оценка | Зависит от | Основная точка правки |
 |---|---|---|---|---|
-| V-D01 | W0 | M | — | `core/.gitignore:7-8`, `core/Makefile`, `server/gen/libcore.pb.go` |
+| V-D01 | W0 | M | — | `core/.gitignore:7-8`, `core/server/gen/libcore.proto:4`, `core/server/go.mod:1`, `server/gen/libcore.pb.go` |
 | V-D02 | W0 | M | V-D01 | `mobile/app/libs/`, `mobile/core/build.gradle.kts:18`, `BUILD_INSTRUCTIONS.md:52` |
 | V-D03 | W0 | S | — | `BUILD_INSTRUCTIONS.md:14,49`, CI `setup-go` |
 | V-D04 | W0 | S | — | `pc/cmake/myproto.cmake:3` |
 | V-D05 | W0 | M | — | `mobile/app/build.gradle.kts:16-17`, `version.properties` (новый) |
 | V-D06 | W0 | S | V-D02 | `README.md`, `BUILD_INSTRUCTIONS.md`, CI `no-lfs-pointers` |
 | V-D07 | W6 | S | — | `mobile/AGENTS.md`, `BUGFIX_CASE_STUDIES.md:58` |
-| V-D08 | W6 | S | V-D07 | `AUDIT_REPORTS/summary.md`, `concurrency.md` §3, `ci/check_line_refs.py` |
+| V-D08 | W6 | S | V-D07 | `KNOWLEDGE_AND_MEMORY/AUDIT_REPORTS/{summary,concurrency}.md`, `BUNDLE_SPEC_V1.md:6`, `ci/check_line_refs.py` |
 
 **Порядок:** V-D01 → V-D04 (сначала ядро собирается) → V-D02 → V-D06 (aar + LFS) → V-D03, V-D05 (версии и
 подпись) → V-D07, V-D08 (документы, W6).
