@@ -85,7 +85,12 @@ namespace Configs_sys {
                 // tray's "Restart Proxy" (stop, then Kill), a core exit with Tun
                 // merely ticked, or a "Reset" after a failed Start would all leave
                 // the machine offline until the safety timer.
-                if (Configs::dataManager->settingsRepo->started_id >= 0) NetGuard::Hold("core exited");
+                // v3 (V2-301): a guard that could not engage must never be
+                // followed by a silent restart - that gap is the only reason the
+                // guard exists. Record the outcome now, act on it after the
+                // cleanup, so `profile_stop` still runs either way.
+                const bool guard_held = Configs::dataManager->settingsRepo->started_id < 0
+                                        || NetGuard::Hold("core exited");
 
                 MW_show_log("[Fatal] " + QObject::tr("Core exited, cleaning up..."));
 
@@ -104,6 +109,16 @@ namespace Configs_sys {
                     }
                 } else {
                     coreRestartTimer.start();
+                }
+
+                // v3 (V2-301): fail closed. The core is down, the Tun adapter is
+                // gone and WFP refused to block direct egress: restarting anyway is
+                // exactly the silent leak this guard is meant to prevent. Stop here
+                // and say so; the user restarts manually if they accept the risk.
+                if (!guard_held) {
+                    MW_show_log("[ERROR] " + QObject::tr("Traffic guard could not block direct egress; "
+                                                         "automatic restart refused. Traffic is NOT tunnelled."));
+                    return;
                 }
 
                 // Restart

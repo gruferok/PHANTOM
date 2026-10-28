@@ -543,7 +543,9 @@ private:
     static bool pipeline_is_paused();
     static bool pool_is_paused();
 
-    static bool pipeline_request_stop();
+    // Not static: stopping a pipeline means calling stop() on this window's
+    // testRunner. The pool variant below only touches its static flags.
+    bool pipeline_request_stop();
     static bool pool_request_stop();
 
     static bool pipeline_request_pause();
