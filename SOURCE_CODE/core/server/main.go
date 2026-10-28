@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"os/signal"
 	"runtime"
 	runtimeDebug "runtime/debug"
 	"runtime/metrics"
@@ -65,6 +66,9 @@ func watchMemory() {
 		} else {
 			log.Printf("memory watchdog: heap profile written to %s", path)
 		}
+		// An unrecovered panic in this goroutine kills the process outright,
+		// skipping even main()'s recover — undo Stop()'s work here (V2-101).
+		gracefulShutdown()
 		panic(fmt.Sprintf("Live heap reached %d MiB after a forced GC, this is not normal", live>>20))
 	}
 }
@@ -100,18 +104,32 @@ func RunCore() {
 		}
 		if runtime.GOOS == "windows" {
 			state, err := parent.Wait()
+			gracefulShutdown()
 			log.Fatalln("parent exited:", state, err)
 		} else {
 			for {
 				time.Sleep(time.Second * 10)
 				err = parent.Signal(syscall.Signal(0))
 				if err != nil {
+					gracefulShutdown()
 					log.Fatalln("parent exited:", err)
 				}
 			}
 		}
 	}()
 
+	// A plain SIGTERM/SIGINT would take the process down without any cleanup
+	// (nothing catches signals once boxmain.Create's window has closed), so the
+	// same gracefulShutdown runs before the exit (V2-101).
+	sigExit := make(chan os.Signal, 1)
+	signal.Notify(sigExit, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-sigExit
+		gracefulShutdown()
+		os.Exit(1)
+	}()
+
+	boxmain.FatalCleanup = gracefulShutdown
 	boxmain.DisableColor()
 
 	// Connect to GUI IPC socket, retry up to 10 times
@@ -138,6 +156,7 @@ func main() {
 		if err := recover(); err != nil {
 			// The exit code is all the GUI has to tell a panic from a clean stop.
 			fmt.Fprintf(os.Stderr, "Core panicked: %v\n%s\n", err, runtimeDebug.Stack())
+			gracefulShutdown()
 			os.Exit(2)
 		}
 	}()

@@ -12,7 +12,9 @@ namespace Configs_sys::NetGuard {
 
     bool IsHeld() { return false; }
 
-    void Hold(const QString &) {}
+    // The guard never applies off Windows (Enabled() is false there), so this
+    // reports "nothing to hold" rather than a failed hold.
+    bool Hold(const QString &) { return true; }
 
     void Release(const QString &) {}
 

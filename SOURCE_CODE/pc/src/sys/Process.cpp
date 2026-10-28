@@ -85,7 +85,10 @@ namespace Configs_sys {
                 // tray's "Restart Proxy" (stop, then Kill), a core exit with Tun
                 // merely ticked, or a "Reset" after a failed Start would all leave
                 // the machine offline until the safety timer.
-                if (Configs::dataManager->settingsRepo->started_id >= 0) NetGuard::Hold("core exited");
+                if (Configs::dataManager->settingsRepo->started_id >= 0 && !NetGuard::Hold("core exited")) {
+                    // V2-301: the WFP hold failed — say so instead of pretending.
+                    MW_show_log("[WARN] " + QObject::tr("Kill switch could not engage — traffic is NOT held while the core restarts"));
+                }
 
                 MW_show_log("[Fatal] " + QObject::tr("Core exited, cleaning up..."));
 

@@ -22,6 +22,10 @@ var globalServer = &server{}
 func runDispatch(conn net.Conn) {
 	defer func() {
 		conn.Close()
+		// The IPC link is the core's only lifeline: when it drops, the process
+		// exits here. log.Fatal skips deferred calls in main, so the teardown
+		// Stop() would do must run explicitly first (V2-101).
+		gracefulShutdown()
 		log.Fatal("IPC connection dropped, exiting")
 	}()
 

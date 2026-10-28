@@ -335,7 +335,20 @@ MARKERS = [
     # N8 — measured by actually building the core: with_ech breaks the compile, Go 1.27 breaks the link
     ("N8", "DOCUMENTATION/BUILD_INSTRUCTIONS.md", r"with_ech", "deprecated build tag in the documented command", 1),
     ("N8", "SOURCE_CODE/core/server/go.mod", r"(?m)^toolchain ", "toolchain pin (absent = defect)", 0),
+    # Fixed on this branch (rev/5_V3.md §8): the marker asserts the defect
+    # pattern is gone / the replacement is in place even under expect=baseline.
+    ("V2-106", "SOURCE_CODE/core/server/internal/boxdns/dns_manager_windows.go", r"`SYSTEM\\\\CurrentControlSet", "doubled backslashes in raw-string registry path", 1),
+    ("V2-301", "SOURCE_CODE/pc/include/sys/NetGuard.h", r"void Hold\(", "Hold() cannot report a failed hold", 1),
+    ("V2-301", "SOURCE_CODE/pc/src/ui/mainWindow/mainwindow_profile_lifecycle.cpp", r"guard_held_for_restart_ = true;", "guard flag asserted without holding", 1),
+    ("V2-101", "SOURCE_CODE/core/server/server.go", r"func gracefulShutdown\(\)", "graceful shutdown helper (absent = defect)", 0),
+    ("V2-101", "SOURCE_CODE/core/server/dispatch.go", r"gracefulShutdown\(\)", "cleanup before Fatal on IPC drop (absent = defect)", 0),
+    ("V2-220", "SOURCE_CODE/pc/src/sync/LanSyncProtocol.cpp", r"std::mt19937", "pairing code from a small-seeded PRNG", 1),
 ]
+
+
+# Defect markers fixed on this branch (rev/5_V3.md §8): verified as "fixed"
+# in every --expect mode, so reverting one of the fixes fails the gate.
+FIXED_HERE = {"V2-106", "V2-301", "V2-101", "V2-220"}
 
 
 def check_markers(report: Report, verbose: bool, expect: str) -> None:
@@ -345,7 +358,10 @@ def check_markers(report: Report, verbose: bool, expect: str) -> None:
             report.add("B", f"{ident} {what}", False, f"{rel} does not exist")
             continue
         hits = len(re.findall(regex, path.read_text(errors="replace")))
-        if expect == "baseline":
+        # Markers listed in FIXED_HERE describe defects already fixed on this
+        # branch: both modes assert the fixed state, so a reverted fix fails.
+        eff = "fixed" if ident in FIXED_HERE else expect
+        if eff == "baseline":
             ok = hits == baseline_hits
             detail = f"{hits} hit(s) in {rel} (baseline expects {baseline_hits})"
         elif baseline_hits == 0:

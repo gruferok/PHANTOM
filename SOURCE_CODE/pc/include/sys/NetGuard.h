@@ -29,8 +29,12 @@ namespace Configs_sys::NetGuard {
     // route. Without strict route hermeticity was never asked for.
     bool Enabled();
 
-    // Engage the block. No-op when already held or when !Enabled().
-    void Hold(const QString &reason);
+    // Engage the block. Returns true when traffic is held afterwards — or when
+    // the guard does not apply (!Enabled()): hermeticity was never asked for.
+    // Returns false only when the guard should engage but WFP refused; the
+    // caller must surface that, or a restart silently leaks traffic (V2-301).
+    // No-op when already held (returns true).
+    bool Hold(const QString &reason);
 
     // Lift the block. No-op when not held.
     void Release(const QString &reason);

@@ -126,12 +126,20 @@ func run() error {
 	}
 }
 
+// FatalCleanup, when set (the desktop core wires its gracefulShutdown here),
+// is best-effort teardown run before a Fatal from closeMonitor: os.Exit skips
+// deferred calls, so the cleanup has to be explicit (V2-101).
+var FatalCleanup func()
+
 func closeMonitor(ctx context.Context) {
 	time.Sleep(C.FatalStopTimeout)
 	select {
 	case <-ctx.Done():
 		return
 	default:
+	}
+	if FatalCleanup != nil {
+		FatalCleanup()
 	}
 	log.Fatal("sing-box did not close!")
 }

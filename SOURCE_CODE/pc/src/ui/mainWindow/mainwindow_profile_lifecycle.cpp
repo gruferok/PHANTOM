@@ -511,8 +511,13 @@ void MainWindow::profile_start(int _id, const QString &reason) {
                 // route and no WFP filter of sing-tun's - every application would
                 // reach the internet directly. Hold the traffic across that gap
                 // (design 3.5); profile_start_stage2 releases it on success.
-                guard_held_for_restart_ = true;
-                Configs_sys::NetGuard::Hold(reason.isEmpty() ? QStringLiteral("profile restart") : reason);
+                // V2-301: Hold() reports whether the traffic is really held; a
+                // failed WFP engage must be surfaced, not swallowed.
+                const bool guardHeld = Configs_sys::NetGuard::Hold(reason.isEmpty() ? QStringLiteral("profile restart") : reason);
+                guard_held_for_restart_ = guardHeld;
+                if (!guardHeld) {
+                    MW_show_log("[WARN] " + tr("Kill switch could not engage — traffic is NOT held across this restart"));
+                }
                 profile_stop(false, false, true);
                 mu_stopping.lock();
                 mu_stopping.unlock();

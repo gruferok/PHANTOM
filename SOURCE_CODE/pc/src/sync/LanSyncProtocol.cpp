@@ -214,12 +214,20 @@ namespace LanSync {
     }
 
     std::string GeneratePairingCode() {
+        // Six digits straight from std::random_device, with rejection sampling
+        // to avoid modulo bias. No PRNG in between: an mt19937 seeded with one
+        // 32-bit word is predictable after a single observed code (V2-220).
         std::random_device entropy;
-        std::mt19937 generator(entropy());
-        std::uniform_int_distribution<int> digit(0, 9);
+        const unsigned limit = (entropy.max() / 10u) * 10u;
+        auto nextDigit = [&entropy, limit]() {
+            for (;;) {
+                const unsigned v = entropy();
+                if (v < limit) return static_cast<int>(v % 10u);
+            }
+        };
         std::string code;
         code.reserve(6);
-        for (int i = 0; i < 6; ++i) code.push_back(static_cast<char>('0' + digit(generator)));
+        for (int i = 0; i < 6; ++i) code.push_back(static_cast<char>('0' + nextDigit()));
         return code;
     }
 

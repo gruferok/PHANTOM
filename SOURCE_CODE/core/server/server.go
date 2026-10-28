@@ -83,6 +83,37 @@ func setBoxInstance(box *boxbox.Box, cancel context.CancelFunc) {
 	boxInstance, instanceCancel = box, cancel
 }
 
+// gracefulShutdown is the best-effort teardown for the abrupt exit paths: an
+// IPC drop, the parent dying and a watchdog panic all end in log.Fatal or
+// os.Exit, which skip every deferred call — so the undoing Stop() would do
+// (system DNS, the extra process, the box, Xray sidecars) has to run here
+// explicitly (V2-101 / X-H2). No lifecycleMu: the process is on its way out and
+// must not deadlock against a handler that is mid-Start; sync.Once keeps the
+// pieces from running twice when several exit paths race.
+var shutdownOnce sync.Once
+
+func gracefulShutdown() {
+	shutdownOnce.Do(func() {
+		box, cancel := currentInstance()
+		if needUnsetDNS && box != nil {
+			needUnsetDNS = false
+			if err := sys.SetSystemDNS("Empty", box.Network().InterfaceMonitor()); err != nil {
+				log.Println("Failed to unset system DNS:", err)
+			}
+		}
+		if box != nil {
+			setBoxInstance(nil, nil)
+			box.CloseWithTimeout(cancel, time.Second*2, log.Println, true)
+		}
+		if extraProcess != nil {
+			extraProcess.Stop()
+			extraProcess = nil
+		}
+		closeXray()
+		resetSwapState()
+	})
+}
+
 // v2: hot swap — returns the entry for a generation, creating it if this is the
 // first thing that generation publishes. Callers hold stateMu.
 func xrayGenerationLocked(generation int) *xrayGeneration {
