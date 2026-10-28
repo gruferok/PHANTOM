@@ -100,7 +100,13 @@ func RunCore() {
 		}
 		if runtime.GOOS == "windows" {
 			state, err := parent.Wait()
-			log.Fatalln("parent exited:", state, err)
+			// Wait returns when the parent is gone, which is the expected way
+			// out of this goroutine; err is nil for a normal exit and would
+			// only add a confusing "<nil>" to the last log line.
+			if err != nil {
+				log.Fatalln("parent exited:", state, err)
+			}
+			log.Fatalln("parent exited:", state)
 		} else {
 			for {
 				time.Sleep(time.Second * 10)

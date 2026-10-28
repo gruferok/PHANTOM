@@ -57,9 +57,17 @@ namespace Subscription {
     SingBoxSubType getSingBoxSubType(const QJsonDocument &doc) {
         if (doc.isObject()) {
             auto obj = doc.object();
-            bool hasInbound = obj.contains("inbounds");
-            bool hasOutbound = obj.contains("outbounds") || obj.contains("endpoints");
-            // if (hasInbound && hasOutbound) return SingBoxSubType::fullConfig;
+            // A full config is only a full config when it carries inbounds to
+            // run: this branch was commented out at some point, and every full
+            // sing-box config since has been misread as an outbounds-only
+            // subscription - the inbounds, routes and DNS the author wrote were
+            // silently dropped on import. An explicitly empty `inbounds: []`
+            // does not count: that is a subscription carrying outbounds, not a
+            // runnable config.
+            const auto inbounds = obj.value("inbounds").toArray();
+            const bool hasInbound = !inbounds.isEmpty();
+            const bool hasOutbound = obj.contains("outbounds") || obj.contains("endpoints");
+            if (hasInbound && hasOutbound) return SingBoxSubType::fullConfig;
             if (hasOutbound) return SingBoxSubType::outboundInJson;
             if (obj.contains("type")) return SingBoxSubType::outboundObject;
             return SingBoxSubType::invalid;
@@ -794,7 +802,13 @@ namespace Subscription {
                                            QObject::tr("url detected"),
                                            QObject::tr("%1\nHow to update?").arg(content),
                                            items, 0, false, &ok);
-            if (!ok) return;
+            if (!ok) {
+                // The caller's finish must run on this path too: callers use it
+                // to drop their "an update is in flight" flag, and a flag left
+                // standing locks every later update out of the UI for good.
+                if (finish != nullptr) finish();
+                return;
+            }
             switch (items.indexOf(a)) {
                 case 1: createNewGroup = true;
                 case 0: asURL = true; break;
@@ -811,9 +825,18 @@ namespace Subscription {
                 gid = group->id;
                 MW_dialog_message(MwMessage::SubscriptionNewGroup, {});
             }
+            // `finish` drops the caller's "update in flight" flag, and callers
+            // are locked out for as long as it stands. Run it from a destructor
+            // so it happens even if the update itself blows up halfway through,
+            // not only on the path where everything below succeeds.
+            struct RunFinish {
+                const std::function<void()> &f;
+                ~RunFinish() {
+                    if (f != nullptr) f();
+                }
+            } runFinish{finish};
             Update(str, gid, asURL, showDiff);
             emit asyncUpdateCallback(gid);
-            if (finish != nullptr) finish();
         });
     }
 

@@ -140,16 +140,31 @@ namespace Configs
             return effectiveLatency(dataManager->profilesRepo->GetProfile(id), selector, now);
         }
 
-        // Shared comparator so the plan's ordering and a post-test re-rank agree.
-        bool byLatency(int left, int right, const autoSelector *selector, qint64 now)
+        // Sorts ids by the ranking key, with the key computed once per id. The
+        // comparator this replaces looked both profiles up through the repo on
+        // every comparison - a mutex and a map hit each - so sorting a pool of
+        // tens of thousands of unranked members cost millions of them on the
+        // thread that called Start. Stability and ordering are unchanged: ties
+        // keep their input order, exactly what the old stable_sort did.
+        void sortIdsByLatency(QList<int> &ids, const autoSelector *selector, qint64 now)
         {
-            const int leftLatency = effectiveLatencyOf(left, selector, now);
-            const int rightLatency = effectiveLatencyOf(right, selector, now);
-            const int leftRank = latencyRank(leftLatency);
-            const int rightRank = latencyRank(rightLatency);
-            if (leftRank != rightRank) return leftRank < rightRank;
-            if (leftRank == 0) return leftLatency < rightLatency;
-            return false;
+            struct Ranked {
+                int id;
+                int rank;
+                int latency;
+            };
+            QList<Ranked> ranked;
+            ranked.reserve(ids.size());
+            for (int id : ids) {
+                const int latency = effectiveLatencyOf(id, selector, now);
+                ranked.append({id, latencyRank(latency), latency});
+            }
+            std::stable_sort(ranked.begin(), ranked.end(), [](const Ranked &l, const Ranked &r) {
+                if (l.rank != r.rank) return l.rank < r.rank;
+                return l.rank == 0 && l.latency < r.latency;
+            });
+            ids.clear();
+            for (const auto &r : ranked) ids << r.id;
         }
 
         QList<int> eligibleMembers(const std::shared_ptr<Profile> &ent,
@@ -220,8 +235,7 @@ namespace Configs
             for (int id : members) {
                 if (!placed.contains(id)) newcomers << id;
             }
-            std::stable_sort(newcomers.begin(), newcomers.end(),
-                             [selector, now](int left, int right) { return byLatency(left, right, selector, now); });
+            sortIdsByLatency(newcomers, selector, now);
             ordered << newcomers;
             return ordered;
         }
@@ -334,8 +348,7 @@ namespace Configs
         // A fresh measurement supersedes the old ranking, so order purely by
         // latency here rather than preserving the previous pool.
         const auto now = QDateTime::currentSecsSinceEpoch();
-        std::stable_sort(members.begin(), members.end(),
-                         [selector, now](int left, int right) { return byLatency(left, right, selector, now); });
+        sortIdsByLatency(members, selector, now);
         if (members.size() > selector->poolCap) members = members.mid(0, selector->poolCap);
 
         selector->pool = members;

@@ -1,20 +1,15 @@
 #pragma once
 
 #include "include/database/entities/SubIdentity.h" // HeaderPair
+#include "include/testing/ServiceVerdict.h"
 
 #include <QList>
 #include <QString>
 
 namespace Configs {
-    // What a probe concluded about one outbound.
-    namespace Verdict {
-        // These strings cross the RPC boundary to the core and back, so they are
-        // part of the contract with core/server/test_utils/service_test_utils.go.
-        inline constexpr auto Ok = "ok";
-        inline constexpr auto RegionBlocked = "region_blocked";
-        inline constexpr auto Unreachable = "unreachable";
-        inline constexpr auto Unknown = "unknown";
-    } // namespace Verdict
+    // What a probe concluded about one outbound. The verdict strings themselves
+    // live in ServiceVerdict.h, Qt-free, so the survival rule and its test can
+    // read them too.
 
     namespace RuleMatch {
         inline constexpr auto BodyContains = "body_contains";

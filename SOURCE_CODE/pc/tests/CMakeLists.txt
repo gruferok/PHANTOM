@@ -45,3 +45,23 @@ add_executable(LanSyncProtocolTest
 )
 target_include_directories(LanSyncProtocolTest PRIVATE ${CMAKE_SOURCE_DIR})
 add_test(NAME LanSyncProtocolTest COMMAND LanSyncProtocolTest)
+
+# A3-01 (rev/3.md): the service-check stage's survival rule — which driver
+# outcomes reject a server and which survive as undecided. Plain C++ for the
+# same reason as the two above.
+add_executable(ServiceVerdictRuleTest
+    ServiceVerdictRuleTest.cpp
+    ../src/testing/pipeline/ServiceVerdictRule.cpp
+)
+target_include_directories(ServiceVerdictRuleTest PRIVATE ${CMAKE_SOURCE_DIR})
+add_test(NAME ServiceVerdictRuleTest COMMAND ServiceVerdictRuleTest)
+
+# A3-02 (rev/3.md): local-calendar bucket arithmetic floors instead of
+# truncating toward zero. The SQL itself is executed against real SQLite by
+# tools/verify/db/bucket_expr_check.py, which compiles the same source.
+add_executable(BucketExprTest
+    BucketExprTest.cpp
+    ../src/database/BucketExpr.cpp
+)
+target_include_directories(BucketExprTest PRIVATE ${CMAKE_SOURCE_DIR})
+add_test(NAME BucketExprTest COMMAND BucketExprTest)

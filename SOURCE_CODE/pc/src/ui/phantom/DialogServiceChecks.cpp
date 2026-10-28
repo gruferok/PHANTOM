@@ -592,19 +592,18 @@ void DialogServiceChecks::testNow() {
 
     testResult_->setText(tr("Requesting..."));
 
-    // Held for the duration. HttpSend spins a nested event loop, so the dialog
-    // stays alive underneath it: a click on Delete, or a different row in the
+    // Held for the duration. A click on Delete, or a different row in the
     // list, replaces current_ while the request is in flight, and everything
     // after this point would then be reading a check that is either gone or not
     // the one being tested.
     const auto probed = current_;
+    testButton_->setEnabled(false);
 
     if (probed->browser_session) {
         // The session comes from PHANTOM's browser, which may have to be started
         // or shown for a login first - minutes, possibly, so not on this thread.
         saveBrowserSettings();
         testResult_->setText(tr("Taking the Google session from the PHANTOM browser..."));
-        testButton_->setEnabled(false);
         const auto cancel = testCancel_;
         const ServiceCheck copy = *probed;
         QPointer<DialogServiceChecks> self(this);
@@ -612,18 +611,21 @@ void DialogServiceChecks::testNow() {
             const auto resolved = BrowserSession::Resolve(copy, [cancel] { return cancel->load(); });
             runOnUiThread([self, resolved] {
                 if (self == nullptr) return;
-                self->testButton_->setEnabled(true);
-                if (resolved.cancelled) return;
+                if (resolved.cancelled) {
+                    self->testButton_->setEnabled(true);
+                    return;
+                }
                 if (!resolved.error.isEmpty()) {
+                    self->testButton_->setEnabled(true);
                     self->testResult_->setText(tr("No Google session: %1").arg(resolved.error));
                     return;
                 }
-                self->finishTest(resolved.check);
+                self->probeCheck(resolved.check);
             });
         });
         return;
     }
-    finishTest(probed);
+    probeCheck(probed);
 }
 
 void DialogServiceChecks::loadBrowserSettings() const {
@@ -657,14 +659,32 @@ void DialogServiceChecks::openBrowserForLogin() {
     });
 }
 
-void DialogServiceChecks::finishTest(const std::shared_ptr<ServiceCheck>& probed) {
-    // The check's own headers go along: they are frequently the credential the
-    // service answers on, and a preview sent without them tests a different
-    // request from the one every real run makes.
-    const auto response =
-        NetworkRequestHelper::HttpSend(probed->method, probed->url, probed->body.toUtf8(), false,
-                                       false, nullptr, probed->ResolvedHeaders());
+void DialogServiceChecks::probeCheck(const std::shared_ptr<ServiceCheck>& probed) {
+    // The request itself runs on a worker: HttpSend blocks for as long as the
+    // service takes to answer (its transfer timeout is ten seconds), and a
+    // preview that freezes the whole dialog for that long is a preview nobody
+    // can cancel. The check travels as a copy held by the lambda, so the answer
+    // is applied to the check that was probed even if the user has moved on to
+    // another row or closed the editor while it was in flight.
+    QPointer<DialogServiceChecks> self(this);
+    const ServiceCheck copy = *probed;
+    runOnNewThread([self, copy] {
+        // The check's own headers go along: they are frequently the credential
+        // the service answers on, and a preview sent without them tests a
+        // different request from the one every real run makes.
+        const auto response = NetworkRequestHelper::HttpSend(copy.method, copy.url, copy.body.toUtf8(),
+                                                             false, false, nullptr, copy.ResolvedHeaders());
+        runOnUiThread([self, copy, response] {
+            if (self == nullptr) return;
+            self->testButton_->setEnabled(true);
+            const auto held = std::make_shared<ServiceCheck>(copy);
+            self->showTestResult(held, response);
+        });
+    });
+}
 
+void DialogServiceChecks::showTestResult(const std::shared_ptr<ServiceCheck>& probed,
+                                         const Configs_network::HTTPResponse& response) {
     // An HTTP error is an answer, and for a service check it is often the answer
     // that matters - a refusal names its reason in the body of a 4xx. Treating a
     // non-empty `error` as unreachable reported those as failures and made the
