@@ -97,7 +97,14 @@ namespace Configs_sys {
                 // tray's "Restart Proxy" (stop, then Kill), a core exit with Tun
                 // merely ticked, or a "Reset" after a failed Start would all leave
                 // the machine offline until the safety timer.
-                if (Configs::dataManager->settingsRepo->started_id >= 0) NetGuard::Hold("core exited");
+                if (Configs::dataManager->settingsRepo->started_id >= 0) {
+                    // V2-301: there is nothing to abort here — the core is
+                    // already gone — but a failed engage must not be silent:
+                    // the crash window is unprotected until the restart.
+                    if (!NetGuard::Hold("core exited"))
+                        MW_show_log("[ERROR] " + QObject::tr("Traffic hold unavailable (WFP failed to engage); "
+                                                            "traffic is unprotected until the core restarts"));
+                }
 
                 MW_show_log("[Fatal] " + QObject::tr("Core exited, cleaning up..."));
 
@@ -153,7 +160,19 @@ namespace Configs_sys {
     void CoreProcess::Restart() {
         restarting = true;
         kill();
-        waitForFinished(500);
+        // V2-108: wait for the fact of exit, not a 500ms hope. If the old core
+        // is still alive, Start() silently refuses to launch a new one (Qt
+        // rejects start() on an already-running QProcess) while `started`
+        // claims a core is coming up — and the eventual exit then runs the
+        // full crash path on top of the lie.
+        if (!waitForFinished(3000) && state() != QProcess::NotRunning) {
+            // Still alive after a hard kill and 3 s: do not fake a restart.
+            // Let the crash path (traffic hold + honest cleanup + its own
+            // retry) handle the exit whenever it actually happens.
+            restarting = false;
+            started = false;
+            return;
+        }
         started = false;
         Start();
         restarting = false;

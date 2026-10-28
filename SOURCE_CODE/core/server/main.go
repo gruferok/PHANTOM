@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"os/signal"
 	"runtime"
 	runtimeDebug "runtime/debug"
 	"runtime/metrics"
@@ -65,7 +66,10 @@ func watchMemory() {
 		} else {
 			log.Printf("memory watchdog: heap profile written to %s", path)
 		}
-		panic(fmt.Sprintf("Live heap reached %d MiB after a forced GC, this is not normal", live>>20))
+		// V2-101: a panic in this goroutine is not recovered by main()'s defer
+		// and would skip the Stop cleanup; exit through the graceful path with
+		// the same code 2 the GUI uses to tell a crash from a clean stop.
+		gracefulShutdown(fmt.Sprintf("memory watchdog: live heap reached %d MiB after a forced GC, this is not normal", live>>20), 2)
 	}
 }
 
@@ -103,16 +107,18 @@ func RunCore() {
 			// Wait returns when the parent is gone, which is the expected way
 			// out of this goroutine; err is nil for a normal exit and would
 			// only add a confusing "<nil>" to the last log line.
+			// V2-101: the core is running by now, so these exits go through
+			// the graceful path (Stop cleanup) instead of a bare log.Fatalln.
 			if err != nil {
-				log.Fatalln("parent exited:", state, err)
+				gracefulShutdown(fmt.Sprintf("parent exited: %v %v", state, err), 1)
 			}
-			log.Fatalln("parent exited:", state)
+			gracefulShutdown(fmt.Sprintf("parent exited: %v", state), 1)
 		} else {
 			for {
 				time.Sleep(time.Second * 10)
 				err = parent.Signal(syscall.Signal(0))
 				if err != nil {
-					log.Fatalln("parent exited:", err)
+					gracefulShutdown(fmt.Sprintf("parent exited: %v", err), 1)
 				}
 			}
 		}
@@ -136,6 +142,19 @@ func RunCore() {
 	}
 
 	fmt.Println("Core Has Successfully Connected to PHANTOM!")
+
+	// V2-101: the desktop core runs the RPC path here, not boxmain's run(), so
+	// without this a SIGTERM would kill it with the system DNS still set. The
+	// handler stays for the whole process life; boxmain.Create's short-lived
+	// registration is unaffected (Notify fans out to every channel).
+	osSignals := make(chan os.Signal, 1)
+	signal.Notify(osSignals, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		if sig, ok := <-osSignals; ok {
+			gracefulShutdown(fmt.Sprintf("signal %v received, exiting", sig), 1)
+		}
+	}()
+
 	runDispatch(conn)
 }
 

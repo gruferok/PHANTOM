@@ -109,7 +109,11 @@ func (d *DnsManager) isIfcDNSDhcp(ifc control.Interface) (dhcp bool, err error) 
 		return false, err
 	}
 
-	key, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces\\`+guidStr, registry.QUERY_VALUE)
+	// V2-106: this is a raw string (backticks) — `\\` there is TWO literal
+	// backslashes, so the registry path used to carry doubled separators and
+	// OpenKey could never find the key. Single backslashes are correct here;
+	// see winipcfg/netsh.go for the interpreted-string form.
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\`+guidStr, registry.QUERY_VALUE)
 	if err != nil {
 		log.Println("getNameServersForInterface OpenKey:", err)
 		return false, err

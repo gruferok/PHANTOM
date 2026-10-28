@@ -9,6 +9,8 @@ exit status is the answer, so the same script serves three purposes:
     default mode) — or that it is gone (`--expect=fixed`);
   * prove that the fixes from rev/3.md are still in the code (group B,
     FIX_MARKERS — checked in both modes; red means a fix was reverted);
+  * prove the same for the V2 fix wave from rev/3_V3-fixes.md: the V2-*
+    FIX_MARKERS entries and the winipcfg build-tag count (group B);
   * run the checks that need real toolchains (group C), skipping only when the
     tool is genuinely absent from the machine.
 
@@ -420,9 +422,12 @@ FIX_MARKERS = [
     # A3-08: exported zips are pruned.
     ("A3-08", "SOURCE_CODE/mobile/service/src/main/kotlin/app/phantom/service/log/LogExporter.kt",
      r"pruneOldExports", "export pruning", 2),
-    # A3-09: no always-error parent-exit log, no dead double return.
+    # A3-09 (folded into V2-101): the parent-exit path prints no "<nil>" and
+    # now also runs the Stop cleanup before exiting.
     ("A3-09", "SOURCE_CODE/core/server/main.go",
-     r'log\.Fatalln\("parent exited:", state\)', "clean parent-exit line", 1),
+     r'gracefulShutdown\(fmt\.Sprintf\("parent exited: %v", state\), 1\)', "clean parent-exit line", 1),
+    ("A3-09", "SOURCE_CODE/core/server/main.go",
+     r'log\.Fatalln\("parent exited:", state, err\)', "<nil> parent-exit gone", 0),
     ("A3-09", "SOURCE_CODE/core/server/internal/boxdns/dns_manager_windows.go",
      r"return nil\s*\n\s*return nil", "dead double return gone", 0),
     # A3-10: an intentional kill is not logged as a crash.
@@ -431,6 +436,67 @@ FIX_MARKERS = [
     # A3-11: an empty POST body is refused instead of acknowledged.
     ("A3-11", "SOURCE_CODE/mobile/sub/src/main/kotlin/app/phantom/sub/sync/LanSyncService.kt",
      r"empty bundle", "empty push refused", 1),
+    # ------------------------------------------------------------------
+    # V2 wave (rev/3_V3-fixes.md): both H items and the cheap M/L clusters,
+    # as agreed by all five reviews in the V2/V3 convergence rounds.
+    # ------------------------------------------------------------------
+    # V2-101 (H): one graceful exit path for every fatal branch.
+    ("V2-101", "SOURCE_CODE/core/server/shutdown.go",
+     r"func gracefulShutdown\(", "graceful shutdown entrypoint exists", 1),
+    ("V2-101", "SOURCE_CODE/core/server/shutdown.go",
+     r"globalServer\.Stop\(context\.Background\(\)", "fatal paths reuse the Stop RPC teardown", 1),
+    ("V2-101", "SOURCE_CODE/core/server/dispatch.go",
+     r'log\.Fatal\("IPC connection dropped', "IPC drop is no longer a bare log.Fatal", 0),
+    ("V2-101", "SOURCE_CODE/core/server/dispatch.go",
+     r'gracefulShutdown\("IPC connection dropped, exiting", 1\)', "IPC drop runs the cleanup", 1),
+    ("V2-101", "SOURCE_CODE/core/server/main.go",
+     r'panic\(fmt\.Sprintf\("Live heap', "watchdog no longer raw-panics", 0),
+    ("V2-101", "SOURCE_CODE/core/server/main.go",
+     r"signal\.Notify\(osSignals, os\.Interrupt, syscall\.SIGTERM\)", "desktop core handles SIGTERM", 1),
+    # V2-104 (M): the sweep decision is re-checked under g.mu.
+    ("V2-104", "SOURCE_CODE/core/server/internal/xray/gate.go",
+     r"g\.active\.Load\(\) > 0 \|\| time\.Since\(time\.Unix\(0, g\.lastUse\.Load\(\)\)\) < g\.idle",
+     "combined idle re-check under the lock", 1),
+    # V2-106 (M): single backslashes in the raw registry path.
+    ("V2-106", "SOURCE_CODE/core/server/internal/boxdns/dns_manager_windows.go",
+     r"SYSTEM\\\\CurrentControlSet", "doubled separators gone from the raw string", 0),
+    ("V2-106", "SOURCE_CODE/core/server/internal/boxdns/dns_manager_windows.go",
+     r"SYSTEM\\CurrentControlSet", "raw registry path has single separators", 1),
+    # V2-108 (M): the restart waits for the fact of exit.
+    ("V2-108", "SOURCE_CODE/pc/src/sys/Process.cpp",
+     r"waitForFinished\(500\)", "500 ms hope-and-start gone", 0),
+    ("V2-108", "SOURCE_CODE/pc/src/sys/Process.cpp",
+     r"waitForFinished\(3000\)", "bounded wait for the actual exit", 1),
+    # V2-113/V2-114 (L): the gate bridge matches Xray's listen default and
+    # names the inbound in the error.
+    ("V2-113", "SOURCE_CODE/core/server/internal/xray/gate.go",
+     r'host = "127\.0\.0\.1"', "loopback-only default gone", 0),
+    ("V2-113", "SOURCE_CODE/core/server/internal/xray/gate.go",
+     r'host = "0\.0\.0\.0"', "gate bridge matches Xray's all-interfaces default", 1),
+    ("V2-114", "SOURCE_CODE/core/server/internal/xray/gate.go",
+     r'errors\.New\("xray gate: inbound without a fixed port', "anonymous gate error gone", 0),
+    ("V2-114", "SOURCE_CODE/core/server/internal/xray/gate.go",
+     r'fmt\.Errorf\("xray gate: inbound %q without a fixed port', "gate error names the inbound", 1),
+    # V2-115 (L): networksetup parsing checks its Index results.
+    ("V2-115", "SOURCE_CODE/core/server/internal/sys/set_dns_darwin.go",
+     r"end := strings\.Index\(deviceSpan", "newline Index is bound-checked", 1),
+    ("V2-115", "SOURCE_CODE/core/server/internal/sys/set_dns_darwin.go",
+     r"if start < 0", "port-name Index is bound-checked", 1),
+    # V2-206 (M): the session keeps its random bridge secret across swaps.
+    ("V2-206", "SOURCE_CODE/mobile/service/src/main/kotlin/app/phantom/service/CoreController.kt",
+     r"next\.copy\(bridgeSecret = running\.input\.bridgeSecret\)", "session secret survives a swap", 1),
+    # V2-301 (H): Hold reports engagement; the restart fails closed.
+    ("V2-301", "SOURCE_CODE/pc/include/sys/NetGuard.h",
+     r"bool Hold\(", "Hold reports whether the hold engaged", 1),
+    ("V2-301", "SOURCE_CODE/pc/src/sys/windows/NetGuard.cpp",
+     r"if \(!engage\(\)\) return false;", "engage failure propagates to the caller", 1),
+    ("V2-301", "SOURCE_CODE/pc/src/sys/NetGuard.cpp",
+     r"bool Hold\(const QString &\)", "stub matches the new signature", 1),
+    ("V2-301", "SOURCE_CODE/pc/src/ui/mainWindow/mainwindow_profile_lifecycle.cpp",
+     r"if \(!Configs_sys::NetGuard::Hold\(", "restart fails closed without the hold", 1),
+    # V2-307 (M): the updater tolerates a release asset without a suffix.
+    ("V2-307", "SOURCE_CODE/pc/src/ui/mainWindow/mainwindow_system.cpp",
+     r"spl\.size\(\) > 1", "spl[1] access is bounds-checked", 1),
 ]
 
 
@@ -443,6 +509,31 @@ def check_fix_markers(report: Report, verbose: bool) -> None:
         hits = len(re.findall(regex, path.read_text(errors="replace")))
         ok = hits == expected
         report.add("B", f"{ident} {what}", ok, f"{hits} hit(s) in {rel} (expects {expected})")
+
+
+def check_winipcfg_tags(report: Report, verbose: bool) -> None:
+    """V2-105: every winipcfg file must be windows-constrained.
+
+    15 .go files live in internal/boxdns/winipcfg; one (zwinipcfg_windows.go)
+    is constrained by its _windows.go suffix. The other 14 need an explicit
+    `//go:build windows` (four of them combined with their arch condition), or
+    `go build ./...` / `go vet ./...` fail on Linux/macOS.
+    """
+    winipcfg = ROOT / "SOURCE_CODE" / "core" / "server" / "internal" / "boxdns" / "winipcfg"
+    go_files = sorted(p.name for p in winipcfg.glob("*.go"))
+    untagged = []
+    for name in go_files:
+        if name.endswith("_windows.go"):
+            continue
+        head = (winipcfg / name).read_text(errors="replace").splitlines()
+        first = next((ln for ln in head if ln.strip()), "")
+        if not (first.startswith("//go:build") and "windows" in first):
+            untagged.append(name)
+    ok = len(go_files) == 15 and not untagged
+    detail = f"{len(go_files) - len(untagged) - 1}/14 tagged" if len(go_files) == 15 else f"{len(go_files)} files"
+    if untagged:
+        detail += f", missing: {', '.join(untagged)}"
+    report.add("B", "V2-105 winipcfg files are windows-constrained", ok, detail)
 
 
 # --------------------------------------------------------------------------
@@ -702,6 +793,7 @@ def main() -> int:
         check_markers(report, args.verbose, args.expect)
         check_generated_go(report, args.verbose, args.expect)
         check_fix_markers(report, args.verbose)
+        check_winipcfg_tags(report, args.verbose)
     if args.only in (None, "C"):
         check_plain_cpp(report, args.verbose)
         check_bucket_expr_sqlite(report, args.verbose)

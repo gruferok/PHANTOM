@@ -90,7 +90,12 @@ class CoreController(
             e.message ?: e.toString()
         }
         if (swapError == null) {
-            current = Session(serverId, running.autoModeId, next, generation)
+            // V2-206: `next` is a raw gen() input whose bridgeSecret is the
+            // "phantom" default; the session must keep the random secret the
+            // running bridge actually uses, or the next swapProbe reuses the
+            // default against a bridge started with the real one.
+            current = Session(serverId, running.autoModeId,
+                              next.copy(bridgeSecret = running.input.bridgeSecret), generation)
             mutable.value = VpnState.Running(serverId, running.autoModeId)
             events("switched to $serverId ($reason)")
             Result.success(Unit)

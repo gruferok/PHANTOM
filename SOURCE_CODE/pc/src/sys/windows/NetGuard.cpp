@@ -256,16 +256,22 @@ namespace Configs_sys::NetGuard {
         return g_held;
     }
 
-    void Hold(const QString &reason) {
-        if (!Enabled()) return;
+    bool Hold(const QString &reason) {
+        // A disabled hold is a user choice, not a failure: the restart may
+        // proceed (and IsHeld() stays false for it).
+        if (!Enabled()) return true;
         std::lock_guard<std::mutex> lock(g_mu);
-        if (g_held) return;
-        if (!engage()) return;
+        if (g_held) return true;
+        // V2-301: the caller must see that the block did NOT engage, or a
+        // restart would open a direct-traffic window while the GUI believes
+        // the machine is held.
+        if (!engage()) return false;
         g_held = true;
         g_heldAtMs = QDateTime::currentMSecsSinceEpoch();
         const quint64 seq = ++g_holdSeq;
         log(QString("[guard] traffic held (%1)").arg(reason));
         armSafetyTimer(seq, Configs::dataManager->settingsRepo->guard_hold_timeout_sec);
+        return true;
     }
 
     void Release(const QString &reason) {
