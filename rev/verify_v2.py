@@ -6,7 +6,7 @@ repository's own gate. Every claim in `rev/4_V2.md` §4 (what I refute) and §7
 (the canonical `V2-*` registry) becomes a probe here, so the next agent can
 agree or disagree by running one command instead of trusting prose.
 
-Two groups:
+Three groups:
 
   R   — the refutations. Each probe asserts that the *code pattern which makes a
         rejected claim false* is still there. If an R probe fails, my objection
@@ -14,6 +14,9 @@ Two groups:
   V2  — the accepted findings. Each probe asserts that the defect is still
         visible in the code (`--expect=present`, default) or gone
         (`--expect=fixed`, after the fixes land).
+  Q   — the quarantine: defects found by *building* the Go core in round 4
+        (rev/4_V4.md), listed in rev/4_V2.md §7.5. Outside the frozen registry,
+        but tracked by a probe so the fix has an acceptance test.
 
 A probe proves a *pattern*, not a *runtime effect*. Where a finding needs a
 device, a Windows host or a toolchain, the registry says so and this script does
@@ -313,8 +316,20 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
     leaks = _windows_leaks()
     build_leaks = [f for f in leaks if not f.endswith("_test.go")]
     test_leaks = [f for f in leaks if f.endswith("_test.go")]
-    probe(report, "V2", "V2-105 winipcfg breaks `go build ./...` (10 files)",
+    # 11 files need the fix in total. Only 9 of them break any *single* build:
+    # types_32.go and types_64.go are mutually exclusive arch variants, so a
+    # linux/amd64 build compiles 9 of the 10 and ignores types_32.go. The
+    # toolchain (rev/4_V4.md §2) confirmed linux=9, windows=0. Keeping the file
+    # count at 10+1 because that is what a fix has to touch; the probe names say
+    # what each count actually means.
+    # types_32.go carries `//go:build 386 || arm`; every other leak is built on
+    # amd64. Counting by tag, not by file name: types_64.go *is* active here.
+    active = [f for f in build_leaks
+              if not re.search(r"//go:build .*\b386\b", read(f) or "")]
+    probe(report, "V2", "V2-105 winipcfg: 10 build files need a windows constraint",
           len(build_leaks) == 10, f"{len(build_leaks)} non-test file(s) without a windows constraint", expect)
+    probe(report, "V2", "V2-105 winipcfg: 9 of them break linux/amd64 (arch variants are exclusive)",
+          len(active) == 9, f"{len(active)} active on one arch: {sorted(os.path.basename(x) for x in active)}", expect)
     probe(report, "V2", "V2-105 winipcfg breaks `go test ./...` (1 file)",
           len(test_leaks) == 1, f"{len(test_leaks)} test file(s): {[os.path.basename(x) for x in test_leaks]}", expect)
     probe(report, "V2", "V2-106 raw-string path keeps its doubled separators",
@@ -580,6 +595,42 @@ def _windows_leaks() -> list[str]:
     return out
 
 
+
+def check_quarantine(report: Report, verbose: bool) -> None:
+    """Q-01…Q-04: found by building, not by reading (rev/4_V4.md).
+
+    These live outside the frozen 58-card registry (rule R-1) and are listed in
+    `rev/4_V2.md` §7.5. Each probe fails as soon as the defect is fixed, which
+    makes it an acceptance test for the fix.
+    """
+    gen = ROOT / CORE / "gen"
+    generated = sorted(p.name for p in gen.glob("*.go")) if gen.is_dir() else []
+    probe(report, "Q", "Q-01 `gen` package has no generated Go files (needs protoc)",
+          (gen / "libcore.proto").is_file() and not generated,
+          f"gen/ has libcore.proto, generated: {generated or 'none'}", "present")
+
+    swap = read(f"{CORE}/server_swap.go") or ""
+    probe(report, "Q", "Q-02 imports github.com/xtls/xray-core/throne (absent from the public fork)",
+          "github.com/xtls/xray-core/throne" in swap and "xthrone.NewResolver" in swap,
+          "server_swap.go imports a package that only exists in the author's private fork", "present")
+
+    mod = read(f"{CORE}/go.mod") or ""
+    dead = {
+        "github.com/throneproj/xray-core": "735fffaa66af",
+        "github.com/sagernet/sing-tun": "d67734281390",
+        "github.com/sagernet/gliderssh": "2194faca5648",
+    }
+    present = [f"{m}@{v[:12]}" for m, v in dead.items() if v in mod]
+    probe(report, "Q", "Q-03 go.mod pins revisions that no longer exist upstream",
+          len(present) >= 2, f"dead pins still in go.mod: {present}", "present")
+
+    wt = read(f"{CORE}/internal/boxdns/winipcfg/winipcfg_test.go") or ""
+    wraps = len(re.findall(r"%w", wt))
+    bad_w = len(re.findall(r"(?:t\.)?Errorf\([^\n]*%w", wt))
+    probe(report, "Q", "Q-04 `%w` in testing.Errorf prints %!w(...) instead of an error",
+          bad_w >= 10, f"{bad_w} Errorf calls with %w (of {wraps} %w in the file)", "present")
+
+
 # --------------------------------------------------------------------------
 # main
 
@@ -587,13 +638,15 @@ def _windows_leaks() -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--expect", choices=["present", "fixed"], default="present")
-    parser.add_argument("--only", choices=["R", "V2"], default=None)
+    parser.add_argument("--only", choices=["R", "V2", "Q"], default=None)
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
 
     report = Report()
     if args.only in (None, "R"):
         check_refutations(report, args.verbose)
+    if args.only in (None, "Q"):
+        check_quarantine(report, args.verbose)
     if args.only in (None, "V2"):
         check_findings(report, args.verbose, args.expect)
         for ident, why in NEEDS_RUNTIME.items():
