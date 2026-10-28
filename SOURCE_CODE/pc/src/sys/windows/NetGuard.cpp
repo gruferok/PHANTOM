@@ -256,16 +256,20 @@ namespace Configs_sys::NetGuard {
         return g_held;
     }
 
-    void Hold(const QString &reason) {
-        if (!Enabled()) return;
+    bool Hold(const QString &reason) {
+        if (!Enabled()) return true;   // nothing was asked for
         std::lock_guard<std::mutex> lock(g_mu);
-        if (g_held) return;
-        if (!engage()) return;
+        if (g_held) return true;       // already held: idempotent
+        // v3 (V2-301): engage() logs why it failed. Returning false here is the
+        // whole point - the caller has to decide what to do with a restart that
+        // would otherwise run with every application talking to the internet.
+        if (!engage()) return false;
         g_held = true;
         g_heldAtMs = QDateTime::currentMSecsSinceEpoch();
         const quint64 seq = ++g_holdSeq;
         log(QString("[guard] traffic held (%1)").arg(reason));
         armSafetyTimer(seq, Configs::dataManager->settingsRepo->guard_hold_timeout_sec);
+        return true;
     }
 
     void Release(const QString &reason) {

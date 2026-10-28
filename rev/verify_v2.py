@@ -51,10 +51,28 @@ NEEDS_RUNTIME = {
     "V2-208": "global Xray protector — needs a device",
     "V2-209": "sync.Once error swallow — needs a device",
     "V2-210": "retire timers accumulate — needs a device",
-    "V2-301": "NetGuard fail-open — needs Windows + WFP",
+    "V2-301": "code fixed in tree (88d); the block itself still needs Windows + WFP",
     "V2-106": "registry path — static only; effect needs Windows",
     "V2-113": "gate listen default — needs an Xray config with LAN inbound",
 }
+
+# Cards the leader has already fixed in *this* tree. Kept here so one command
+# stays honest across the review -> fix transition: in `present` mode these
+# probes must report the defect as gone, everything else as still there. When a
+# fix lands, add its ID here in the same commit — the probe is the receipt.
+FIXED_IN_TREE = {
+    "V2-301": "NetGuard::Hold returns bool; a refused hold cancels the automatic restart",
+}
+
+
+def _flip(name: str, expect: str) -> str:
+    """In `present` mode a fixed card is expected to be *absent*."""
+    if expect != "present":
+        return expect
+    for ident in FIXED_IN_TREE:
+        if name.startswith(ident):
+            return "fixed"
+    return expect
 
 
 @dataclass
@@ -106,6 +124,7 @@ def probe_count(report: Report, group: str, name: str, rel: str, pattern: str,
     "must be >= 1" (the marker of a fix), which is the same convention as
     tools/verify/run_all.py so one mental model covers both scripts.
     """
+    expect = _flip(name, expect)
     got = count(rel, pattern)
     if got < 0:
         report.add(group, name, False, f"{rel} does not exist")
@@ -121,6 +140,7 @@ def probe_count(report: Report, group: str, name: str, rel: str, pattern: str,
 
 def probe(report: Report, group: str, name: str, ok: bool, detail: str, expect: str = "present") -> None:
     """Boolean probe whose truth value *is* the finding (or the refutation)."""
+    expect = _flip(name, expect)
     report.add(group, name, ok if expect == "present" else not ok, detail)
 
 
@@ -426,6 +446,20 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
           "no updater in PC_CLEAN_BUILD", expect)
     P("V2-404 README says Go 1.22 while go.mod says 1.26", "README.md", r"Go 1\.22", 3)
 
+    # --- V2-301 fix (leader, round 3): the guard must be able to refuse
+    ng_h = read(f"{PC}/include/sys/NetGuard.h") or ""
+    probe(report, "V2", "V2-301 Hold still returns void (caller cannot see a refusal)",
+          "void Hold(const QString &reason);" in ng_h,
+          "header signature", expect)
+    probe(report, "V2", "V2-301 core-exit path restarts without checking the hold",
+          re.search(r'started_id >= 0\) NetGuard::Hold\("core exited"\);',
+                    read(f"{PC}/src/sys/Process.cpp") or "") is not None,
+          "unguarded restart in stateChanged(NotRunning)", expect)
+    # Phrased as the defect: *no* fail-closed branch after a refused hold.
+    probe(report, "V2", "V2-301 no fail-closed branch after a refused hold",
+          "automatic restart refused" not in (read(f"{PC}/src/sys/Process.cpp") or ""),
+          "setTimeout(Restart) runs whatever the guard returned", expect)
+
     # --- round 2: re-graded cards and the absorbed A5-N11
     red = read(f"{MOB}/service/src/main/kotlin/app/phantom/service/log/Redactor.kt") or ""
     probe(report, "V2", "V2-216 Redactor has no rule for key/URI-password secrets",
@@ -580,6 +614,8 @@ def main() -> int:
         f"{len(failed)} failed, {len(report.skipped())} skipped "
         f"(expect={args.expect})"
     )
+    if FIXED_IN_TREE:
+        print("fixed in tree: " + ", ".join(sorted(FIXED_IN_TREE)))
     if failed:
         print("\nFAIL means the consensus document and the code disagree. "
               "Re-open the matching V2-* card or the matching R objection; do not edit the probe first.")
