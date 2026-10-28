@@ -65,6 +65,11 @@ NEEDS_RUNTIME = {
 # fix lands, add its ID here in the same commit — the probe is the receipt.
 FIXED_IN_TREE = {
     "V2-301": "NetGuard::Hold returns bool; a refused hold cancels the automatic restart",
+    "Q-05": "runUrlTests declaration and definition agree again",
+    "Q-06": "pipeline_request_stop is no longer static",
+    "Q-07": "%1 is back inside the string literal in edit_chain.cpp",
+    "Q-08": "mainwindow_chain.cpp includes mainwindow.h, not the interface header",
+    "Q-10": "probeTargetOnce no longer reads `cancelled` off a URLTestResp",
 }
 
 
@@ -73,7 +78,8 @@ def _flip(name: str, expect: str) -> str:
     if expect != "present":
         return expect
     for ident in FIXED_IN_TREE:
-        if name.startswith(ident):
+        # exact id, so "Q-05" does not also flip "Q-05-REFUTED"
+        if re.match(re.escape(ident) + r"(?![\w-])", name):
             return "fixed"
     return expect
 
@@ -623,6 +629,63 @@ def check_quarantine(report: Report, verbose: bool) -> None:
     present = [f"{m}@{v[:12]}" for m, v in dead.items() if v in mod]
     probe(report, "Q", "Q-03 go.mod pins revisions that no longer exist upstream",
           len(present) >= 2, f"dead pins still in go.mod: {present}", "present")
+
+    # --- Q-05…Q-10: found by compiling the desktop client (rev/4_V5.md) ----
+    # A .ui form using the legacy class name "Line" is NOT a defect: uic maps it
+    # onto QFrame itself. This probe pins that down so it is not re-reported.
+    uis = _walk(PC, ".ui")
+    line_users = [p for p in uis if 'class="Line"' in (read(p) or "")]
+    probe(report, "Q", "Q-05-REFUTED `Line` in a form is a uic-supported QFrame alias",
+          len(line_users) == 2 and not any("class Line" in (read(f) or "")
+                                           for f in _walk(PC, ".h")),
+          "uic maps Line->QFrame (customwidgetsinfo.cpp:166); the forms are fine", "present")
+
+    thr = read(f"{PC}/include/ui/mainWindow/TestRunner.h") or ""
+    trc = read(f"{PC}/src/ui/mainWindow/TestRunner.cpp") or ""
+    definitions = re.findall(r"void TestRunner::runUrlTests\((.{0,400}?)\)\s*\{", trc, re.S)
+    probe(report, "Q", "Q-05 runUrlTests: definition is one parameter short",
+          "bool allowAutoClear = true);" in thr and len(definitions) == 1
+          and "allowAutoClear" not in definitions[0],
+          f"header declares allowAutoClear; definition takes {len(definitions)} form(s)", "present")
+
+    mwh = read(f"{PC}/include/ui/mainwindow.h") or ""
+    mwp = read(f"{PC}/src/ui/mainWindow/mainwindow_pipeline.cpp") or ""
+    body = re.search(r"bool MainWindow::pipeline_request_stop\(\) \{([\s\S]{0,400}?)\n\}", mwp)
+    probe(report, "Q", "Q-06 static pipeline_request_stop touches the non-static testRunner",
+          "static bool pipeline_request_stop();" in mwh and body is not None
+          and "testRunner" in body.group(1),
+          "declared static, body dereferences a member", "present")
+
+    ec = read(f"{PC}/src/ui/profile/edit_chain.cpp") or ""
+    probe(report, "Q", 'Q-07 `"Nothing in "%1"` - %1 escaped the string literal',
+          re.search(r'tr\("Nothing in "%1"', ec) is not None,
+          "string literal % int: will not compile and the text lost its placeholder", "present")
+
+    chain = read(f"{PC}/src/ui/mainWindow/mainwindow_chain.cpp") or ""
+    iface = read(f"{PC}/include/ui/mainwindow_interface.h") or ""
+    probe(report, "Q", "Q-08 chain.cpp takes the interface header and loses testRunner",
+          "mainwindow_interface.h" in chain and "MW_INTERFACE" in iface and "testRunner" in chain,
+          "MW_INTERFACE hides mainwindow.h's private section, chain.cpp needs it", "present")
+
+    proto = read(f"{CORE}/gen/libcore.proto") or ""
+    urlresp = re.search(r"message URLTestResp \{([^}]*)\}", proto)
+    # `Test` returns TestResp{repeated URLTestResp}; `cancelled` exists only on
+    # SpeedTestResult, so the same expression is legal in the speed-test path.
+    once = re.search(r"bool TestRunner::probeTargetOnce\([\s\S]*?\n\}", trc)
+    once_body = once.group(0) if once else ""
+    probe(report, "Q", "Q-10 probeTargetOnce reads `cancelled` off a URLTestResp",
+          "res.cancelled.value()" in once_body and urlresp is not None
+          and "cancelled" not in urlresp.group(1)
+          and "optional bool cancelled" in proto,
+          "URLTestResp has "
+          + (str(len(re.findall(r"optional ", urlresp.group(1)))) if urlresp else "?")
+          + " fields, none of them `cancelled`", "present")
+
+    srscall = [f for f in _walk(PC, ".cpp") if "#include <srslist.h>" in (read(f) or "")]
+    probe(report, "Q", "Q-09 srslist.h is included but absent from the repository",
+          len(srscall) == 3 and not any(Path(f).name.startswith("srslist")
+                                        for f in _walk(PC, ".h") + _walk(PC, ".hpp")),
+          f"{len(srscall)} translation units include it; fetched from an unpinned URL", "present")
 
     wt = read(f"{CORE}/internal/boxdns/winipcfg/winipcfg_test.go") or ""
     wraps = len(re.findall(r"%w", wt))
