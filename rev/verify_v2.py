@@ -307,6 +307,10 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
       r"signal\.Notify\(osSignals, os\.Interrupt, syscall\.SIGTERM, syscall\.SIGHUP\)", 1)
     P("V2-108 Restart waits only 500 ms", f"{PC}/src/sys/Process.cpp",
       r"waitForFinished\(500\)", 1)
+    probe(report, "V2", "V2-108 Restart clears `started` before Start(), so Qt refuses a live core",
+          re.search(r"waitForFinished\(500\);\s*\n\s*started = false;\s*\n\s*Start\(\);",
+                    read(f"{PC}/src/sys/Process.cpp") or "") is not None,
+          "started = false -> Start() -> QProcess::start on a running process", expect)
     P("V2-109 a fresh http.Transport per CDP call", f"{CORE}/internal/browsercdp/browsercdp.go",
       r"client := &http\.Client\{Transport: &http\.Transport\{Proxy: nil\}\}", 1)
     P("V2-110 Sprintf over a user-supplied argument", f"{CORE}/server.go",
@@ -448,7 +452,7 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
           and re.search(r"runOnUiThread\(\[=, this\] \{\s*ui->data_view->setHtml\(html\);", mv) is not None,
           "QMutexLocker in buildHtml + runOnUiThread for setHtml", expect)
     lsp = read(f"{PC}/src/sync/LanSyncProtocol.cpp") or ""
-    probe(report, "V2", "V-L06/A5-N11 pairing code comes from mt19937(random_device())",
+    probe(report, "V2", "V2-220 pairing code comes from mt19937(random_device()), not a CSPRNG",
           "std::mt19937 generator(entropy())" in lsp,
           "32-bit seed, no CSPRNG -> deterministic on MinGW builds", expect)
     probe(report, "V2", "V-L06 IsAuthorized skips the code while the window is open",
