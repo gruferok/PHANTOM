@@ -311,6 +311,10 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
           re.search(r"waitForFinished\(500\);\s*\n\s*started = false;\s*\n\s*Start\(\);",
                     read(f"{PC}/src/sys/Process.cpp") or "") is not None,
           "started = false -> Start() -> QProcess::start on a running process", expect)
+    probe(report, "V2", "V2-108 rate limit drops the guard and returns without a restart",
+          re.search(r'Core exits too frequently[^\n]*\n\s*[^\n]*\n(?:\s*//[^\n]*\n)*\s*NetGuard::Release'
+                    r'[^\n]*\n\s*return;', read(f"{PC}/src/sys/Process.cpp") or "") is not None,
+          "MW_show_log('too frequently') -> NetGuard::Release -> return (:98-103)", expect)
     P("V2-109 a fresh http.Transport per CDP call", f"{CORE}/internal/browsercdp/browsercdp.go",
       r"client := &http\.Client\{Transport: &http\.Transport\{Proxy: nil\}\}", 1)
     P("V2-110 Sprintf over a user-supplied argument", f"{CORE}/server.go",
