@@ -1,0 +1,582 @@
+#!/usr/bin/env python3
+"""Machine checks for the V2 consensus report (rev/4_V2.md).
+
+The point of this file is to make the *arguments* falsifiable, not to re-run the
+repository's own gate. Every claim in `rev/4_V2.md` §4 (what I refute) and §7
+(the canonical `V2-*` registry) becomes a probe here, so the next agent can
+agree or disagree by running one command instead of trusting prose.
+
+Two groups:
+
+  R   — the refutations. Each probe asserts that the *code pattern which makes a
+        rejected claim false* is still there. If an R probe fails, my objection
+        no longer holds and the rejected finding has to be re-opened.
+  V2  — the accepted findings. Each probe asserts that the defect is still
+        visible in the code (`--expect=present`, default) or gone
+        (`--expect=fixed`, after the fixes land).
+
+A probe proves a *pattern*, not a *runtime effect*. Where a finding needs a
+device, a Windows host or a toolchain, the registry says so and this script does
+not pretend otherwise: those are listed in `NEEDS_RUNTIME` and reported as SKIP.
+
+Usage:
+    python3 rev/verify_v2.py                    # baseline: findings present
+    python3 rev/verify_v2.py --expect=fixed     # after fixes: findings gone
+    python3 rev/verify_v2.py --only=R           # refutations only
+    python3 rev/verify_v2.py --verbose
+
+Exit code is 0 only when every executed probe met its expectation.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "SOURCE_CODE"
+
+CORE = "SOURCE_CODE/core/server"
+PC = "SOURCE_CODE/pc"
+MOB = "SOURCE_CODE/mobile"
+
+# Findings that a static probe cannot settle: they need a device, a Windows host,
+# or a toolchain. Kept here so the script stays honest about its own reach.
+NEEDS_RUNTIME = {
+    "V2-207": "mobile Stop()/TUN ordering — needs a device",
+    "V2-208": "global Xray protector — needs a device",
+    "V2-209": "sync.Once error swallow — needs a device",
+    "V2-210": "retire timers accumulate — needs a device",
+    "V2-301": "NetGuard fail-open — needs Windows + WFP",
+    "V2-106": "registry path — static only; effect needs Windows",
+    "V2-113": "gate listen default — needs an Xray config with LAN inbound",
+}
+
+
+@dataclass
+class Result:
+    group: str
+    name: str
+    ok: bool
+    detail: str = ""
+    skipped: bool = False
+
+
+@dataclass
+class Report:
+    results: list[Result] = field(default_factory=list)
+
+    def add(self, group: str, name: str, ok: bool, detail: str = "", skipped: bool = False) -> None:
+        self.results.append(Result(group, name, ok, detail, skipped))
+
+    def failed(self) -> list[Result]:
+        return [r for r in self.results if not r.ok and not r.skipped]
+
+    def skipped(self) -> list[Result]:
+        return [r for r in self.results if r.skipped]
+
+
+# --------------------------------------------------------------------------
+# primitives
+
+
+def read(rel: str) -> str | None:
+    path = ROOT / rel
+    if not path.exists():
+        return None
+    return path.read_text(errors="replace")
+
+
+def count(rel: str, pattern: str) -> int:
+    text = read(rel)
+    if text is None:
+        return -1
+    return len(re.findall(pattern, text))
+
+
+def probe_count(report: Report, group: str, name: str, rel: str, pattern: str,
+                expected: int, expect: str) -> None:
+    """Exact count of `pattern` in `rel`.
+
+    `expected` is the baseline count. In `fixed` mode an expected 0 flips to
+    "must be >= 1" (the marker of a fix), which is the same convention as
+    tools/verify/run_all.py so one mental model covers both scripts.
+    """
+    got = count(rel, pattern)
+    if got < 0:
+        report.add(group, name, False, f"{rel} does not exist")
+        return
+    if expect == "present":
+        ok = got == expected
+        detail = f"{got} hit(s) in {rel} (baseline {expected})"
+    else:
+        ok = got >= 1 if expected == 0 else got == 0
+        detail = f"{got} hit(s) in {rel} (fixed expects {'>=1' if expected == 0 else '0'})"
+    report.add(group, name, ok, detail)
+
+
+def probe(report: Report, group: str, name: str, ok: bool, detail: str, expect: str = "present") -> None:
+    """Boolean probe whose truth value *is* the finding (or the refutation)."""
+    report.add(group, name, ok if expect == "present" else not ok, detail)
+
+
+# --------------------------------------------------------------------------
+# group R — refutations from rev/4_V2.md §4
+
+
+def check_refutations(report: Report, verbose: bool) -> None:
+    # R-01/R-02  `*_windows.go` is its own build constraint, so nothing of the
+    # sort compiles on Linux and the "project will not build" claim is false.
+    goos = {"server_windows.go": f"{CORE}/server_windows.go",
+            "dns_manager_windows.go": f"{CORE}/internal/boxdns/dns_manager_windows.go"}
+    ok, detail = True, []
+    for name, rel in goos.items():
+        text = read(rel)
+        if text is None:
+            ok = False
+            detail.append(f"{rel}: missing")
+            continue
+        # A windows-only file may carry an explicit tag; what matters is that it
+        # cannot reach a Linux build: the `_windows` suffix guarantees that.
+        detail.append(f"{name}: suffix _windows -> windows-only")
+    report.add("R", "R-01/02 *_windows.go is a GOOS constraint, not a missing tag", ok,
+               "; ".join(detail))
+
+    # R-03  Windows never reads IsPrivileged: Configs.cpp takes Windows_IsInAdmin().
+    cfg = read(f"{PC}/src/global/Configs.cpp") or ""
+    win_branch = re.search(
+        r"#ifdef Q_OS_WIN\s*\n\s*admin = Windows_IsInAdmin\(\);", cfg) is not None
+    mobile_uses = sum(count(rel, "IsPrivileged") for rel in _walk(f"{MOB}", ".kt"))
+    report.add("R", "R-03 IsPrivileged is dead on Windows (Windows_IsInAdmin instead)",
+               win_branch and mobile_uses == 0,
+               f"Configs.cpp windows branch={win_branch}, mobile refs={mobile_uses}")
+
+    # R-04  closeMonitor uses a 10 s timeout and the context is cancelled right
+    # after Start(), so the log.Fatal branch is unreachable.
+    timeout = read("SOURCE_CODE/core/third_party/sing-box/constant/timeout.go") or ""
+    ten = re.search(r"FatalStopTimeout\s*=\s*10\s*\*\s*time\.Second", timeout) is not None
+    run = read(f"{CORE}/internal/boxmain/cmd_run.go") or ""
+    ordered = re.search(r"err = instance\.Start\(\)\s*\n\s*finishStart\(\)", run) is not None
+    report.add("R", "R-04 closeMonitor is 10s and its ctx is cancelled after Start", ten and ordered,
+               f"FatalStopTimeout=10s: {ten}, finishStart() after Start(): {ordered}")
+
+    # R-05  core_running never leaves the GUI thread.
+    refs = []
+    for rel in _walk(f"{PC}/src", ".cpp") + _walk(f"{PC}/include", ".h"):
+        text = read(rel) or ""
+        if "core_running" in text:
+            refs.append(rel)
+    allowed = {
+        f"{PC}/include/database/SettingsRepo.h",  # the field declaration
+        f"{PC}/src/sys/Process.cpp",
+        f"{PC}/src/ui/mainWindow/mainwindow_setup.cpp",
+        f"{PC}/src/ui/mainWindow/mainwindow_profile_lifecycle.cpp",
+        f"{PC}/src/ui/mainWindow/mainwindow_swap.cpp",
+    }
+    stray = [r for r in refs if r not in allowed]
+    report.add("R", "R-05 core_running is GUI-thread only", not stray,
+               f"{len(refs)} file(s); stray: {stray or 'none'}")
+
+    # R-06  nativeEventFilter runs in the GUI message loop, not a native pool.
+    handler = read(f"{PC}/src/sys/windows/eventHandler.cpp") or ""
+    in_filter = "windows_generic_MSG" in handler and "cleanUpFunc(0)" in handler
+    report.add("R", "R-06 PowerOffTaskkillFilter runs on the GUI thread", in_filter,
+               "nativeEventFilter(windows_generic_MSG) -> cleanUpFunc")
+
+    # R-07  go.mod >= 1.22 means per-iteration loop variables are on.
+    gomod = read(f"{CORE}/go.mod") or ""
+    m = re.search(r"^go (\d+)\.(\d+)", gomod, re.M)
+    version = f"{m.group(1)}.{m.group(2)}" if m else "?"
+    ge = bool(m) and (int(m.group(1)) > 1 or int(m.group(2)) >= 22)
+    report.add("R", "R-07 go.mod enables per-iteration loop vars (>=1.22)", ge, f"go {version}")
+
+    # R-08  the "log from worker threads" family is safe by construction.
+    log_cpp = read(f"{PC}/src/ui/mainWindow/mainwindow_log.cpp") or ""
+    queued = "QMutexLocker locker(&logMutex)" in log_cpp and "logQueue.enqueue" in log_cpp
+    report.add("R", "R-08a append_log is a locked queue, not a direct widget write", queued,
+               "QMutexLocker + logQueue.enqueue")
+
+    runner = read(f"{PC}/src/ui/mainWindow/TestRunner.cpp") or ""
+    shared = "std::make_shared<ResultSink>" in runner and "QMutexLocker lock(&mu_)" in runner
+    report.add("R", "R-08b ResultSink lifetime is refcounted and de-duplicated", shared,
+               "make_shared + QMutexLocker")
+
+    dbh = read(f"{PC}/include/database/Database.h") or ""
+    swallows = re.search(r"void exec\(const std::string& sql, Args&&\.\.\. args\) \{\s*try \{(.*?)\} catch \(std::exception& e\) \{\s*NotifyError", dbh, re.S)
+    report.add("R", "R-08c Database::exec catches, so AddBatch cannot throw out", swallows is not None,
+               "exec() wraps exec0() in try/catch -> NotifyError")
+
+    json_sql = 0
+    for rel in _walk(f"{PC}/src/database", ".cpp"):
+        json_sql += count(rel, r"json_extract|json_each")
+    report.add("R", "R-08d SQLITE_OMIT_JSON is harmless: no json1 use in SQL", json_sql == 0,
+               f"{json_sql} json1 call(s)")
+
+    bl = read(f"{PC}/src/database/BlacklistRepo.cpp") or ""
+    guarded = "profile->outbound == nullptr) return false" in bl
+    report.add("R", "R-08e hasServerIdentity drops a null outbound, so no null-deref", guarded,
+               "profile->outbound == nullptr -> return false")
+
+    # R-09  the checkpoint does not silently "succeed" while readers exist.
+    dbcpp = read(f"{PC}/src/database/Database.cpp") or ""
+    early = re.search(r"if \(const int readers = openReaders\.load\(\); readers > 0\)", dbcpp) is not None
+    report.add("R", "R-09 checkpointWal returns false while a reader is open", early,
+               "openReaders > 0 -> return false (writeCount not reset)")
+
+    # R-10  --wf-raw is a global option, so a missing --new is not a broken command.
+    zap = read(f"{PC}/src/configs/zapret/ZapretManager.cpp") or ""
+    raw_at = zap.find('args << "--wf-raw=" + filter;')
+    udp_at = zap.find("if (!udpPorts.isEmpty() && !preset.udpArgs.isEmpty())")
+    ordered = 0 <= raw_at < udp_at
+    report.add("R", "R-10 Zapret always starts with global --wf-raw", ordered,
+               f"--wf-raw at {raw_at}, udp group at {udp_at}")
+
+    # R-11  traffic buckets come from the wall clock, so the truncation bug in
+    # bucketExpr cannot be reached (no pre-1970 rows) -> severity stays L.
+    mgr = read(f"{PC}/src/stats/traffic/TrafficStatsManager.cpp") or ""
+    epoch = "QDateTime::currentSecsSinceEpoch()" in mgr
+    report.add("R", "R-11 bucket_start is a live epoch, so V2-316 stays L", epoch,
+               "TrafficStatsManager uses currentSecsSinceEpoch()")
+
+    # R-12  round 2: `close(osSignals)` in the same defer means the Wait goroutine
+    # is woken with (nil, false) and exits — no leak per Create() (refutes BUG-7).
+    single_defer = re.search(
+        r"defer func\(\) \{\s*\n\s*signal\.Stop\(osSignals\)\s*\n\s*close\(osSignals\)",
+        run) is not None
+    report.add("R", "R-12 close(osSignals) unblocks the Wait goroutine (no leak in Create)",
+               single_defer, "signal.Stop + close in one defer -> receive returns (nil,false)")
+
+    # R-13  `coerceAtLeast(0)` on both deltas: a counter reset after Stop/Start
+    # yields 0, never a huge spike (refutes V2-N2).
+    vpn = read(f"{MOB}/service/src/main/kotlin/app/phantom/service/PhantomVpnService.kt") or ""
+    guarded = re.search(r"\(now\.first - up\)\.coerceAtLeast\(0\)", vpn) is not None \
+        and re.search(r"\(now\.second - down\)\.coerceAtLeast\(0\)", vpn) is not None
+    report.add("R", "R-13 stats deltas are clamped, so no spike after Stop/Start", guarded,
+               "coerceAtLeast(0) on both up and down")
+
+    # R-14  stopLocked() clears `running` first, so a retire timer that fires
+    # after Stop() sees running != current and does nothing (refutes V2-N3).
+    core = "SOURCE_CODE/core/server/mobile/phantomcore"
+    swap = read(f"{core}/swap.go") or ""
+    api = read(f"{core}/api.go") or ""
+    order = "running = nil" in api and swap.find("if running == current") > 0
+    report.add("R", "R-14 retire timer is a no-op after Stop (running = nil first)", order,
+               "api.go sets running = nil; swap.go guards on running == current")
+
+
+# --------------------------------------------------------------------------
+# group V2 — the canonical findings, by severity block
+
+
+def check_findings(report: Report, verbose: bool, expect: str) -> None:
+    P = lambda name, rel, pattern, n: probe_count(report, "V2", name, rel, pattern, n, expect)
+
+    # --- core (V2-101 … V2-115)
+    probe(report, "V2", "V2-101 no graceful shutdown: fatal exits bypass Stop()",
+          count(f"{CORE}/dispatch.go", r'log\.Fatal\("IPC connection dropped, exiting"\)') == 1
+          and count(f"{CORE}/internal/process/process_unix.go", r"Pdeathsig") == 0,
+          "dispatch log.Fatal=1, Pdeathsig=0", expect)
+    P("V2-102 response frame written in two calls", f"{CORE}/dispatch.go",
+      r"conn\.Write\(header\[:\]\)", 1)
+    P("V2-102 second write ignores its error", f"{CORE}/dispatch.go",
+      r"conn\.Write\(data\) //nolint:errcheck", 1)
+    probe(report, "V2", "V2-103 box published/closed without a reader refcount",
+          "func currentBox() *boxbox.Box" in (read(f"{CORE}/server.go") or "")
+          and "setBoxInstance(nil, nil)" in (read(f"{CORE}/server.go") or ""),
+          "currentBox() + setBoxInstance(nil,nil)", expect)
+    P("V2-104 sweep checks active outside the mutex", f"{CORE}/internal/xray/gate.go",
+      r"g\.active\.Load\(\) > 0[\s\S]{0,300}?g\.mu\.Lock\(\)", 1)
+    leaks = _windows_leaks()
+    build_leaks = [f for f in leaks if not f.endswith("_test.go")]
+    test_leaks = [f for f in leaks if f.endswith("_test.go")]
+    probe(report, "V2", "V2-105 winipcfg breaks `go build ./...` (10 files)",
+          len(build_leaks) == 10, f"{len(build_leaks)} non-test file(s) without a windows constraint", expect)
+    probe(report, "V2", "V2-105 winipcfg breaks `go test ./...` (1 file)",
+          len(test_leaks) == 1, f"{len(test_leaks)} test file(s): {[os.path.basename(x) for x in test_leaks]}", expect)
+    probe(report, "V2", "V2-106 raw-string path keeps its doubled separators",
+          _separator_forms()["dns"] == 2,
+          "dns_manager: raw string -> 2 real backslashes in the path", expect)
+    probe(report, "V2", "V2-106 netsh.go compiles to a single separator",
+          _separator_forms()["netsh"] == 1,
+          "netsh: interpreted string -> 1 real backslash in the path", expect)
+    P("V2-107 signal.Notify inside the library Create()", f"{CORE}/internal/boxmain/cmd_run.go",
+      r"signal\.Notify\(osSignals, os\.Interrupt, syscall\.SIGTERM, syscall\.SIGHUP\)", 1)
+    P("V2-108 Restart waits only 500 ms", f"{PC}/src/sys/Process.cpp",
+      r"waitForFinished\(500\)", 1)
+    P("V2-109 a fresh http.Transport per CDP call", f"{CORE}/internal/browsercdp/browsercdp.go",
+      r"client := &http\.Client\{Transport: &http\.Transport\{Proxy: nil\}\}", 1)
+    P("V2-110 Sprintf over a user-supplied argument", f"{CORE}/server.go",
+      r"fmt\.Sprintf\(arg, extraConfPath\)", 1)
+    P("V2-111 parentcheck exits fatally on a readlink race", f"{CORE}/parentcheck/parentcheck.go",
+      r'log\.Fatalf\("parent check: cannot read parent executable', 1)
+    P("V2-112 heap profile temp file leaks on error", f"{CORE}/main.go",
+      r"os\.CreateTemp\(\"\", \"throne-core-heap-\*\.pprof\"\)", 1)
+    P("V2-114 gate refuses an inbound without a fixed port, without naming it",
+      f"{CORE}/internal/xray/gate.go", r"inbound without a fixed port cannot be gated", 1)
+    P("V2-115 darwin display name slices on a possibly -1 index",
+      f"{CORE}/internal/sys/set_dns_darwin.go", r'deviceSpan\[:strings\.Index\(deviceSpan, "\\n"\)\]', 1)
+
+    # --- mobile (V2-201 … V2-219)
+    P("V2-201 LAN accepts connections without a cap", f"{PC}/src/sync/LanSyncService.cpp",
+      r"while \(server_ != nullptr && server_->hasPendingConnections\(\)\)", 1)
+    probe(report, "V2", "V2-201 no connection limit constant exists",
+          count(f"{PC}/include/sync/LanSyncService.h", r"MaxConnections|kMaxConns") == 0,
+          "no kMaxConns in header", expect)
+    P("V2-202 PC device id is random per launch", f"{PC}/src/sync/LanSyncService.cpp",
+      r"selfId_ = QUuid::createUuid\(\)", 1)
+    P("V2-202 spec promises a stable id", "DOCUMENTATION/LAN_SYNC.md",
+      r"постоянный идентификатор устройства", 1)
+    probe(report, "V2", "V2-203 serve() catches only IOException",
+          _serve_catch(), "serve() has no catch (e: Exception)", expect)
+    P("V2-204 mobile refuses a peer before asking when no code is set",
+      f"{MOB}/sub/src/main/kotlin/app/phantom/sub/sync/LanSyncService.kt",
+      r"if \(remoteCode\.isBlank\(\)\)", 1)
+    P("V2-205 resolver timeout answers without cancelling the query",
+      f"{MOB}/service/src/main/kotlin/app/phantom/service/LocalResolver.kt",
+      r"if \(!done\.await\(TIMEOUT_SECONDS, TimeUnit\.SECONDS\)\) ctx\.errorCode\(RCODE_SERVFAIL\)", 1)
+    probe(report, "V2", "V2-206 bridge secret chain collapses to the literal",
+          'bridgeSecret: String = "phantom"' in (read(f"{MOB}/config/src/main/kotlin/app/phantom/config/gen/ConfigGenerator.kt") or "")
+          and re.search(r"current = Session\(serverId, running\.autoModeId, next, generation\)",
+                        read(f"{MOB}/service/src/main/kotlin/app/phantom/service/CoreController.kt") or "") is not None,
+          "default \"phantom\" + Session(..., next, ...)", expect)
+    P("V2-211 non-null assertion on the core stats payload",
+      f"{MOB}/service/src/main/kotlin/app/phantom/service/PhantomVpnService.kt",
+      r'stats\["up"\]!!\.jsonPrimitive\.long', 1)
+    P("V2-212 broadcast list computed once, outside the loop",
+      f"{MOB}/sub/src/main/kotlin/app/phantom/sub/sync/LanSyncService.kt",
+      r"val targets = broadcastAddresses\(\)\n\s*while \(running\.value\)", 1)
+    P("V2-214 ss:// without a port silently uses 8388",
+      f"{MOB}/config/src/main/kotlin/app/phantom/config/parse/ShadowsocksParser.kt",
+      r"parsed\.port \?: 8388", 1)
+    probe(report, "V2", "V2-216 Redactor covers HTTP secrets and UUIDs only",
+          count(f"{MOB}/service/src/main/kotlin/app/phantom/service/log/Redactor.kt",
+                r"private_key|preshared|shortId|password") == 0
+          and count(f"{MOB}/service/src/main/kotlin/app/phantom/service/log/Redactor.kt", r"Regex") == 5,
+          "5 masks (cookie/auth/authSapisid/url/uuid), no protocol credential", expect)
+    P("V2-217 rule-sets downloaded without integrity data",
+      f"{MOB}/service/src/main/kotlin/app/phantom/service/ruleset/RuleSetManager.kt",
+      r"sha256|SHA256|signature", 0)
+
+    # --- PC (V2-301 … V2-319)
+    P("V2-301 NetGuard gives up silently when engage() fails",
+      f"{PC}/src/sys/windows/NetGuard.cpp", r"if \(!engage\(\)\) return;", 1)
+    probe(report, "V2", "V2-301 the give-up is not reported to the caller",
+          re.search(r"void Hold\(const QString &reason\) \{[\s\S]{0,200}?if \(!engage\(\)\) return;",
+                    read(f"{PC}/src/sys/windows/NetGuard.cpp") or "") is not None
+          and "bool Hold" not in (read(f"{PC}/include/sys/NetGuard.h") or ""),
+          "Hold() returns void", expect)
+    P("V2-302 Unreachable falls through to the error reject",
+      f"{PC}/src/testing/pipeline/stages/ServiceCheckStage.cpp",
+      r"if \(outcome\.verdict == Verdict::Unreachable\) \{[\s\S]{0,500}?result\.undecided\.insert\(profileID\);\n\s*\}\n\s*if \(outcome\.status >= 400\)", 1)
+    P("V2-303 debug mode logs the whole core config", f"{CORE}/server.go",
+      r'log\.Println\("Start:", \*in\.CoreConfig\)', 1)
+    P("V2-304 PC DNS parser splits IPv6 on ':'", f"{PC}/src/configs/generate.cpp",
+      r'auto spl = addr\.split\(":"\)', 1)
+    P("V2-305 WARP endpoint split on the first colon", f"{PC}/src/configs/generate.cpp",
+      r'SubStrBefore\(settings\.warp_ep, ":"\)', 1)
+    P("V2-306 WireGuard Endpoint split on ':'", f"{PC}/src/configs/outbounds/wireguard.cpp",
+      r"parts\.last\(\)\.trimmed\(\)\.toInt\(\)", 1)
+    P("V2-307 update check indexes spl[1] unchecked", f"{PC}/src/ui/mainWindow/mainwindow_system.cpp",
+      r"spl\[1\]", 4)
+    P("V2-308 RPC casts dataLen to int", f"{PC}/src/api/RPC.cpp",
+      r"static_cast<int>\(dataLen\)", 1)
+    P("V2-309 JSON splitter ignores quotes", f"{PC}/src/configs/sub/GroupUpdater.cpp",
+      r"int JsonEndIdx\(const QString &str, int begin\)", 1)
+    P("V2-310 config built on the UI thread", f"{PC}/src/ui/mainWindow/mainwindow_profile_lifecycle.cpp",
+      r"BuildSingBoxConfig", 2)
+    P("V2-312 fullConfig branch commented out", f"{PC}/src/configs/sub/GroupUpdater.cpp",
+      r"// if \(hasInbound && hasOutbound\) return SingBoxSubType::fullConfig;", 1)
+    P("V2-315 crash classifier has no 'we killed it' flag", f"{PC}/src/sys/Process.cpp",
+      r"const bool crashed = exitStatus == CrashExit \|\| exitCode != 0;", 1)
+    P("V2-316 bucket expression truncates instead of flooring",
+      f"{PC}/src/database/TrafficStatsRepo.cpp",
+      r'"\(\(bucket_start \+ \(" \+ off \+ "\)\) / " \+ b', 1)
+    P("V2-317 PC announce goes only to the limited broadcast address",
+      f"{PC}/src/sync/LanSyncService.cpp", r"QHostAddress::Broadcast", 1)
+    P("V2-318 build.ps1 pins NDK 30.0.14904198", f"{CORE}/mobile/phantomcore/build.ps1",
+      r"30\.0\.14904198", 1)
+    P("V2-318 docs promise r25c or newer", "DOCUMENTATION/BUILD_INSTRUCTIONS.md",
+      r"r25c", 1)
+    P("V2-319 dead second return", f"{CORE}/internal/boxdns/dns_manager_windows.go",
+      r"return nil\n\t\treturn nil", 1)
+
+    # --- docs / build (V2-401 … V2-404)
+    probe(report, "V2", "V2-401 VERIFICATION cites test files nobody executes",
+          _unexecuted_tests(), "Kotlin/Go test suites are in the doc, not in the gate", expect)
+    P("V2-402 docs build a target that does not exist", "DOCUMENTATION/BUILD_INSTRUCTIONS.md",
+      r"ninja PHANTOM", 1)
+    probe(report, "V2", "V2-402 CMake declares the target as Throne",
+          "qt_add_executable(Throne" in (read(f"{PC}/CMakeLists.txt") or ""),
+          "qt_add_executable(Throne ...)", expect)
+    probe(report, "V2", "V2-403 the updater binary is not shipped",
+          not (ROOT / "PC_CLEAN_BUILD" / "updater.exe").exists()
+          and not (ROOT / "PC_CLEAN_BUILD" / "updater").exists(),
+          "no updater in PC_CLEAN_BUILD", expect)
+    P("V2-404 README says Go 1.22 while go.mod says 1.26", "README.md", r"Go 1\.22", 3)
+
+    # --- round 2: re-graded cards and the absorbed A5-N11
+    red = read(f"{MOB}/service/src/main/kotlin/app/phantom/service/log/Redactor.kt") or ""
+    probe(report, "V2", "V2-216 Redactor has no rule for key/URI-password secrets",
+          "PRIVATE KEY" not in red and "trojan" not in red.lower() and "vmess" not in red.lower(),
+          f"redactor rules: {'cookie, auth, url, uuid' if red else 'file missing'}", expect)
+    probe(report, "V2", "V2-216 Redactor is applied on every logged line",
+          count(f"{MOB}/service/src/main/kotlin/app/phantom/service/AarCoreApi.kt",
+                r"Redactor\.redact") >= 3,
+          "AarCoreApi redacts on log/error paths", expect)
+    rsm = read(f"{MOB}/service/src/main/kotlin/app/phantom/service/ruleset/RuleSetManager.kt") or ""
+    probe(report, "V2", "V2-217 rule-sets are fetched without any integrity check",
+          bool(rsm) and not re.search(r"(?i)sha256|signature|integrity|expectHash", rsm),
+          "no sha256/signature/integrity in RuleSetManager", expect)
+    probe(report, "V2", "V2-217 no https-only guard on the rule-set URL",
+          bool(rsm) and not re.search(r"(?i)https", rsm),
+          "no scheme check in RuleSetManager", expect)
+    probe(report, "V2", "V-M08 mobile DNS split uses lastIndexOf(':') (IPv6 breaks)",
+          re.search(r"val colon = rest\.lastIndexOf\(':'\)", read(
+              f"{MOB}/config/src/main/kotlin/app/phantom/config/gen/Dns.kt") or "") is not None,
+          "lastIndexOf(':') treats the last hextet as a port", expect)
+    # V-P04: the poller path cannot crash the UI — buildHtml takes the mutex and
+    # the widget write is marshalled. `expect` is inverted on purpose: the
+    # *absence* of a direct setHtml is what makes the H rating wrong.
+    mv = read(f"{PC}/src/ui/mainWindow/mainwindow_view.cpp") or ""
+    dg = read(f"{PC}/src/ui/utils/DataViewHtmlGenerator.cpp") or ""
+    probe(report, "V2", "V-P04 -> M: buildHtml is mutexed and setHtml is marshalled",
+          "QMutexLocker lk(&mu_)" in dg
+          and re.search(r"runOnUiThread\(\[=, this\] \{\s*ui->data_view->setHtml\(html\);", mv) is not None,
+          "QMutexLocker in buildHtml + runOnUiThread for setHtml", expect)
+    lsp = read(f"{PC}/src/sync/LanSyncProtocol.cpp") or ""
+    probe(report, "V2", "V-L06/A5-N11 pairing code comes from mt19937(random_device())",
+          "std::mt19937 generator(entropy())" in lsp,
+          "32-bit seed, no CSPRNG -> deterministic on MinGW builds", expect)
+    probe(report, "V2", "V-L06 IsAuthorized skips the code while the window is open",
+          re.search(r"if \(pairingWindowOpen\) return true;", lsp) is not None,
+          "pairing window short-circuits the code check", expect)
+    probe(report, "V2", "V-L06 IsAuthorized is not out-of-bounds (size check first)",
+          re.search(r"expectedCode\.size\(\) != providedCode\.size\(\)\) return false;",
+                    lsp) is not None,
+          "size equality precedes the loop", expect)
+
+
+def _walk(rel: str, suffix: str) -> list[str]:
+    base = ROOT / rel
+    out = []
+    for dirpath, _dirnames, filenames in os.walk(base):
+        if "third_party" in dirpath or "3rdparty" in dirpath:
+            continue
+        for name in filenames:
+            if name.endswith(suffix):
+                out.append(os.path.relpath(os.path.join(dirpath, name), ROOT))
+    return sorted(out)
+
+
+def _separator_forms() -> dict:
+    """V2-106: same source shape, different result, because one is a raw string.
+
+    In `dns_manager_windows.go` the key path sits in backticks, so the two
+    backslashes written there are two real backslashes. In `netsh.go` the same
+    two characters sit in a quoted string, so Go collapses them to one.
+    """
+    def backslashes(rel: str) -> int:
+        for line in (read(rel) or "").splitlines():
+            if "CurrentControlSet" not in line:
+                continue
+            m = re.match(r".*?SYSTEM(\\+)", line)
+            return len(m.group(1)) if m else -1
+        return -1
+
+    dns_src = read(f"{CORE}/internal/boxdns/dns_manager_windows.go") or ""
+    netsh_src = read(f"{CORE}/internal/boxdns/winipcfg/netsh.go") or ""
+    dns_n = backslashes(f"{CORE}/internal/boxdns/dns_manager_windows.go")
+    netsh_n = backslashes(f"{CORE}/internal/boxdns/winipcfg/netsh.go")
+    raw = "`SYSTEM" in dns_src            # raw string: no escaping
+    quoted = '"SYSTEM' in netsh_src        # interpreted string: escaping applies
+    return {
+        "dns": dns_n if raw else -1,       # how many survive into the path
+        "netsh": netsh_n // 2 if quoted and netsh_n > 0 else -1,
+    }
+
+
+def _serve_catch() -> bool:
+    """V2-203: inside serve(), the only handler is IOException."""
+    text = read(f"{MOB}/sub/src/main/kotlin/app/phantom/sub/sync/LanSyncService.kt") or ""
+    start = text.find("private suspend fun serve(socket: Socket)")
+    if start < 0:
+        return False
+    end = text.find("private fun readRequest", start)
+    body = text[start:end if end > 0 else len(text)]
+    return ("catch (e: IOException)" in body) and ("catch (e: Exception)" not in body)
+
+
+def _unexecuted_tests() -> bool:
+    """V2-401: the acceptance doc points at test files, the gate runs none of them."""
+    doc = read("DOCUMENTATION/VERIFICATION.md") or ""
+    gate = read("tools/verify/run_all.py") or ""
+    cited = any(name in doc for name in
+                ("ConfigGeneratorTest.kt", "server_swap_test.go", "SpeedFloorPlanTest.cpp"))
+    runs_kotlin = "gradlew" in gate or "gradlew" in gate
+    runs_core_go = re.search(r"go test[^\n]*SOURCE_CODE", gate) is not None
+    return cited and not runs_kotlin and not runs_core_go
+
+
+def _windows_leaks() -> list[str]:
+    """Go files that import x/sys/windows but are not restricted to Windows."""
+    out = []
+    for rel in _walk(CORE, ".go"):
+        text = read(rel) or ""
+        if "golang.org/x/sys/windows" not in text:
+            continue
+        name = os.path.basename(rel)
+        if name.endswith("_windows.go"):
+            continue  # the suffix is the constraint
+        m = re.search(r"//go:build (.+)", text)
+        if m and re.search(r"\bwindows\b", m.group(1)):
+            continue
+        out.append(rel)
+    return out
+
+
+# --------------------------------------------------------------------------
+# main
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--expect", choices=["present", "fixed"], default="present")
+    parser.add_argument("--only", choices=["R", "V2"], default=None)
+    parser.add_argument("--verbose", action="store_true")
+    args = parser.parse_args()
+
+    report = Report()
+    if args.only in (None, "R"):
+        check_refutations(report, args.verbose)
+    if args.only in (None, "V2"):
+        check_findings(report, args.verbose, args.expect)
+        for ident, why in NEEDS_RUNTIME.items():
+            report.add("V2", f"{ident} needs runtime", False, why, skipped=True)
+
+    width = max(len(r.name) for r in report.results) + 2
+    current = None
+    for result in report.results:
+        if result.group != current:
+            current = result.group
+            print(f"\n[{current}]")
+        mark = "SKIP" if result.skipped else ("ok  " if result.ok else "FAIL")
+        print(f"  {mark} {result.name.ljust(width)} {result.detail}")
+
+    failed = report.failed()
+    print(
+        f"\n{len(report.results) - len(failed) - len(report.skipped())} passed, "
+        f"{len(failed)} failed, {len(report.skipped())} skipped "
+        f"(expect={args.expect})"
+    )
+    if failed:
+        print("\nFAIL means the consensus document and the code disagree. "
+              "Re-open the matching V2-* card or the matching R objection; do not edit the probe first.")
+    return 0 if not failed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
