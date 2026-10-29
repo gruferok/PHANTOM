@@ -38,8 +38,18 @@ func liveHeap() uint64 {
 	return sample[0].Value.Uint64()
 }
 
-// watchMemory takes the core down when the live heap runs away
+// watchMemory takes the core down when the live heap runs away.
+//
+// It runs in its own goroutine, so a panic here never reaches main()'s recover:
+// unrecovered it would abort the process with no unwind, leaving the system DNS
+// pointing at a dead TUN and the extra process orphaned. Recover here and hand
+// the exit to the same path every other fatal outcome uses.
 func watchMemory() {
+	defer func() {
+		if r := recover(); r != nil {
+			emergencyExit(exitCodeWatchdog, "memory watchdog: %v", r)
+		}
+	}()
 	for {
 		time.Sleep(memoryCheckInterval)
 
@@ -86,7 +96,9 @@ func writeHeapProfile() (string, error) {
 func RunCore() {
 	socketName := os.Getenv("THRONE_CORE_SOCKET")
 	if socketName == "" {
-		log.Fatal("THRONE_CORE_SOCKET not set")
+		// Before anything is installed on the machine, but the exit still goes
+		// through one path so "how did the core die" has a single answer.
+		emergencyExit(0, "THRONE_CORE_SOCKET not set")
 	}
 	debug = os.Getenv("THRONE_CORE_DEBUG") == "1"
 
@@ -96,17 +108,17 @@ func RunCore() {
 	go func() {
 		parent, err := os.FindProcess(parentcheck.ParentPID)
 		if err != nil {
-			log.Fatalln("find parent:", err)
+			emergencyExit(0, "find parent: %v", err)
 		}
 		if runtime.GOOS == "windows" {
 			state, err := parent.Wait()
-			log.Fatalln("parent exited:", state, err)
+			emergencyExit(0, "parent exited: %v %v", state, err)
 		} else {
 			for {
 				time.Sleep(time.Second * 10)
 				err = parent.Signal(syscall.Signal(0))
 				if err != nil {
-					log.Fatalln("parent exited:", err)
+					emergencyExit(0, "parent exited: %v", err)
 				}
 			}
 		}
@@ -126,7 +138,7 @@ func RunCore() {
 		time.Sleep(500 * time.Millisecond)
 	}
 	if err != nil {
-		log.Fatalf("failed to connect to GUI socket after 10 attempts: %v", err)
+		emergencyExit(0, "failed to connect to GUI socket after 10 attempts: %v", err)
 	}
 
 	fmt.Println("Core Has Successfully Connected to PHANTOM!")
@@ -138,7 +150,7 @@ func main() {
 		if err := recover(); err != nil {
 			// The exit code is all the GUI has to tell a panic from a clean stop.
 			fmt.Fprintf(os.Stderr, "Core panicked: %v\n%s\n", err, runtimeDebug.Stack())
-			os.Exit(2)
+			emergencyExit(exitCodePanic, "Core panicked")
 		}
 	}()
 	fmt.Println("sing-box:", C.Version)

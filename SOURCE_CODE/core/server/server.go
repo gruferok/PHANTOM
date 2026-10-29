@@ -576,6 +576,20 @@ func (s *server) Stop(ctx context.Context, in *gen.EmptyReq) (out *gen.ErrorResp
 	retireMu.Lock()
 	defer retireMu.Unlock()
 
+	if currentInstanceIsNil() {
+		resetSwapState()
+		return
+	}
+
+	teardownAllLocked()
+
+	return
+}
+
+// teardownAllLocked removes everything a running box installed on the machine.
+// Callers hold lifecycleMu and retireMu (the order Stop and teardownAll use);
+// calling it with nothing running is a no-op.
+func teardownAllLocked() {
 	box, cancel := currentInstance()
 	if box == nil {
 		resetSwapState()
@@ -584,8 +598,7 @@ func (s *server) Stop(ctx context.Context, in *gen.EmptyReq) (out *gen.ErrorResp
 
 	if needUnsetDNS {
 		needUnsetDNS = false
-		err := sys.SetSystemDNS("Empty", box.Network().InterfaceMonitor())
-		if err != nil {
+		if err := sys.SetSystemDNS("Empty", box.Network().InterfaceMonitor()); err != nil {
 			log.Println("Failed to unset system DNS:", err)
 		}
 	}
@@ -604,8 +617,12 @@ func (s *server) Stop(ctx context.Context, in *gen.EmptyReq) (out *gen.ErrorResp
 	// The Tun and its nftables rules went down with the box above, so test
 	// instances started from here on must not carry the exemption mark.
 	autoRedirectMark.Store(0)
+}
 
-	return
+// currentInstanceIsNil spares teardownAllLocked a teardown it would skip anyway.
+func currentInstanceIsNil() bool {
+	box, _ := currentInstance()
+	return box == nil
 }
 
 func (s *server) CheckConfig(ctx context.Context, in *gen.LoadConfigReq) (out *gen.ErrorResp, _ error) {
