@@ -70,6 +70,7 @@ FIXED_IN_TREE = {
     "Q-07": "%1 is back inside the string literal in edit_chain.cpp",
     "Q-08": "mainwindow_chain.cpp includes mainwindow.h, not the interface header",
     "Q-10": "probeTargetOnce no longer reads `cancelled` off a URLTestResp",
+    "V2-101": "fatal exits go through emergencyExit -> teardownAll (rev/4_V6.md)",
 }
 
 
@@ -305,10 +306,11 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
     P = lambda name, rel, pattern, n: probe_count(report, "V2", name, rel, pattern, n, expect)
 
     # --- core (V2-101 … V2-115)
+    # Was the headline card: dispatch logged fatal straight from the moment the
+    # socket dropped. Phrased as the defect so FIXED_IN_TREE flips it.
     probe(report, "V2", "V2-101 no graceful shutdown: fatal exits bypass Stop()",
-          count(f"{CORE}/dispatch.go", r'log\.Fatal\("IPC connection dropped, exiting"\)') == 1
-          and count(f"{CORE}/internal/process/process_unix.go", r"Pdeathsig") == 0,
-          "dispatch log.Fatal=1, Pdeathsig=0", expect)
+          count(f"{CORE}/dispatch.go", r'log\.Fatal\(') > 0,
+          f"dispatch log.Fatal={count(f'{CORE}/dispatch.go', r'log[.]Fatal[(]')}", expect)
     P("V2-102 response frame written in two calls", f"{CORE}/dispatch.go",
       r"conn\.Write\(header\[:\]\)", 1)
     P("V2-102 second write ignores its error", f"{CORE}/dispatch.go",
@@ -452,6 +454,68 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
       r"r25c", 1)
     P("V2-319 dead second return", f"{CORE}/internal/boxdns/dns_manager_windows.go",
       r"return nil\n\t\treturn nil", 1)
+
+    # --- V2-101 fix (leader, round 4): every exit must run the teardown
+    # The card was "no graceful shutdown on the fatal exits". The probes below
+    # describe the *defect*, so in `present` mode they flip (see FIXED_IN_TREE).
+    # Residual `log.Fatal` calls are counted on purpose: the ipc/ and
+    # parentcheck/ ones fire before anything is installed on the machine, so
+    # they are outside the card rather than a hole left in it.
+    process_files = [f"{CORE}/main.go", f"{CORE}/dispatch.go", f"{CORE}/server.go"]
+    fatal_in_process = sum(count(rel, r"\blog\.Fatalln?f?\(") for rel in process_files)
+    probe(report, "V2", "V2-101 a fatal path exits without running the teardown",
+          fatal_in_process > 0, f"{fatal_in_process} log.Fatal in main/dispatch/server", expect)
+    exits = count(f"{CORE}/shutdown.go", r"os\.Exit\(")
+    exit_callers = count(f"{CORE}/shutdown.go", r"emergencyExit\(") - 1  # minus the definition
+    probe(report, "V2", "V2-101 no emergency exit, and os.Exit is not confined to one helper",
+          not (exits == 1 and count(f"{CORE}/shutdown.go", r"func emergencyExit\(") == 1),
+          f"{exits} os.Exit, {exit_callers} emergencyExit call sites in shutdown.go", expect)
+    probe(report, "V2", "V2-101 the fatal paths do not go through emergencyExit",
+          count(f"{CORE}/dispatch.go", r"emergencyExit\(") == 0
+          and count(f"{CORE}/main.go", r"emergencyExit\(") == 0,
+          "0 emergencyExit in dispatch.go/main.go", expect)
+
+    # Second half of the card: the teardown cannot run if the core is SIGKILLed,
+    # so the child must die with us at the kernel level.
+    probe(report, "V2", "V2-101 the extra process outlives a SIGKILLed core",
+          count(f"{CORE}/internal/process/deathsig_linux.go", r"Pdeathsig") == 0,
+          "PR_SET_PDEATHSIG -> SIGTERM on linux; darwin/freebsd still rely on the teardown", expect)
+
+    # The teardown has to be the same one Stop runs, not a second copy: one
+    # definition, reached from both the RPC and the exit.
+    probe(report, "V2", "V2-101 Stop does not share a teardown with the exit path",
+          count(f"{CORE}/server.go", r"teardownAllLocked\(\)") == 0
+          and count(f"{CORE}/shutdown.go", r"func teardownAllLocked\(") == 0,
+          "no shared teardownAllLocked", expect)
+    probe(report, "V2", "V2-101 teardownAll is not reachable from emergencyExit",
+          not re.search(r"func teardownAll\(\)[\s\S]{0,400}?retireMu\.Lock\(\)",
+                        read(f"{CORE}/shutdown.go") or "")
+          or "teardownOnExit()" not in (read(f"{CORE}/shutdown.go") or ""),
+          "shutdown.go runs the teardown before os.Exit", expect)
+    # Lock order. Stop and teardownAll both take lifecycleMu before retireMu;
+    # teardownAll additionally holds teardownMu outside both. A teardown path
+    # that grabbed retireMu first would deadlock against a concurrent Stop.
+    sh = read(f"{CORE}/shutdown.go") or ""
+    order_ok = (sh.find("lifecycleMu.Lock()") < sh.find("cancelPendingRetires()")
+                < sh.find("retireMu.Lock()")) if "lifecycleMu.Lock()" in sh else False
+    probe(report, "V2", "V2-101 the exit path takes the locks in a different order than Stop",
+          not order_ok, "teardownAll: teardownMu -> lifecycleMu -> retireMu" if order_ok
+          else "lock order not visible in shutdown.go", expect)
+
+    # The watchdog panics in its own goroutine: main()'s recover never sees it.
+    wm = re.search(r"func watchMemory\(\) \{[\s\S]*?\n\}", read(f"{CORE}/main.go") or "")
+    probe(report, "V2", "V2-101 a panic in the memory watchdog aborts without a teardown",
+          wm is None or "recover()" not in wm.group(0), "watchMemory has no recover", expect)
+
+    # A test that can only pass proves nothing: the receipt is a test that
+    # observes the teardown from a child process, because emergencyExit never
+    # returns to the caller.
+    st = read(f"{CORE}/shutdown_test.go") or ""
+    probe(report, "V2", "V2-101 nothing proves the exit runs the teardown",
+          "SHUTDOWN_TEST_CHILD" not in st or "exec.Command" not in st,
+          "shutdown_test.go re-executes itself to observe the exit", expect)
+    probe(report, "V2", "V2-101 the deadline is not exercised",
+          "emergencyTeardownTimeout" not in st, "a wedged teardown is covered", expect)
 
     # --- docs / build (V2-401 … V2-404)
     probe(report, "V2", "V2-401 VERIFICATION cites test files nobody executes",
