@@ -15,7 +15,9 @@ package main
 import (
 	"log"
 	"os"
+	"os/signal"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -25,8 +27,11 @@ const (
 	// for the process it just closed).
 	emergencyTeardownTimeout = 5 * time.Second
 
-	// Exit codes. The GUI only knows "0 = clean, non-zero = crashed", so the
-	// panics keep 2 and the watchdog kill is not a panic of ours.
+	// Exit codes. The GUI logs a non-zero code as an error and zero as a normal
+	// stop (Process.cpp:60), so "we could not start" must not be 0: that would
+	// report a failed launch as a clean shutdown, the same class of bug as a
+	// guard that reports success after refusing.
+	exitCodeStartup  = 1
 	exitCodePanic    = 2
 	exitCodeWatchdog = 3
 )
@@ -56,6 +61,28 @@ func teardownAll() {
 	defer retireMu.Unlock()
 
 	teardownAllLocked()
+}
+
+// installSignalTeardown makes a polite kill run the teardown too.
+//
+// Until now "every exit" meant every exit the core chose. SIGTERM and SIGINT
+// were nobody's: the runtime's default action kills the process without
+// unwinding, so a `kill` from a service manager, a supervising GUI that
+// escalates from TerminateProcess, or a user at a terminal left the machine as
+// dirty as the old log.Fatal paths did.
+//
+// Windows TerminateProcess cannot be caught at all, which is why the parent
+// watcher and Pdeathsig stay: signals are the third net, not a replacement.
+func installSignalTeardown() {
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		sig := <-ch
+		// Code 0: whoever sent the signal asked us to stop. Qt reports a
+		// process killed by a signal as CrashExit anyway, so reporting a
+		// controlled stop as a crash would be the wrong way round.
+		emergencyExit(0, "terminated by %v", sig)
+	}()
 }
 
 // emergencyExit is the only exit that still cleans up: it runs teardownAll with

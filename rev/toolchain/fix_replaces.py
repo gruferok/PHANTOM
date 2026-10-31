@@ -16,7 +16,13 @@ import subprocess
 MOD = "/tmp/go.review.mod"
 MODS = "/tmp/mods"
 STUBS = "/tmp/stubs"
-CORE = "/home/user/PHANTOM/SOURCE_CODE/core/server"
+# The tree this script works on. Never hard-coded: on another machine a fixed
+# path either fails or, worse, reads somebody else's checkout and reports a
+# build of a different tree. Override with CORE=..., else two levels up from
+# this file (rev/toolchain/ -> repository root).
+CORE = os.environ.get("CORE") or os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    "SOURCE_CODE", "core", "server")
 ENV = {**os.environ, "GOPROXY": "off", "GOFLAGS": "-mod=mod", "GOSUMDB": "off",
        "GOPRIVATE": "*", "GOTOOLCHAIN": "local"}
 

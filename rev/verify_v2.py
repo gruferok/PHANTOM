@@ -481,6 +481,24 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
           count(f"{CORE}/internal/process/deathsig_linux.go", r"Pdeathsig") == 0,
           "PR_SET_PDEATHSIG -> SIGTERM on linux; darwin/freebsd still rely on the teardown", expect)
 
+    # Exit codes are a contract with the GUI: Process.cpp:60 logs non-zero as
+    # an error and zero as a clean stop, so "we could not start" reported as 0
+    # turns a failed launch into a clean shutdown (raised in rev/2_REVIEW_V4.md §1).
+    startup_zero = count(f"{CORE}/main.go", r"emergencyExit\(0, \"(THRONE_CORE_SOCKET not set|find parent|failed to connect to GUI socket)")
+    probe(report, "V2", "V2-101 a failed start exits 0, so the GUI logs it as a clean stop",
+          startup_zero > 0 or count(f"{CORE}/shutdown.go", r"exitCodeStartup") == 0,
+          f"{startup_zero} startup failure(s) still exit 0; exitCodeStartup in shutdown.go: "
+          f"{count(f'{CORE}/shutdown.go', r'exitCodeStartup')}", expect)
+
+    # Signals: until now "every exit" meant every exit the core chose.
+    probe(report, "V2", "V2-101 SIGTERM kills the core outside the teardown",
+          count(f"{CORE}/shutdown.go", r"signal\.Notify") == 0
+          or count(f"{CORE}/main.go", r"installSignalTeardown\(\)") == 0,
+          "os/signal handler installed from RunCore", expect)
+    probe(report, "V2", "V2-101 the signal handler is not covered by a test",
+          count(f"{CORE}/shutdown_test.go", r"SIGTERM") == 0,
+          "shutdown_test.go signals a child and observes the teardown", expect)
+
     # The teardown has to be the same one Stop runs, not a second copy: one
     # definition, reached from both the RPC and the exit.
     probe(report, "V2", "V2-101 Stop does not share a teardown with the exit path",
@@ -516,6 +534,20 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
           "shutdown_test.go re-executes itself to observe the exit", expect)
     probe(report, "V2", "V2-101 the deadline is not exercised",
           "emergencyTeardownTimeout" not in st, "a wedged teardown is covered", expect)
+
+    # The stand has to work on a machine that is not this one: a hard-coded
+    # tree makes "it built" a statement about somebody else's checkout
+    # (rev/2_REVIEW_V4.md §3).
+    # These two guard the harness itself, not the project: a stand that only
+    # works in one checkout turns "it built" into a claim about somebody else's
+    # tree (rev/2_REVIEW_V4.md §3). Phrased as the defect, so expect=fixed.
+    fr = read("rev/toolchain/fix_replaces.py") or ""
+    probe(report, "Q", "Q-H1 stand reads a hard-coded checkout path",
+          'CORE = "/home/user/PHANTOM' in fr,
+          "CORE from CORE= env or resolved from __file__", "fixed")
+    probe(report, "Q", "Q-H2 stand replaces a module nothing clones",
+          "qpack" not in (read("rev/toolchain/fetch_go_deps.sh") or ""),
+          "fetch_go_deps.sh clones qpack, which build_core_main.sh replaces", "fixed")
 
     # --- docs / build (V2-401 … V2-404)
     probe(report, "V2", "V2-401 VERIFICATION cites test files nobody executes",

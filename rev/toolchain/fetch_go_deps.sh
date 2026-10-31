@@ -66,6 +66,7 @@ clone googleapis/google-cloud-go ""         cloudgo
 clone WireGuard/wireguard-go   ""           wireguard-go
 clone go4org/mem               ""           go4org-mem
 clone go4org/netipx            ""           go4org-netipx
+clone quic-go/qpack           v0.5.1       qpack           # what quic-go 0.55 asks for
 
 # +incompatible modules ship without go.mod; a directory replace requires one.
 [ -f "$MODS/capnproto2/go.mod" ] || printf 'module zombiezen.com/go/capnproto2\n\ngo 1.20\n' > "$MODS/capnproto2/go.mod"

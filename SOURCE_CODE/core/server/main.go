@@ -94,11 +94,13 @@ func writeHeapProfile() (string, error) {
 }
 
 func RunCore() {
+	installSignalTeardown()
+
 	socketName := os.Getenv("THRONE_CORE_SOCKET")
 	if socketName == "" {
 		// Before anything is installed on the machine, but the exit still goes
 		// through one path so "how did the core die" has a single answer.
-		emergencyExit(0, "THRONE_CORE_SOCKET not set")
+		emergencyExit(exitCodeStartup, "THRONE_CORE_SOCKET not set")
 	}
 	debug = os.Getenv("THRONE_CORE_DEBUG") == "1"
 
@@ -108,7 +110,7 @@ func RunCore() {
 	go func() {
 		parent, err := os.FindProcess(parentcheck.ParentPID)
 		if err != nil {
-			emergencyExit(0, "find parent: %v", err)
+			emergencyExit(exitCodeStartup, "find parent: %v", err)
 		}
 		if runtime.GOOS == "windows" {
 			state, err := parent.Wait()
@@ -138,7 +140,7 @@ func RunCore() {
 		time.Sleep(500 * time.Millisecond)
 	}
 	if err != nil {
-		emergencyExit(0, "failed to connect to GUI socket after 10 attempts: %v", err)
+		emergencyExit(exitCodeStartup, "failed to connect to GUI socket after 10 attempts: %v", err)
 	}
 
 	fmt.Println("Core Has Successfully Connected to PHANTOM!")

@@ -34,6 +34,13 @@ if [ ! -x /tmp/bin/protoc-gen-go ]; then
   mkdir -p /tmp/bin
   ( cd /tmp/mods/protobuf-go && go build -o /tmp/bin/protoc-gen-go ./cmd/protoc-gen-go ) || exit 1
 fi
+# protoc-gen-go-grpc is a separate module inside grpc-go on a newer go
+# directive; it builds only against local clones.
+if [ ! -x /tmp/bin/protoc-gen-go-grpc ]; then
+  python3 "$ROOT/rev/toolchain/fix_grpc_plugin_mod.py" || exit 1
+  ( cd /tmp/mods/grpc-go/cmd/protoc-gen-go-grpc &&
+    go build -o /tmp/bin/protoc-gen-go-grpc . ) || exit 1
+fi
 if [ ! -x /tmp/pbsrc/cmake/protoc ]; then
   echo "FATAL: need /tmp/pbsrc/cmake/protoc (see rev/toolchain/build_cpp.sh for the same cmake+ninja recipe)"
   exit 1
@@ -137,7 +144,7 @@ rm -f /tmp/mods/xray-core/infra/conf/serial/serial.go \
 say "modfile"
 # fetch_go_deps.sh writes the known replaces; fix_replaces.py absorbs whatever
 # the tree has grown since (a new module, or one an earlier run never reached).
-python3 "$ROOT/rev/toolchain/fix_replaces.py" >/dev/null 2>&1
+CORE="$ROOT/SOURCE_CODE/core/server" python3 "$ROOT/rev/toolchain/fix_replaces.py" >/dev/null 2>&1
 cp /tmp/go.review.mod "$W/go.check.mod" 2>/dev/null || : > "$W/go.check.mod"
 python3 - "$W" <<'PY'
 import re, sys, pathlib
