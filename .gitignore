@@ -1,0 +1,4 @@
+# локальное состояние агентов AgentHub
+.agenthub/
+# python cache (agenthub/tests)
+__pycache__/
