@@ -44,6 +44,17 @@ lukechampine.com/blake3 github.com/lukechampine/blake3 v1.4.1
 gopkg.in/yaml.v2 github.com/go-yaml/yaml v2.4.0
 gopkg.in/yaml.v3 github.com/go-yaml/yaml v3.0.1
 go.yaml.in/yaml/v3 github.com/yaml/go-yaml v3.0.4
+# Needed only once the documented tags are switched on: the with_gvisor / with_quic
+# stacks pull these in, and a tag-less `go build .` never asks for them (it used to be
+# the only thing auto_stub looked at, so a cold mirror built tag-less but not tagged).
+github.com/google/uuid github.com/google/uuid v1.6.0
+github.com/pelletier/go-toml github.com/pelletier/go-toml v1.9.5
+github.com/robfig/cron/v3 github.com/robfig/cron v3.0.1
+github.com/pion/stun/v3 github.com/pion/stun v3.1.6
+github.com/exclavenetwork/sing-juicity github.com/exclavenetwork/sing-juicity v0.3.0-beta.1
+github.com/sagernet/sing-quic github.com/sagernet/sing-quic v0.7.0-beta.2
+github.com/sagernet/gvisor github.com/sagernet/gvisor v0.0.0-20260727.0-sing-box-mod.1
+github.com/sagernet/quic-go github.com/sagernet/quic-go v0.61.0-sing-box-mod.4
 EOF
 }
 
@@ -61,12 +72,16 @@ github.com/sagernet/wireguard-go github.com/throneproj/wireguard-go fa1854fe7880
 github.com/xtls/xray-core github.com/throneproj/xray-core 735fffaa66af
 golang.zx2c4.com/wireguard github.com/WireGuard/wireguard-go f333402bd9cb
 gvisor.dev/gvisor github.com/google/gvisor 89a5d21be8f0
+github.com/apernet/quic-go github.com/apernet/quic-go 6c6cc9bcb716
+github.com/ghodss/yaml github.com/ghodss/yaml d8423dcdf344
+github.com/insomniacslk/dhcp github.com/insomniacslk/dhcp 5adc3eb26f91
 EOF
 }
 
 name() { printf '%s' "$1" | tr '/.' '__'; }
 
 tag_pins | while read -r mod repo tag; do
+    case "$mod" in \#*|"") continue ;; esac     # comment / blank rows in the table above
     dir="$MIRROR/$(name "$mod")"
     [ -d "$dir" ] && continue
     git clone -q --depth 1 --branch "$tag" "https://$repo" "$dir" \
@@ -75,12 +90,18 @@ tag_pins | while read -r mod repo tag; do
 done
 
 sha_pins | while read -r mod repo sha; do
+    case "$mod" in \#*|"") continue ;; esac     # comment / blank rows in the table above
     case "$repo" in
-        googleapis-go-genproto) dir="$MIRROR/$repo"; url=https://github.com/googleapis/go-genproto ;;
-        *)                      dir="$MIRROR/$(name "$mod")"; url="https://$repo" ;;
+        googleapis-go-genproto) dir="$MIRROR/$repo"; url=https://github.com/googleapis/go-genproto
+                                slug=googleapis/go-genproto ;;   # sentinel, not a github.com path
+        *)                      dir="$MIRROR/$(name "$mod")"; url="https://$repo"
+                                slug=${repo#github.com/} ;;
     esac
     [ -d "$dir" ] && continue
-    slug=${repo#github.com/}                     # the API wants owner/name, not a module path
+    # The API wants owner/name. It also turns the 12-char pseudo-version suffix into the full
+    # 40-char sha: `git fetch origin <12-char>` is not a want ("couldn't find remote ref"),
+    # and reading that message as "the revision was deleted" made the genproto row look
+    # like a missing dependency instead of a bug in this line.
     full=$(gh api "repos/$slug/commits/$sha" --jq .sha 2>/dev/null || true)
     [ ${#full} -eq 40 ] || full=$sha
     git clone -q --filter=blob:none "$url" "$dir" \
@@ -139,6 +160,7 @@ go.opentelemetry.io/contrib/detectors/gcp
     echo
     echo "replace ("
     { tag_pins; sha_pins; } | while read -r mod repo pin; do
+        case "$mod" in \#*|"") continue ;; esac
         case "$mod" in
             google.golang.org/genproto) printf '\t%s => %s/googleapis-go-genproto\n' "$mod" "$MIRROR" ;;
             *) printf '\t%s => %s\n' "$mod" "$MIRROR/$(name "$mod")" ;;
@@ -191,20 +213,29 @@ toolchain_note() {
     esac
 }
 
-# gen/ is not in the tree (V-D01), so build in a scratch copy with it generated; that way this
-# script measures the code, not the missing file.
+# Build in a scratch copy. The committed bindings are used as they are — that is the point of
+# Q-01's fix: a clone must build without protoc. Generation stays only as the fallback for a
+# tree that has the .proto but not the bindings, so this script keeps working either way.
 prepare_copy() {
     dst=$1
     rm -rf "$dst"
     mkdir -p "$dst"
     cp -r "$REPO/SOURCE_CODE/core/." "$dst/core"
-    # system python3 (grpc_tools lives there) + /tmp for protoc-gen-go / protoc-gen-go-grpc
-    PATH="/tmp:/usr/local/bin:/usr/bin:/bin" python3 -m grpc_tools.protoc \
-        -I "$dst/core/server/gen" \
-        --go_out="$dst/core/server/gen" --go_opt=paths=source_relative \
-        --go-grpc_out="$dst/core/server/gen" --go-grpc_opt=paths=source_relative \
-        "$dst/core/server/gen/libcore.proto"
-    sed -i "s|^use .*\$|use $dst/core/server|" "$WORKDIR/go.work"
+    gen="$dst/core/server/gen"
+    if [ -f "$gen/libcore.pb.go" ] && [ -f "$gen/libcore_grpc.pb.go" ]; then
+        printf 'gen/    committed bindings in the tree (no protoc needed)\n'
+    else
+        printf 'gen/    NOT in the tree, generating with grpc_tools\n'
+        # system python3 (grpc_tools lives there) + /tmp for protoc-gen-go / protoc-gen-go-grpc
+        PATH="/tmp:/usr/local/bin:/usr/bin:/bin" python3 -m grpc_tools.protoc \
+            -I "$gen" \
+            --go_out="$gen" --go_opt=paths=source_relative \
+            --go-grpc_out="$gen" --go-grpc_opt=paths=source_relative \
+            "$gen/libcore.proto"
+    fi
+    # NB: `s|^use .*\$|` inside double quotes asks sed for a literal "$" — it never matched,
+    # so the workspace kept pointing at the repo while the build ran in the copy.
+    sed -i "s|^use .*|use $dst/core/server|" "$WORKDIR/go.work"
 }
 
 # tags as documented, minus with_ech (deprecated in the vendored sing-box — see N8)

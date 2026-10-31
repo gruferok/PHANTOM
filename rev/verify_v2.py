@@ -657,6 +657,18 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
           not hp or not uses or bool(naive),
           f"helper: {bool(hp)}, three call sites use it: {uses}, still naive: {naive or 'none'}")
 
+    # Q-02/Q-03 (rev/4_V2.md §7.5.1) were read off "couldn't find remote ref <12 hex>", which is
+    # what git says for an abbreviated sha, not for a deleted revision. A probe cannot reach the
+    # network, so what is pinned here is the property that made the reading wrong: every pin the
+    # stand fetches must first be widened to 40 chars through the API.
+    stand = code_only(read("tools/verify/go/github_only_build.sh") or "")
+    stand_ok = ("gh api" in stand and "--jq .sha" in stand
+                and "slug=googleapis/go-genproto" in stand
+                and '${#full} -eq 40' in stand)
+    probe(report, "Q", "Q-02/Q-03 the pins are read as full 40-char shas, not as refs",
+          stand_ok,
+          f"api widening present in tools/verify/go/github_only_build.sh: {stand_ok}")
+
     probe(report, "Q", "Q-H2 stand replaces a module nothing clones",
           "qpack" not in (read("rev/toolchain/fetch_go_deps.sh") or ""),
           "fetch_go_deps.sh clones qpack, which build_core_main.sh replaces", "fixed")
