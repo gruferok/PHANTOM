@@ -78,6 +78,7 @@ FIXED_IN_TREE = {
     "Q-01": "gen/*.pb.go are committed, so a clone builds without protoc",
     "V2-118": "ipc.ConnectIPC returns errors; main.go owns the retry policy",
     "V2-108a": "the too-frequent branch lifts the WFP hold before it returns (design 3.5)",
+    "V2-102": "the RPC frame goes out as one write, and a torn frame drops the connection",
     "V2-304": "DNS, WARP and wg-quick split host/port through one IPv6-aware helper",
     "V2-305": "the WARP endpoint goes through the same helper",
     "V2-306": "a wg-quick Endpoint goes through the same helper",
@@ -653,6 +654,17 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
     if 'value.split(":")' in wg_src:
         naive.append("Endpoint")
     uses = gen_src.count("SplitHostPort(") >= 2 and "SplitHostPort(" in wg_src
+    disp = code_only(read(f"{CORE}/dispatch.go") or "")
+    frame_src = disp[disp.find("func writeFrame"):] if "func writeFrame" in disp else ""
+    one_write = ("func writeFrame" in disp and "conn.Write(header[:])" not in disp
+                 and "frame := make([]byte, 9+len(data))" in disp
+                 and "conn.Write(frame)" in frame_src)
+    dropped = "conn.Close()" in disp and "io.ErrShortWrite" in disp
+    tested = read(f"{CORE}/dispatch_frame_test.go") is not None
+    probe(report, "V2", "V2-102 response frame is written in two writes, the second unchecked",
+          not (one_write and dropped and tested),
+          f"single-write frame: {one_write}, torn frame drops the conn: {dropped}, test present: {tested}")
+
     probe(report, "V2", "V2-304 host/port is cut on the first colon (IPv6 loses its groups)",
           not hp or not uses or bool(naive),
           f"helper: {bool(hp)}, three call sites use it: {uses}, still naive: {naive or 'none'}")

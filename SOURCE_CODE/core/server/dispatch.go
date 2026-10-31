@@ -30,18 +30,13 @@ func runDispatch(conn net.Conn) {
 	var writeMu sync.Mutex
 
 	writeResponse := func(reqId uint32, status uint8, data []byte) {
-		var header [9]byte
-		binary.LittleEndian.PutUint32(header[0:], reqId)
-		header[4] = status
-		binary.LittleEndian.PutUint32(header[5:], uint32(len(data)))
-
 		writeMu.Lock()
 		defer writeMu.Unlock()
-		if _, err := conn.Write(header[:]); err != nil {
-			return
-		}
-		if len(data) > 0 {
-			conn.Write(data) //nolint:errcheck — connection error caught on next read
+		if err := writeFrame(conn, reqId, status, data); err != nil {
+			// The peer already consumed a header announcing N bytes, so anything written
+			// after a torn frame is read as the tail of this one. There is no resync on
+			// this stream: drop the connection and let the deferred exit run.
+			conn.Close()
 		}
 	}
 
@@ -94,6 +89,30 @@ func runDispatch(conn net.Conn) {
 			}
 		}(reqId, string(methodBytes), payload)
 	}
+}
+
+// writeFrame writes one response frame — [reqId][status][dataLen][data], little-endian —
+// as a single write. Writing the header and the body separately lets a short or failed
+// second write leave a header behind with fewer bytes than it announces; the client then
+// consumes the *next* frame's bytes as this frame's body and never recovers (V2-102).
+func writeFrame(conn net.Conn, reqId uint32, status uint8, data []byte) error {
+	frame := make([]byte, 9+len(data))
+	binary.LittleEndian.PutUint32(frame[0:], reqId)
+	frame[4] = status
+	binary.LittleEndian.PutUint32(frame[5:], uint32(len(data)))
+	copy(frame[9:], data)
+
+	for len(frame) > 0 { // io.Writer may accept less than the whole buffer
+		n, err := conn.Write(frame)
+		frame = frame[n:]
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+	}
+	return nil
 }
 
 type handlerFn func(context.Context, []byte) ([]byte, error)
