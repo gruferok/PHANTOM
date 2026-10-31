@@ -338,6 +338,21 @@ MARKERS = [
 ]
 
 
+# Cards already fixed in *this* tree.
+#
+# The two global modes describe a tree that is entirely unfixed (baseline) or
+# entirely fixed (fixed). A tree in between — the normal state while fixes land
+# one review at a time — is neither, and before this set existed the default run
+# went red the moment the first fix was committed: `V-D01` is fixed in round 2
+# while twenty other cards are not, so neither mode could be green (rev/4_V7.md
+# §8, Verity's blocker). Entries here are expected to be gone in *both* modes,
+# which keeps `--expect=fixed` meaningful for everything else.
+#
+# Same idea as FIXED_IN_TREE in rev/verify_v2.py; add an id in the same commit
+# that lands its fix.
+FIXED_IN_TREE: set[str] = {"V-D01"}
+
+
 def check_markers(report: Report, verbose: bool, expect: str) -> None:
     for ident, rel, regex, what, baseline_hits in MARKERS:
         path = ROOT / rel
@@ -345,7 +360,13 @@ def check_markers(report: Report, verbose: bool, expect: str) -> None:
             report.add("B", f"{ident} {what}", False, f"{rel} does not exist")
             continue
         hits = len(re.findall(regex, path.read_text(errors="replace")))
-        if expect == "baseline":
+        if ident in FIXED_IN_TREE:
+            # The fix has landed here, so the marker must be gone whichever mode
+            # the caller runs (a marker of the "must not exist yet" shape flips
+            # to "must be there").
+            ok = hits >= 1 if baseline_hits == 0 else hits == 0
+            detail = f"{hits} hit(s) in {rel} (fixed in tree, expects {'>=1' if baseline_hits == 0 else '0'})"
+        elif expect == "baseline":
             ok = hits == baseline_hits
             detail = f"{hits} hit(s) in {rel} (baseline expects {baseline_hits})"
         elif baseline_hits == 0:
@@ -363,7 +384,10 @@ def check_generated_go(report: Report, verbose: bool, expect: str) -> None:
     """V-D01: the generated package is not in the tree, so `go build ./gen` fails."""
     gen = ROOT / "SOURCE_CODE" / "core" / "server" / "gen"
     go_files = sorted(p.name for p in gen.glob("*.go"))
-    if expect == "baseline":
+    if "V-D01" in FIXED_IN_TREE:
+        ok = bool(go_files)
+        detail = f"generated files: {go_files} (fixed in tree)" if ok else "no generated .go files"
+    elif expect == "baseline":
         ok = not go_files
         detail = "no generated .go files" if ok else f"generated files present: {go_files}"
     else:

@@ -830,15 +830,25 @@ def check_quarantine(report: Report, verbose: bool) -> None:
     """
     gen = ROOT / CORE / "gen"
     generated = sorted(p.name for p in gen.glob("*.go")) if gen.is_dir() else []
+    # The defect is "the package is not complete": either the .proto is gone or
+    # nothing was generated from it. Testing only `not generated` let the probe
+    # stay green with libcore.proto deleted, because FIXED_IN_TREE flips the
+    # expectation to "the defect is absent" - and a missing .proto does not make
+    # the package more complete (rev/4_V7.md §8).
+    has_proto = (gen / "libcore.proto").is_file()
     probe(report, "Q", "Q-01 `gen` package has no generated Go files (needs protoc)",
-          (gen / "libcore.proto").is_file() and not generated,
-          f"gen/ has libcore.proto, generated: {generated or 'none'}", "present")
+          not has_proto or not generated,
+          f"libcore.proto: {'yes' if has_proto else 'MISSING'}, generated: {generated or 'none'}",
+          "present")
     # A committed file is not enough: it has to be the whole binding, or the
     # build fails one symbol later. Count what the .proto declares.
     pb = read(f"{CORE}/gen/libcore.pb.go") or ""
     grpc = read(f"{CORE}/gen/libcore_grpc.pb.go") or ""
-    rpcs = re.findall(r"^\s*rpc (\w+)\(", open(ROOT / CORE / "gen" / "libcore.proto",
-                                               encoding="utf-8").read(), re.M)
+    # Through read(), not open(): the one direct call here made a missing
+    # libcore.proto kill the script with FileNotFoundError before check_inputs
+    # could report it, so the probe sat outside the gate that exists to catch
+    # exactly this (rev/4_V7.md §8, Verity's L).
+    rpcs = re.findall(r"^\s*rpc (\w+)\(", read(f"{CORE}/gen/libcore.proto") or "", re.M)
     covered = [r for r in rpcs if f"_{r}_FullMethodName" in grpc]
     probe(report, "Q", "Q-01 the committed bindings miss part of the service",
           not rpcs or len(covered) < len(rpcs),
