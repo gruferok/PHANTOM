@@ -1,0 +1,16 @@
+{
+  "project": "PHANTOM",
+  "agenthub_version": "2.1.0",
+  "source": "rev unknown",
+  "installed_at": "2026-10-31T02:54:51Z",
+  "stale_min": 30,
+  "roles": [
+    "coordinator",
+    "researcher",
+    "reviewer",
+    "builder",
+    "verifier",
+    "oncall"
+  ],
+  "branch_prefix": "arena/"
+}
