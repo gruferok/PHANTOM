@@ -3,6 +3,7 @@ package boxmain
 import (
 	"ThroneCore/internal/boxbox"
 	"context"
+	"fmt"
 	"os"
 	"os/signal"
 	runtimeDebug "runtime/debug"
@@ -16,6 +17,21 @@ import (
 	"github.com/sagernet/sing/common/json"
 	"github.com/spf13/cobra"
 )
+
+// Fatalf is how this package leaves when a start or a close will not unwind:
+// closeMonitor reaches it when instance.Start() has not returned FatalStopTimeout
+// after the signal that asked it to stop. It is a variable because the policy
+// belongs to whoever owns the process - main.go points it at emergencyExit,
+// which tries the teardown and still exits on a deadline - while the CLI
+// product, which has no teardown to run, keeps the plain log.Fatalf.
+//
+// Note that this is a real exit path, not a theoretical one: Create() is what
+// server.go:390/506 call, and by the time Start() hangs the box may already
+// hold a half-open TUN or a DNS hook. That is the case this hook exists for
+// (rev/4_V7.md V2-119).
+var Fatalf = func(msg string) {
+	log.Fatal(msg)
+}
 
 var commandRun = &cobra.Command{
 	Use:   "run",
@@ -133,5 +149,5 @@ func closeMonitor(ctx context.Context) {
 		return
 	default:
 	}
-	log.Fatal("sing-box did not close!")
+	Fatalf(fmt.Sprintf("sing-box did not close after %s, abandoning a start that will not unwind", C.FatalStopTimeout))
 }

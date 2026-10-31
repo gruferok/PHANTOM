@@ -3,7 +3,7 @@
 package ipc
 
 import (
-	"log"
+	"fmt"
 	"net"
 	"time"
 
@@ -18,21 +18,26 @@ func ConnectIPC(socketName string, expectedPid int) (net.Conn, error) {
 		return nil, err
 	}
 
+	// See ipc_unix.go: return, never exit. The caller owns the retry policy,
+	// and the exit code that used to come out of log.Fatalf matched
+	// exitCodeStartup only by coincidence.
+	fail := func(err error) (net.Conn, error) {
+		conn.Close()
+		return nil, err
+	}
+
 	type fdConn interface{ Fd() uintptr }
 	fc, ok := conn.(fdConn)
 	if !ok {
-		conn.Close()
-		log.Fatalf("ipc: pipe connection does not expose Fd() (type %T)", conn)
+		return fail(fmt.Errorf("ipc: pipe connection does not expose Fd() (type %T)", conn))
 	}
 
 	var serverPid uint32
 	if err := windows.GetNamedPipeServerProcessId(windows.Handle(fc.Fd()), &serverPid); err != nil {
-		conn.Close()
-		log.Fatalf("ipc: GetNamedPipeServerProcessId: %v", err)
+		return fail(fmt.Errorf("ipc: GetNamedPipeServerProcessId: %w", err))
 	}
 	if int(serverPid) != expectedPid {
-		conn.Close()
-		log.Fatalf("ipc: pipe server pid %d does not match expected parent pid %d", serverPid, expectedPid)
+		return fail(&PeerMismatchError{Peer: int(serverPid), Expected: expectedPid})
 	}
 	return conn, nil
 }

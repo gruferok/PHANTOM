@@ -5,7 +5,10 @@
 # Why this is not just `go test ./`: package main cannot be built from the
 # public checkout at all (rev/4_V2.md Q-01..Q-03):
 #
-#   Q-01  gen/ ships only libcore.proto; the generated Go files need protoc
+#   Q-01  gen/ shipped only libcore.proto; fixed in round 2 — the bindings are
+#         committed now, so this script takes them from the repository and no
+#         longer needs protoc. If they are missing it stops instead of
+#         generating them: the point of the fix is that a clone builds alone.
 #   Q-02  server_swap.go imports github.com/xtls/xray-core/throne, which exists
 #         only in the author's private fork; the fork also adds SetEgress,
 #         SetOutboundDNS and internet.ParseDomainStrategy
@@ -13,9 +16,9 @@
 #         harness clones HEAD instead and the vendored sing-box no longer
 #         type-checks against them
 #
-# So this script assembles a stand-in environment: it generates what protoc
-# would, and stubs *only dependency interfaces*, never the repository's own
-# files. What it compiles is the real server.go/dispatch.go/main.go/shutdown.go.
+# So this script assembles a stand-in environment: it stubs *only dependency
+# interfaces*, never the repository's own files. What it compiles is the real
+# server.go/dispatch.go/main.go/shutdown.go.
 #
 # Every substitution is marked "harness-only" in its own file. The script prints
 # them at the end so the report cannot overclaim.
@@ -25,37 +28,22 @@ W=${WORK:-/tmp/pkgcheck}
 export GOPROXY=off GOFLAGS=-mod=mod GOSUMDB=off GOPRIVATE='*' GOTOOLCHAIN=local
 say() { printf '\n== %s ==\n' "$1"; }
 
-say "dependencies (Go + protoc plugins)"
+say "dependencies (Go modules)"
 bash "$ROOT/rev/toolchain/fetch_go_deps.sh" >/dev/null 2>&1 || true
 command -v go >/dev/null || { echo "FATAL: no go; pip3 install go-bin"; exit 1; }
 
-# protoc comes from the protobuf tarball because pypi's build is python-only.
-if [ ! -x /tmp/bin/protoc-gen-go ]; then
-  mkdir -p /tmp/bin
-  ( cd /tmp/mods/protobuf-go && go build -o /tmp/bin/protoc-gen-go ./cmd/protoc-gen-go ) || exit 1
-fi
-# protoc-gen-go-grpc is a separate module inside grpc-go on a newer go
-# directive; it builds only against local clones.
-if [ ! -x /tmp/bin/protoc-gen-go-grpc ]; then
-  python3 "$ROOT/rev/toolchain/fix_grpc_plugin_mod.py" || exit 1
-  ( cd /tmp/mods/grpc-go/cmd/protoc-gen-go-grpc &&
-    go build -o /tmp/bin/protoc-gen-go-grpc . ) || exit 1
-fi
-if [ ! -x /tmp/pbsrc/cmake/protoc ]; then
-  echo "FATAL: need /tmp/pbsrc/cmake/protoc (see rev/toolchain/build_cpp.sh for the same cmake+ninja recipe)"
-  exit 1
-fi
-
+# No protoc here on purpose (Q-01): the bindings are committed. A build of the
+# core must not depend on the protobuf toolchain.
 say "copy of the server package"
 rm -rf "$W"; mkdir -p "$W"
 cp -r "$ROOT/SOURCE_CODE/core/server/." "$W/"
 cp -r "$ROOT/SOURCE_CODE/core/third_party" /tmp/ 2>/dev/null || true
 
-say "generate gen/ (Q-01)"
-PATH=/tmp/bin:$PATH /tmp/pbsrc/cmake/protoc -I "$W/gen" \
-  --go_out="$W/gen" --go_opt=paths=source_relative \
-  --go-grpc_out="$W/gen" --go-grpc_opt=paths=source_relative \
-  "$W/gen/libcore.proto" || exit 1
+say "gen/ comes from the repository (Q-01)"
+for f in libcore.pb.go libcore_grpc.pb.go; do
+  [ -f "$W/gen/$f" ] || { echo "FATAL: gen/$f is missing; the clone cannot build (Q-01 regressed)"; exit 1; }
+done
+echo "  gen/libcore.pb.go + gen/libcore_grpc.pb.go present, not generated here"
 
 say "stand-ins for the private fork (Q-02)"
 mkdir -p /tmp/stubs/throne
@@ -109,6 +97,11 @@ func DisableColor() {}
 func Create(config []byte) (*boxbox.Box, context.CancelFunc, error) { return nil, nil, nil }
 
 func Check(config []byte) error { return nil }
+
+// Harness-only: the real package has this hook (V2-119) and main.go assigns it
+// at the top of RunCore, so a stub without it fails to compile for the wrong
+// reason - the stand must mirror the interface it replaces.
+var Fatalf = func(msg string) { panic(msg) }
 EOF
 rm -f "$W"/internal/boxmain/cmd_*.go "$W"/internal/boxmain/main.go "$W"/internal/boxmain/color.go \
       "$W"/internal/boxmain/debug*.go
@@ -180,7 +173,7 @@ say "tests"
 go test -modfile="$W/go.check.mod" -count=1 -v ./ 2>&1 | tail -20
 
 say "what was substituted (for the report)"
-echo "  gen/            generated here with protoc + protoc-gen-go(-grpc)"
+echo "  (nothing)       gen/*.pb.go are the repository's own files now (Q-01)"
 echo "  throne          stub: private package (Q-02)"
 echo "  xray SetEgress/SetOutboundDNS/ParseDomainStrategy   no-op stubs (Q-02)"
 echo "  internal/boxmain, internal/distro/all, xray serial  reduced stubs (Q-03)"

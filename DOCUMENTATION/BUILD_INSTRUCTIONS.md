@@ -19,6 +19,29 @@ cd SOURCE_CODE/core/server
 go build -v -trimpath -ldflags "-s -w" -tags "with_gvisor,with_quic,with_dhcp,with_wireguard,with_shadowsocksr,with_ech,with_utls" -o ../../../PC_CLEAN_BUILD/PhantomCore.exe .
 ```
 
+`protoc` для этого шага не нужен: Go-биндинги протокола (`core/server/gen/*.pb.go`) лежат в репозитории.
+Если всё же понадобится их перегенерировать — см. раздел 1.2.1.
+
+### 1.2.1. Генерация protobuf (только при правке `libcore.proto`)
+Сгенерированные файлы **закоммичены**, потому что без них ядро не собирается вообще, а `protoc` не является
+зависимостью Go-сборки. Трогать этот раздел нужно, только если менялся сам `gen/libcore.proto`.
+
+Нужны `protoc` 3.21+ и два плагина:
+```bash
+go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.11
+go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
+```
+
+Затем из корня модуля (важно: пути в протоколе относительны именно ему):
+```bash
+cd SOURCE_CODE/core/server
+make proto      # перегенерация gen/*.pb.go
+make check      # перегенерация + провал, если результат отличается от закоммиченного
+```
+
+`make check` — замена CI-джобу «proto-up-to-date»: в репозитории нет CI, поэтому эта цель и есть проверка.
+Версии плагинов закреплены в `Makefile`; `make versions` показывает, что установлено локально.
+
 ### 1.3. Сборка графического интерфейса `PHANTOM.exe`
 ```bash
 cd SOURCE_CODE/pc

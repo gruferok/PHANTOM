@@ -17,6 +17,9 @@ Three groups:
   Q   — the quarantine: defects found by *building* the Go core in round 4
         (rev/4_V4.md), listed in rev/4_V2.md §7.5. Outside the frozen registry,
         but tracked by a probe so the fix has an acceptance test.
+  G   — one probe about the gate itself: every file the probes read must exist.
+        Without it a probe of the shape `read(x) or ""` passes on an empty tree
+        while checking nothing (rev/02_V6.md M-1).
 
 A probe proves a *pattern*, not a *runtime effect*. Where a finding needs a
 device, a Windows host or a toolchain, the registry says so and this script does
@@ -72,6 +75,10 @@ FIXED_IN_TREE = {
     "Q-10": "probeTargetOnce no longer reads `cancelled` off a URLTestResp",
     "V2-101": "fatal exits go through emergencyExit -> teardownAll (rev/4_V6.md)",
     "V2-301-2": "both early returns in the core-exit handler clear the pending-start flag",
+    "Q-01": "gen/*.pb.go are committed, so a clone builds without protoc",
+    "V2-118": "ipc.ConnectIPC returns errors; main.go owns the retry policy",
+    "V2-108a": "the too-frequent branch lifts the WFP hold before it returns (design 3.5)",
+    "V2-119": "a stuck start exits through an injectable hook that main points at emergencyExit",
 }
 
 
@@ -113,11 +120,40 @@ class Report:
 # primitives
 
 
+# Inputs the gate itself depends on exit.
+#
+# A probe written as `read(x) or ""` + regex cannot tell "the pattern is gone"
+# from "the file is gone", so on an empty tree it passes while checking nothing.
+# Verity's M-1 measured 15 of 113 doing exactly that (rev/02_V6.md §2.4, and I
+# reproduced 21 on this tree). Patching fifteen probes one by one would fix the
+# fifteen and leave the sixteenth to the next person, so the recording happens
+# in the primitives: everything the gate reads is noted here, and one probe at
+# the end fails if any of it was missing.
+_MISSING: list[str] = []
+
+# Paths a probe may legitimately find absent, e.g. one that asserts a file must
+# not exist. Empty today — V2-403 uses `.exists()` directly rather than `read`.
+ABSENT_OK: set[str] = set()
+
+
 def read(rel: str) -> str | None:
     path = ROOT / rel
     if not path.exists():
+        if rel not in ABSENT_OK:
+            _MISSING.append(rel)
         return None
     return path.read_text(errors="replace")
+
+
+def code_only(text: str) -> str:
+    """Drop comments before looking for a call.
+
+    A probe that greps for `log.Fatalf` in a file which *explains* log.Fatalf
+    matches the explanation (this bit me once already, and V2-118 is the second
+    time it would have: the fix documents what it removed).
+    """
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    return "\n".join(line.split("//")[0] for line in text.splitlines())
 
 
 def count(rel: str, pattern: str) -> int:
@@ -355,13 +391,21 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
           re.search(r"waitForFinished\(500\);\s*\n\s*started = false;\s*\n\s*Start\(\);",
                     read(f"{PC}/src/sys/Process.cpp") or "") is not None,
           "started = false -> Start() -> QProcess::start on a running process", expect)
-    probe(report, "V2", "V2-108 rate limit drops the guard and returns without a restart",
-    # Any number of plain statements may sit between the release and the return;
-    # the finding is that the branch returns without restarting, not the exact
-    # shape of the block (a stale form made this probe fail for the wrong reason).
-          re.search(r'Core exits too frequently[\s\S]{0,600}?NetGuard::Release\([^\n]*\n'
-                    r'(?:\s*[^\n]*\n)*?\s*return;', read(f"{PC}/src/sys/Process.cpp") or "") is not None,
-          "MW_show_log('too frequently') -> NetGuard::Release -> return (:98-103)", expect)
+    # Rescoped after agent-3's question in the round-2 reply thread: the
+    # `NetGuard::Release -> return` shape is the *design* terminal state (design
+    # 3.5), not the defect. With no restart coming, nothing would ever release
+    # the hold, and leaving it held would keep the machine offline until the
+    # safety timer. The defect this probe should catch is the opposite one: the
+    # branch leaving the guard held because nobody wrote the release.
+    #
+    # The old name described the release as the bug, which is why it read as
+    # "fail-closed or redesign" to a reviewer. Named V2-108a so the `fixed` flip
+    # does not swallow the two live V2-108 probes above.
+    rate_branch = re.search(r'Core exits too frequently[\s\S]{0,600}?return;',
+                            read(f"{PC}/src/sys/Process.cpp") or "")
+    probe(report, "V2", "V2-108a the rate-limit branch leaves the guard held",
+          rate_branch is not None and "NetGuard::Release" not in rate_branch.group(0),
+          "too-frequent branch lifts the WFP hold before returning (design 3.5)", expect)
     P("V2-109 a fresh http.Transport per CDP call", f"{CORE}/internal/browsercdp/browsercdp.go",
       r"client := &http\.Client\{Transport: &http\.Transport\{Proxy: nil\}\}", 1)
     P("V2-110 Sprintf over a user-supplied argument", f"{CORE}/server.go",
@@ -557,6 +601,37 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
     probe(report, "Q", "Q-H1 stand reads a hard-coded checkout path",
           'CORE = "/home/user/PHANTOM' in fr,
           "CORE from CORE= env or resolved from __file__", "fixed")
+    # V2-118 (round 2, from Verity's addition to agent-1's L-1): a library that
+    # calls log.Fatalf takes the retry policy away from its caller. The exit
+    # code happened to match exitCodeStartup — os.Exit(1) vs the constant 1 —
+    # which is exactly why it went unnoticed.
+    ipc_src = code_only("".join(read(f"{CORE}/ipc/{name}") or ""
+                                 for name in ("ipc_unix.go", "ipc_windows.go", "peer.go")))
+    probe(report, "V2", "V2-118 ipc exits the process instead of returning an error",
+          "log.Fatalf" in ipc_src or "os.Exit(" in ipc_src,
+          f"ConnectIPC returns errors: {len(ipc_src.splitlines())} lines of code scanned")
+    probe(report, "V2", "V2-118 the caller retries a socket that belongs to another process",
+          "ipc.IsPeerMismatch(err)" not in code_only(read(f"{CORE}/main.go") or ""),
+          "main.go stops retrying when the peer pid is not the parent's")
+
+    # V2-119 (round 2, from agent-3's correction to L-1): closeMonitor is the one
+    # log.Fatal that is reachable from the product *after* resources may already
+    # be half-installed. It cannot call emergencyExit - boxmain cannot import
+    # package main - so the policy travels as a hook the product installs.
+    stuck_src = code_only(read(f"{CORE}/internal/boxmain/cmd_run.go") or "")
+    # Only closeMonitor's own body: the default value of the hook legitimately
+    # calls log.Fatal for the CLI product, and matching the whole file would
+    # flag that default as the defect.
+    mon = re.search(r"func closeMonitor\([^)]*\)\s*\{[\s\S]*?\n\}", stuck_src)
+    mon_body = mon.group(0) if mon else ""
+    probe(report, "V2", "V2-119 closeMonitor exits the process itself",
+          "log.Fatal(" in mon_body,
+          "closeMonitor calls the Fatalf hook; main points it at emergencyExit" if mon_body
+          else "closeMonitor not found — probe is looking at nothing")
+    probe(report, "V2", "V2-119 the product does not install the exit hook",
+          "boxmain.Fatalf =" not in code_only(read(f"{CORE}/main.go") or ""),
+          "RunCore points boxmain.Fatalf at emergencyExit before the first Create()")
+
     probe(report, "Q", "Q-H2 stand replaces a module nothing clones",
           "qpack" not in (read("rev/toolchain/fetch_go_deps.sh") or ""),
           "fetch_go_deps.sh clones qpack, which build_core_main.sh replaces", "fixed")
@@ -590,6 +665,22 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
     armed = count(f"{PC}/src/sys/Process.cpp", r"start_profile_when_core_is_up = -1;")
     probe(report, "V2", "V2-301-2 both early returns leave start_profile_when_core_is_up armed",
           armed < 2, f"{armed} of 2 early returns clear it (rev/2_OPINION_V4.md)", expect)
+
+    # N4 from rev/2_REVIEW_V5.md: the positional probe above answers "which
+    # string comes first", not "is the restart suppressed". Verity deleted the
+    # return, kept the message, and it stayed green - i.e. it missed exactly the
+    # defect the card is about.
+    #
+    # Parsing the block, not measuring a window: the first `}` closes the refusal,
+    # so a return inside it is the whole question. (His suggested regex assumed
+    # the assignment follows the block immediately; in this file the rate-limit
+    # branch sits between them, and the comment below the guard contains the same
+    # identifier, so an adjacency regex would match the wrong thing.)
+    gb = re.search(r"if \(!guard_held\) \{([^}]*)\}", read(f"{PC}/src/sys/Process.cpp") or "")
+    refusal_returns = gb is not None and "return;" in gb.group(1)
+    probe(report, "V2", "V2-301 a refused guard falls through to the restart",
+          not refusal_returns,
+          f"the refusal block returns before falling through: {refusal_returns}", expect)
 
     # --- V2-301 fix (leader, round 3): the guard must be able to refuse
     ng_h = read(f"{PC}/include/sys/NetGuard.h") or ""
@@ -649,6 +740,10 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
 
 def _walk(rel: str, suffix: str) -> list[str]:
     base = ROOT / rel
+    if not base.is_dir():
+        if rel not in ABSENT_OK:
+            _MISSING.append(rel + "/")
+        return []
     out = []
     for dirpath, _dirnames, filenames in os.walk(base):
         if "third_party" in dirpath or "3rdparty" in dirpath:
@@ -735,9 +830,30 @@ def check_quarantine(report: Report, verbose: bool) -> None:
     """
     gen = ROOT / CORE / "gen"
     generated = sorted(p.name for p in gen.glob("*.go")) if gen.is_dir() else []
+    # The defect is "the package is not complete": either the .proto is gone or
+    # nothing was generated from it. Testing only `not generated` let the probe
+    # stay green with libcore.proto deleted, because FIXED_IN_TREE flips the
+    # expectation to "the defect is absent" - and a missing .proto does not make
+    # the package more complete (rev/4_V7.md §8).
+    has_proto = (gen / "libcore.proto").is_file()
     probe(report, "Q", "Q-01 `gen` package has no generated Go files (needs protoc)",
-          (gen / "libcore.proto").is_file() and not generated,
-          f"gen/ has libcore.proto, generated: {generated or 'none'}", "present")
+          not has_proto or not generated,
+          f"libcore.proto: {'yes' if has_proto else 'MISSING'}, generated: {generated or 'none'}",
+          "present")
+    # A committed file is not enough: it has to be the whole binding, or the
+    # build fails one symbol later. Count what the .proto declares.
+    pb = read(f"{CORE}/gen/libcore.pb.go") or ""
+    grpc = read(f"{CORE}/gen/libcore_grpc.pb.go") or ""
+    # Through read(), not open(): the one direct call here made a missing
+    # libcore.proto kill the script with FileNotFoundError before check_inputs
+    # could report it, so the probe sat outside the gate that exists to catch
+    # exactly this (rev/4_V7.md §8, Verity's L).
+    rpcs = re.findall(r"^\s*rpc (\w+)\(", read(f"{CORE}/gen/libcore.proto") or "", re.M)
+    covered = [r for r in rpcs if f"_{r}_FullMethodName" in grpc]
+    probe(report, "Q", "Q-01 the committed bindings miss part of the service",
+          not rpcs or len(covered) < len(rpcs),
+          f"{len(covered)} of {len(rpcs)} rpc methods have a FullMethodName; "
+          f"{pb.count('type ') } type declarations in libcore.pb.go", "fixed")
 
     swap = read(f"{CORE}/server_swap.go") or ""
     probe(report, "Q", "Q-02 imports github.com/xtls/xray-core/throne (absent from the public fork)",
@@ -822,6 +938,22 @@ def check_quarantine(report: Report, verbose: bool) -> None:
 # main
 
 
+def check_inputs(report: Report) -> None:
+    """The gate must see every input it was written against (M-1).
+
+    Runs last, after every probe has had its say, so the list is complete even
+    when a group is skipped by `--only`.
+    """
+    missing = sorted(set(_MISSING))
+    report.add(
+        "G",
+        "every input the gate reads exists",
+        not missing,
+        "all inputs present" if not missing
+        else f"{len(missing)} missing, e.g. {missing[:4]} — probes below may be passing on nothing",
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--expect", choices=["present", "fixed"], default="present")
@@ -830,6 +962,7 @@ def main() -> int:
     args = parser.parse_args()
 
     report = Report()
+    _MISSING.clear()
     if args.only in (None, "R"):
         check_refutations(report, args.verbose)
     if args.only in (None, "Q"):
@@ -838,6 +971,8 @@ def main() -> int:
         check_findings(report, args.verbose, args.expect)
         for ident, why in NEEDS_RUNTIME.items():
             report.add("V2", f"{ident} needs runtime", False, why, skipped=True)
+
+    check_inputs(report)
 
     width = max(len(r.name) for r in report.results) + 2
     current = None
