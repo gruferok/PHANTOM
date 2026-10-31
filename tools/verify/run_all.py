@@ -391,9 +391,16 @@ def check_generated_go(report: Report, verbose: bool, expect: str) -> None:
     """
     gen = ROOT / "SOURCE_CODE" / "core" / "server" / "gen"
     go_files = sorted(p.name for p in gen.glob("*.go"))
+    # "Some .go file exists" is not the same as "the package builds". With
+    # libcore.pb.go deleted and doc.go left behind, bool(go_files) is still True
+    # and this check stayed green on half a package — the same vacuity M-1 was
+    # about, one layer up (rev/4_V7.md §4.4, Verity's L-1). Name both bindings.
+    want = {"libcore.pb.go", "libcore_grpc.pb.go"}
+    have = set(go_files)
     if "V-D01" in FIXED_IN_TREE:
-        ok = bool(go_files)
-        detail = f"generated files: {go_files} (fixed in tree)" if ok else "no generated .go files"
+        ok = want <= have
+        detail = (f"bindings present: {sorted(want & have)}" if ok
+                  else f"missing: {sorted(want - have)} (have {go_files})")
     elif expect == "baseline":
         ok = not go_files
         detail = "no generated .go files" if ok else f"generated files present: {go_files}"
