@@ -128,13 +128,23 @@ func RunCore() {
 
 	boxmain.DisableColor()
 
-	// Connect to GUI IPC socket, retry up to 10 times
+	// Connect to GUI IPC socket, retry up to 10 times.
+	//
+	// A peer mismatch is not retried. Every other failure is a dial that might
+	// succeed on the next attempt; this one means the socket belongs to a
+	// process that is not our parent, so ten retries would be ten more chances
+	// to talk to the wrong process. The check itself lives in ipc.ConnectIPC,
+	// which now returns instead of exiting — the retry policy is the caller's
+	// to set (rev/4_V6.md V2-118).
 	var conn net.Conn
 	var err error
 	for i := 0; i < 10; i++ {
 		conn, err = ipc.ConnectIPC(socketName, parentcheck.ParentPID)
 		if err == nil {
 			break
+		}
+		if ipc.IsPeerMismatch(err) {
+			emergencyExit(exitCodeStartup, "refusing the GUI socket: %v", err)
 		}
 		log.Printf("IPC connect attempt %d/10 failed: %v", i+1, err)
 		time.Sleep(500 * time.Millisecond)

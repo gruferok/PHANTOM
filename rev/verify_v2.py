@@ -76,6 +76,7 @@ FIXED_IN_TREE = {
     "V2-101": "fatal exits go through emergencyExit -> teardownAll (rev/4_V6.md)",
     "V2-301-2": "both early returns in the core-exit handler clear the pending-start flag",
     "Q-01": "gen/*.pb.go are committed, so a clone builds without protoc",
+    "V2-118": "ipc.ConnectIPC returns errors; main.go owns the retry policy",
 }
 
 
@@ -140,6 +141,17 @@ def read(rel: str) -> str | None:
             _MISSING.append(rel)
         return None
     return path.read_text(errors="replace")
+
+
+def code_only(text: str) -> str:
+    """Drop comments before looking for a call.
+
+    A probe that greps for `log.Fatalf` in a file which *explains* log.Fatalf
+    matches the explanation (this bit me once already, and V2-118 is the second
+    time it would have: the fix documents what it removed).
+    """
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    return "\n".join(line.split("//")[0] for line in text.splitlines())
 
 
 def count(rel: str, pattern: str) -> int:
@@ -579,6 +591,19 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
     probe(report, "Q", "Q-H1 stand reads a hard-coded checkout path",
           'CORE = "/home/user/PHANTOM' in fr,
           "CORE from CORE= env or resolved from __file__", "fixed")
+    # V2-118 (round 2, from Verity's addition to agent-1's L-1): a library that
+    # calls log.Fatalf takes the retry policy away from its caller. The exit
+    # code happened to match exitCodeStartup — os.Exit(1) vs the constant 1 —
+    # which is exactly why it went unnoticed.
+    ipc_src = code_only("".join(read(f"{CORE}/ipc/{name}") or ""
+                                 for name in ("ipc_unix.go", "ipc_windows.go", "peer.go")))
+    probe(report, "V2", "V2-118 ipc exits the process instead of returning an error",
+          "log.Fatalf" in ipc_src or "os.Exit(" in ipc_src,
+          f"ConnectIPC returns errors: {len(ipc_src.splitlines())} lines of code scanned")
+    probe(report, "V2", "V2-118 the caller retries a socket that belongs to another process",
+          "ipc.IsPeerMismatch(err)" not in code_only(read(f"{CORE}/main.go") or ""),
+          "main.go stops retrying when the peer pid is not the parent's")
+
     probe(report, "Q", "Q-H2 stand replaces a module nothing clones",
           "qpack" not in (read("rev/toolchain/fetch_go_deps.sh") or ""),
           "fetch_go_deps.sh clones qpack, which build_core_main.sh replaces", "fixed")
