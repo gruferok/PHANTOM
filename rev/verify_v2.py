@@ -78,6 +78,9 @@ FIXED_IN_TREE = {
     "Q-01": "gen/*.pb.go are committed, so a clone builds without protoc",
     "V2-118": "ipc.ConnectIPC returns errors; main.go owns the retry policy",
     "V2-108a": "the too-frequent branch lifts the WFP hold before it returns (design 3.5)",
+    "V2-304": "DNS, WARP and wg-quick split host/port through one IPv6-aware helper",
+    "V2-305": "the WARP endpoint goes through the same helper",
+    "V2-306": "a wg-quick Endpoint goes through the same helper",
     "V2-119": "a stuck start exits through an injectable hook that main points at emergencyExit",
 }
 
@@ -631,6 +634,28 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
     probe(report, "V2", "V2-119 the product does not install the exit hook",
           "boxmain.Fatalf =" not in code_only(read(f"{CORE}/main.go") or ""),
           "RunCore points boxmain.Fatalf at emergencyExit before the first Create()")
+
+    # V2-304/305/306 share one fix and one probe. The defect shape is "cut on the
+    # first colon", which is what all three sites did; the fix is the helper in
+    # global/HostPort.h plus three call sites that use it. One probe, because a
+    # single site left behind is the same bug (rev/4_V7.md §9).
+    hp = code_only(read("SOURCE_CODE/pc/include/global/HostPort.h") or "")
+    gen_src = code_only(read(f"{PC}/src/configs/generate.cpp") or "")
+    wg_src = code_only(read(f"{PC}/src/configs/outbounds/wireguard.cpp") or "")
+    # Name the exact old shape per site. Matching the whole file for `SubStrBefore`
+    # flagged legitimate uses (the user-agent version, for one), which is how this
+    # probe first came out red on a fixed tree.
+    naive = []
+    if 'addr.split(":")' in gen_src:
+        naive.append("DNS")
+    if 'warp_ep.contains(":")' in gen_src:
+        naive.append("WARP")
+    if 'value.split(":")' in wg_src:
+        naive.append("Endpoint")
+    uses = gen_src.count("SplitHostPort(") >= 2 and "SplitHostPort(" in wg_src
+    probe(report, "V2", "V2-304 host/port is cut on the first colon (IPv6 loses its groups)",
+          not hp or not uses or bool(naive),
+          f"helper: {bool(hp)}, three call sites use it: {uses}, still naive: {naive or 'none'}")
 
     probe(report, "Q", "Q-H2 stand replaces a module nothing clones",
           "qpack" not in (read("rev/toolchain/fetch_go_deps.sh") or ""),
