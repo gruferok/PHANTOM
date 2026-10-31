@@ -96,6 +96,19 @@ namespace Configs_sys {
 
                 GetMainWindow()->profile_stop(true, true);
 
+                // v4 (V2-301): the refusal is checked before the rate limit, not
+                // after it. Both conditions mean "the core came back too fast", and
+                // the rate limit used to win the race and log "core exits too
+                // frequently" - a message about frequency - while the real news was
+                // that WFP refused to block direct egress and traffic is not
+                // tunnelled. A security message must not be masked by a routine one,
+                // and this is the only path where it could be.
+                if (!guard_held) {
+                    MW_show_log("[ERROR] " + QObject::tr("Traffic guard could not block direct egress; "
+                                                         "automatic restart refused. Traffic is NOT tunnelled."));
+                    return;
+                }
+
                 // Retry rate limit
                 if (coreRestartTimer.isValid()) {
                     if (coreRestartTimer.restart() < 10 * 1000) {
@@ -109,16 +122,6 @@ namespace Configs_sys {
                     }
                 } else {
                     coreRestartTimer.start();
-                }
-
-                // v3 (V2-301): fail closed. The core is down, the Tun adapter is
-                // gone and WFP refused to block direct egress: restarting anyway is
-                // exactly the silent leak this guard is meant to prevent. Stop here
-                // and say so; the user restarts manually if they accept the risk.
-                if (!guard_held) {
-                    MW_show_log("[ERROR] " + QObject::tr("Traffic guard could not block direct egress; "
-                                                         "automatic restart refused. Traffic is NOT tunnelled."));
-                    return;
                 }
 
                 // Restart

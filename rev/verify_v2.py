@@ -571,6 +571,16 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
           "no updater in PC_CLEAN_BUILD", expect)
     P("V2-404 README says Go 1.22 while go.mod says 1.26", "README.md", r"Go 1\.22", 3)
 
+    # --- V2-301 fix 2 (round 4): a refusal must not be masked by the rate limit
+    # rev/2_REVIEW_V3.md L: the guard check sat after the rate limit, so the
+    # "too frequently" message won and the security message was lost.
+    proc = read(f"{PC}/src/sys/Process.cpp") or ""
+    guard_pos = proc.find("if (!guard_held)")
+    rate_pos = proc.find("Core exits too frequently")
+    probe(report, "V2", "V2-301 a refused guard is masked by the 'core exits too frequently' branch",
+          not (0 <= guard_pos < rate_pos),
+          f"guard check at {guard_pos}, rate-limit message at {rate_pos}", expect)
+
     # --- V2-301 fix (leader, round 3): the guard must be able to refuse
     ng_h = read(f"{PC}/include/sys/NetGuard.h") or ""
     probe(report, "V2", "V2-301 Hold still returns void (caller cannot see a refusal)",
