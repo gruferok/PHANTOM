@@ -342,6 +342,21 @@ MARKERS = [
 ]
 
 
+# Cards already fixed in *this* tree.
+#
+# The two global modes describe a tree that is entirely unfixed (baseline) or
+# entirely fixed (fixed). A tree in between — the normal state while fixes land
+# one review at a time — is neither, and before this set existed the default run
+# went red the moment the first fix was committed: `V-D01` is fixed in round 2
+# while twenty other cards are not, so neither mode could be green (rev/4_V7.md
+# §8, Verity's blocker). Entries here are expected to be gone in *both* modes,
+# which keeps `--expect=fixed` meaningful for everything else.
+#
+# Same idea as FIXED_IN_TREE in rev/verify_v2.py; add an id in the same commit
+# that lands its fix.
+FIXED_IN_TREE: set[str] = {"V-D01"}
+
+
 def check_markers(report: Report, verbose: bool, expect: str) -> None:
     for ident, rel, regex, what, baseline_hits in MARKERS:
         path = ROOT / rel
@@ -349,7 +364,13 @@ def check_markers(report: Report, verbose: bool, expect: str) -> None:
             report.add("B", f"{ident} {what}", False, f"{rel} does not exist")
             continue
         hits = len(re.findall(regex, path.read_text(errors="replace")))
-        if expect == "baseline":
+        if ident in FIXED_IN_TREE:
+            # The fix has landed here, so the marker must be gone whichever mode
+            # the caller runs (a marker of the "must not exist yet" shape flips
+            # to "must be there").
+            ok = hits >= 1 if baseline_hits == 0 else hits == 0
+            detail = f"{hits} hit(s) in {rel} (fixed in tree, expects {'>=1' if baseline_hits == 0 else '0'})"
+        elif expect == "baseline":
             ok = hits == baseline_hits
             detail = f"{hits} hit(s) in {rel} (baseline expects {baseline_hits})"
         elif baseline_hits == 0:
@@ -364,10 +385,27 @@ def check_markers(report: Report, verbose: bool, expect: str) -> None:
 
 
 def check_generated_go(report: Report, verbose: bool, expect: str) -> None:
-    """V-D01: the generated package is not in the tree, so `go build ./gen` fails."""
+    """V-D01: is the generated package in the tree?
+
+    In `baseline` mode the defect is its absence (`go build ./gen` fails, which
+    is what round 4 measured). In `fixed` mode — and always, once V-D01 is in
+    FIXED_IN_TREE — the expectation is the opposite: the files have to be there.
+    The old docstring stated only the first half and so misdescribed what a
+    green run means in the other mode (rev/4_V7.md §4.4, Verity's L).
+    """
     gen = ROOT / "SOURCE_CODE" / "core" / "server" / "gen"
     go_files = sorted(p.name for p in gen.glob("*.go"))
-    if expect == "baseline":
+    # "Some .go file exists" is not the same as "the package builds". With
+    # libcore.pb.go deleted and doc.go left behind, bool(go_files) is still True
+    # and this check stayed green on half a package — the same vacuity M-1 was
+    # about, one layer up (rev/4_V7.md §4.4, Verity's L-1). Name both bindings.
+    want = {"libcore.pb.go", "libcore_grpc.pb.go"}
+    have = set(go_files)
+    if "V-D01" in FIXED_IN_TREE:
+        ok = want <= have
+        detail = (f"bindings present: {sorted(want & have)}" if ok
+                  else f"missing: {sorted(want - have)} (have {go_files})")
+    elif expect == "baseline":
         ok = not go_files
         detail = "no generated .go files" if ok else f"generated files present: {go_files}"
     else:
