@@ -669,6 +669,15 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
           stand_ok,
           f"api widening present in tools/verify/go/github_only_build.sh: {stand_ok}")
 
+    # The stand used to invent an empty module for anything it could not find (`auto_stub`),
+    # which turns "the stand is blind" into "the product is broken" — the exact failure mode
+    # §6.1 warns about. It must fetch at the pinned version, and say STUB loudly when it cannot.
+    fetches = ("fetch_missing" in stand and "resolve_deps" in stand
+               and "the build is no longer honest" in stand)
+    probe(report, "Q", "Q-H3 the stand fetches deps instead of inventing empty modules",
+          fetches,
+          f"fetch-first resolution present in tools/verify/go/github_only_build.sh: {fetches}")
+
     probe(report, "Q", "Q-H2 stand replaces a module nothing clones",
           "qpack" not in (read("rev/toolchain/fetch_go_deps.sh") or ""),
           "fetch_go_deps.sh clones qpack, which build_core_main.sh replaces", "fixed")

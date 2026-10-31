@@ -46,7 +46,7 @@ gopkg.in/yaml.v3 github.com/go-yaml/yaml v3.0.1
 go.yaml.in/yaml/v3 github.com/yaml/go-yaml v3.0.4
 # Needed only once the documented tags are switched on: the with_gvisor / with_quic
 # stacks pull these in, and a tag-less `go build .` never asks for them (it used to be
-# the only thing auto_stub looked at, so a cold mirror built tag-less but not tagged).
+# the only thing the old tag-less probe looked at, so a cold mirror built tag-less but not tagged).
 github.com/google/uuid github.com/google/uuid v1.6.0
 github.com/pelletier/go-toml github.com/pelletier/go-toml v1.9.5
 github.com/robfig/cron/v3 github.com/robfig/cron v3.0.1
@@ -182,19 +182,70 @@ go.opentelemetry.io/contrib/detectors/gcp
 
 echo "wrote $WORKDIR/go.work ($(grep -c '=>' "$WORKDIR/go.work") replaces)"
 
-# Some modules are pulled in only by the module graph (test deps of grpc, otel, cloud).
-# They are never compiled for this target, so a stub with just a go.mod is enough. Any that
-# the build actually needs will fail loudly with "no Go files", which is the intended signal.
-auto_stub() {
+# Modules the tables above do not cover get resolved from GitHub at the exact version the
+# graph asks for. They must NOT be stubbed: an empty module satisfies the module graph and
+# then fails somewhere else, which turns "the stand cannot see this dependency" into "the
+# product is broken" — the one failure mode this whole review keeps finding. A stub is only
+# justified for GRAPH_ONLY (Windows-only packages that are never compiled here).
+fetch_missing() { # module version -> prints the mirror dir, fails if GitHub has no such thing
+    mod=$1; ver=$2
+    ver=${ver%%+incompatible}   # v2.0.3+incompatible is a git tag of v2.0.3, not a version
+    case "$mod" in github.com/*) ;; *) return 1 ;; esac
+    slug=${mod#github.com/}
+    repo=$(printf '%s' "$slug" | cut -d/ -f1-3)
+    case "${mod##*/}" in v[0-9]*) repo=$(printf '%s' "$slug" | cut -d/ -f1-2) ;; esac
+    dir="$MIRROR/$(name "$mod")"
+    if [ -d "$dir/.git" ]; then ensure_go_mod "$mod" "$dir"; printf '%s' "$dir"; return 0; fi
+    git clone -q --filter=blob:none "https://github.com/$repo" "$dir" 2>/dev/null \
+        || { rm -rf "$dir"; return 1; }
+    case "$ver" in
+        *-*) # pseudo-version: the suffix is an abbreviated sha, widen it before fetching
+            short=${ver##*-}
+            full=$(gh api "repos/$repo/commits/$short" --jq .sha 2>/dev/null || true)
+            if [ ${#full} -eq 40 ]; then
+                if git -C "$dir" fetch -q --depth 1 origin "$full" 2>/dev/null \
+                   && git -C "$dir" checkout -q "$full" 2>/dev/null; then
+                    ensure_go_mod "$mod" "$dir"
+                    printf '%s' "$dir"; return 0
+                fi
+            fi
+            ;;
+    esac
+    if ! git -C "$dir" checkout -q "$ver" 2>/dev/null; then rm -rf "$dir"; return 1; fi
+    ensure_go_mod "$mod" "$dir"
+    printf '%s' "$dir"
+}
+
+# A replace to a local directory needs a go.mod there, but several of these repos predate
+# modules (github.com/ajg/form has none). Go synthesises one for a module download; for a
+# local replace we have to write it, or the build fails on a missing file that has nothing
+# to do with the product.
+ensure_go_mod() { # module dir
+    [ -f "$2/go.mod" ] && return 0
+    printf 'module %s\n\ngo 1.21\n' "$1" > "$2/go.mod"
+    printf 'go.mod synthesised for %s (no go.mod at %s)\n' "$1" "${2##*/}" >&2  # stdout is the return value
+}
+
+resolve_deps() { # tags — the same tags the real build uses, or tag-only deps stay invisible
+    tags=$1
     cd "$MOD"
     i=0
-    while [ $i -lt 80 ]; do
-        out=$(GOWORK="$WORKDIR/go.work" GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go build . 2>&1 || true)
-        mod=$(printf '%s\n' "$out" | grep -oE '[A-Za-z0-9._/-]+@v[^ :]*: module lookup disabled' \
-              | head -1 | sed 's/@v.*//')
-        [ -z "$mod" ] && break
-        printf 'stub %s\n' "$mod"
-        dir=$(stub "$mod")
+    while [ $i -lt 400 ]; do
+        # -o /dev/null: without it `go build` drops a ThroneCore binary into the working tree,
+        # and a probe run then leaves 89 MB of artifact inside the repository.
+        out=$(GOWORK="$WORKDIR/go.work" GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local \
+              go build -tags "$tags" -o /dev/null . 2>&1 || true)
+        hit=$(printf '%s\n' "$out" | grep -oE '[A-Za-z0-9._/-]+@v[^ :]*: module lookup disabled' \
+              | head -1)
+        [ -z "$hit" ] && break
+        mod=${hit%%@v*}
+        ver=$(printf '%s' "$hit" | sed 's/^[^@]*@//; s/:.*//')
+        if dir=$(fetch_missing "$mod" "$ver") && [ -n "$dir" ]; then
+            printf 'fetch %s @%s\n' "$mod" "$ver"
+        else
+            printf 'STUB  %s @%s — not resolvable on GitHub, the build is no longer honest\n' "$mod" "$ver"
+            dir=$(stub "$mod")
+        fi
         if ! grep -q "^\t$mod => " "$WORKDIR/go.work"; then
             sed -i "s|^replace (|replace (\n\t$mod => $dir|" "$WORKDIR/go.work"
         fi
@@ -244,7 +295,7 @@ DOC_TAGS=$(grep -o 'tags "[^"]*"' "$REPO/DOCUMENTATION/BUILD_INSTRUCTIONS.md" | 
 : "${DOC_TAGS:=with_gvisor,with_quic,with_dhcp,with_wireguard,with_shadowsocksr,with_utls}"
 
 if [ "$DO_BUILD" = "--build" ] || [ "$DO_BUILD" = "--test" ]; then
-    auto_stub
+    resolve_deps "$DOC_TAGS"
     toolchain_note
     prepare_copy /tmp/phantom-github-build
     cd /tmp/phantom-github-build/core/server
