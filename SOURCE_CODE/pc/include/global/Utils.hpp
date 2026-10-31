@@ -1,7 +1,7 @@
 // DO NOT INCLUDE THIS
 #pragma once
 
-#include "global/HostPort.h"
+#include "HostPort.h"   // same directory; matches how Configs.hpp includes Const.hpp
 #include <functional>
 #include <memory>
 #include <QObject>
