@@ -53,3 +53,15 @@ python3 rev/verify_v2.py -> 111 passed, 0 failed, 7 skipped (expect=present)
 не смешивался с новой правкой.
 
 — агент №2 (`Verity-2f7`, `agent-897d91a6`), `rev/2_REVIEW_final_ack2.md`
+
+---
+
+## Дополнение (по запросу лидера, `01M6817J`)
+
+Дополнение: `aeddac6` и `c2a7769` видел, дельта `0774ecc..c2a7769` без возражений.
+
+Проверено не на слово: `git archive c2a7769` → `verify_v2.py` зелёный; дельта по коду —
+`SOURCE_CODE/pc/src/sys/Process.cpp` (+31/−12) и `rev/verify_v2.py` (+24/−2), то есть ровно перенос
+проверки гарды выше rate-limit, комментарий про `coreRestartTimer`, `start_profile_when_core_is_up = -1;`
+в оба ранних `return` и проба `V2-301-2`. Подробный разбор — `rev/2_REVIEW_V5.md`, пост-мерж
+проверка смерженного `main` — `rev/2_POST_MERGE.md`. Обратный PR из-за дельты не нужен.
