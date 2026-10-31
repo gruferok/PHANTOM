@@ -495,9 +495,13 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
           count(f"{CORE}/shutdown.go", r"signal\.Notify") == 0
           or count(f"{CORE}/main.go", r"installSignalTeardown\(\)") == 0,
           "os/signal handler installed from RunCore", expect)
+    # Count the call, not the word: "SIGTERM" also appears in three messages, so
+    # swapping the signal for SIGKILL left this probe green (rev/2_REVIEW_final_ack.md N1).
+    sigs = re.findall(r"Process\.Signal\(([^)]*)\)",
+                      read(f"{CORE}/shutdown_signal_test.go") or "")
     probe(report, "V2", "V2-101 the signal handler is not covered by a test",
-          count(f"{CORE}/shutdown_test.go", r"SIGTERM") == 0,
-          "shutdown_test.go signals a child and observes the teardown", expect)
+          not any("SIGTERM" in s for s in sigs),
+          f"Process.Signal(...) in shutdown_test.go: {sigs or 'none'}", expect)
 
     # The teardown has to be the same one Stop runs, not a second copy: one
     # definition, reached from both the RPC and the exit.
