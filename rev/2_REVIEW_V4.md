@@ -206,7 +206,7 @@ python3 tools/verify/run_all.py -> 28 passed, 0 failed, 4 skipped
 
 Скрипт, которым собирается стенд, зашит на абсолютный путь **этой** песочницы. `build_core_main.sh`
 корректен: он берёт `ROOT` от `$(dirname "$0")/../..`, а `fix_replaces.py` — нет, и вызывается из
-`build_core_main.sh:103` как `python3 "$ROOT/rev/toolchain/fix_replaces.py"` **без аргумента пути**,
+`build_core_main.sh:140` как `python3 "$ROOT/rev/toolchain/fix_replaces.py"` **без аргумента пути**,
 так что на любой другой машине он либо упадёт, либо (хуже) прочитает **чужой** каталог, если тот
 существует, и отчёт «собралось» будет про другое дерево.
 
