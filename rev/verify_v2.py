@@ -591,6 +591,22 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
     probe(report, "V2", "V2-301-2 both early returns leave start_profile_when_core_is_up armed",
           armed < 2, f"{armed} of 2 early returns clear it (rev/2_OPINION_V4.md)", expect)
 
+    # N4 from rev/2_REVIEW_V5.md: the positional probe above answers "which
+    # string comes first", not "is the restart suppressed". Verity deleted the
+    # return, kept the message, and it stayed green - i.e. it missed exactly the
+    # defect the card is about.
+    #
+    # Parsing the block, not measuring a window: the first `}` closes the refusal,
+    # so a return inside it is the whole question. (His suggested regex assumed
+    # the assignment follows the block immediately; in this file the rate-limit
+    # branch sits between them, and the comment below the guard contains the same
+    # identifier, so an adjacency regex would match the wrong thing.)
+    gb = re.search(r"if \(!guard_held\) \{([^}]*)\}", read(f"{PC}/src/sys/Process.cpp") or "")
+    refusal_returns = gb is not None and "return;" in gb.group(1)
+    probe(report, "V2", "V2-301 a refused guard falls through to the restart",
+          not refusal_returns,
+          f"the refusal block returns before falling through: {refusal_returns}", expect)
+
     # --- V2-301 fix (leader, round 3): the guard must be able to refuse
     ng_h = read(f"{PC}/include/sys/NetGuard.h") or ""
     probe(report, "V2", "V2-301 Hold still returns void (caller cannot see a refusal)",
