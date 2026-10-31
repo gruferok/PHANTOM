@@ -72,6 +72,7 @@ FIXED_IN_TREE = {
     "Q-10": "probeTargetOnce no longer reads `cancelled` off a URLTestResp",
     "V2-101": "fatal exits go through emergencyExit -> teardownAll (rev/4_V6.md)",
     "V2-301-2": "both early returns in the core-exit handler clear the pending-start flag",
+    "Q-01": "gen/*.pb.go are committed, so a clone builds without protoc",
 }
 
 
@@ -754,6 +755,17 @@ def check_quarantine(report: Report, verbose: bool) -> None:
     probe(report, "Q", "Q-01 `gen` package has no generated Go files (needs protoc)",
           (gen / "libcore.proto").is_file() and not generated,
           f"gen/ has libcore.proto, generated: {generated or 'none'}", "present")
+    # A committed file is not enough: it has to be the whole binding, or the
+    # build fails one symbol later. Count what the .proto declares.
+    pb = read(f"{CORE}/gen/libcore.pb.go") or ""
+    grpc = read(f"{CORE}/gen/libcore_grpc.pb.go") or ""
+    rpcs = re.findall(r"^\s*rpc (\w+)\(", open(ROOT / CORE / "gen" / "libcore.proto",
+                                               encoding="utf-8").read(), re.M)
+    covered = [r for r in rpcs if f"_{r}_FullMethodName" in grpc]
+    probe(report, "Q", "Q-01 the committed bindings miss part of the service",
+          not rpcs or len(covered) < len(rpcs),
+          f"{len(covered)} of {len(rpcs)} rpc methods have a FullMethodName; "
+          f"{pb.count('type ') } type declarations in libcore.pb.go", "fixed")
 
     swap = read(f"{CORE}/server_swap.go") or ""
     probe(report, "Q", "Q-02 imports github.com/xtls/xray-core/throne (absent from the public fork)",
