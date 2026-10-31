@@ -103,9 +103,16 @@ namespace Configs_sys {
                 // that WFP refused to block direct egress and traffic is not
                 // tunnelled. A security message must not be masked by a routine one,
                 // and this is the only path where it could be.
+                //
+                // Observable side effect, named so the next reader does not take it
+                // for an oversight: because the refusal now returns before the rate
+                // limit, `coreRestartTimer` is no longer reset by it. That is the
+                // accurate behaviour - the frequency of crashes is a property of the
+                // core, not of whether the guard engaged - but it is a change.
                 if (!guard_held) {
                     MW_show_log("[ERROR] " + QObject::tr("Traffic guard could not block direct egress; "
                                                          "automatic restart refused. Traffic is NOT tunnelled."));
+                    start_profile_when_core_is_up = -1;
                     return;
                 }
 
@@ -118,6 +125,7 @@ namespace Configs_sys {
                         // hold - lift it now rather than leave the machine offline
                         // until the safety timer fires (design 3.5).
                         NetGuard::Release("core exits too frequently");
+                        start_profile_when_core_is_up = -1;
                         return;
                     }
                 } else {

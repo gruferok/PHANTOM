@@ -71,6 +71,7 @@ FIXED_IN_TREE = {
     "Q-08": "mainwindow_chain.cpp includes mainwindow.h, not the interface header",
     "Q-10": "probeTargetOnce no longer reads `cancelled` off a URLTestResp",
     "V2-101": "fatal exits go through emergencyExit -> teardownAll (rev/4_V6.md)",
+    "V2-301-2": "both early returns in the core-exit handler clear the pending-start flag",
 }
 
 
@@ -355,8 +356,11 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
                     read(f"{PC}/src/sys/Process.cpp") or "") is not None,
           "started = false -> Start() -> QProcess::start on a running process", expect)
     probe(report, "V2", "V2-108 rate limit drops the guard and returns without a restart",
-          re.search(r'Core exits too frequently[^\n]*\n\s*[^\n]*\n(?:\s*//[^\n]*\n)*\s*NetGuard::Release'
-                    r'[^\n]*\n\s*return;', read(f"{PC}/src/sys/Process.cpp") or "") is not None,
+    # Any number of plain statements may sit between the release and the return;
+    # the finding is that the branch returns without restarting, not the exact
+    # shape of the block (a stale form made this probe fail for the wrong reason).
+          re.search(r'Core exits too frequently[\s\S]{0,600}?NetGuard::Release\([^\n]*\n'
+                    r'(?:\s*[^\n]*\n)*?\s*return;', read(f"{PC}/src/sys/Process.cpp") or "") is not None,
           "MW_show_log('too frequently') -> NetGuard::Release -> return (:98-103)", expect)
     P("V2-109 a fresh http.Transport per CDP call", f"{CORE}/internal/browsercdp/browsercdp.go",
       r"client := &http\.Client\{Transport: &http\.Transport\{Proxy: nil\}\}", 1)
@@ -580,6 +584,12 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
     probe(report, "V2", "V2-301 a refused guard is masked by the 'core exits too frequently' branch",
           not (0 <= guard_pos < rate_pos),
           f"guard check at {guard_pos}, rate-limit message at {rate_pos}", expect)
+
+    # Agent 2's hygiene note: neither early return used to clear the pending-start
+    # flag. No reachable outcome was found, so this is hygiene, but it is cheap.
+    armed = count(f"{PC}/src/sys/Process.cpp", r"start_profile_when_core_is_up = -1;")
+    probe(report, "V2", "V2-301-2 both early returns leave start_profile_when_core_is_up armed",
+          armed < 2, f"{armed} of 2 early returns clear it (rev/2_OPINION_V4.md)", expect)
 
     # --- V2-301 fix (leader, round 3): the guard must be able to refuse
     ng_h = read(f"{PC}/include/sys/NetGuard.h") or ""
