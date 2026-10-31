@@ -381,7 +381,14 @@ def check_markers(report: Report, verbose: bool, expect: str) -> None:
 
 
 def check_generated_go(report: Report, verbose: bool, expect: str) -> None:
-    """V-D01: the generated package is not in the tree, so `go build ./gen` fails."""
+    """V-D01: is the generated package in the tree?
+
+    In `baseline` mode the defect is its absence (`go build ./gen` fails, which
+    is what round 4 measured). In `fixed` mode — and always, once V-D01 is in
+    FIXED_IN_TREE — the expectation is the opposite: the files have to be there.
+    The old docstring stated only the first half and so misdescribed what a
+    green run means in the other mode (rev/4_V7.md §4.4, Verity's L).
+    """
     gen = ROOT / "SOURCE_CODE" / "core" / "server" / "gen"
     go_files = sorted(p.name for p in gen.glob("*.go"))
     if "V-D01" in FIXED_IN_TREE:
