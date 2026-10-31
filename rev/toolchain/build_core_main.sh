@@ -97,6 +97,11 @@ func DisableColor() {}
 func Create(config []byte) (*boxbox.Box, context.CancelFunc, error) { return nil, nil, nil }
 
 func Check(config []byte) error { return nil }
+
+// Harness-only: the real package has this hook (V2-119) and main.go assigns it
+// at the top of RunCore, so a stub without it fails to compile for the wrong
+// reason - the stand must mirror the interface it replaces.
+var Fatalf = func(msg string) { panic(msg) }
 EOF
 rm -f "$W"/internal/boxmain/cmd_*.go "$W"/internal/boxmain/main.go "$W"/internal/boxmain/color.go \
       "$W"/internal/boxmain/debug*.go
