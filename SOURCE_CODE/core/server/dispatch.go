@@ -22,7 +22,9 @@ var globalServer = &server{}
 func runDispatch(conn net.Conn) {
 	defer func() {
 		conn.Close()
-		log.Fatal("IPC connection dropped, exiting")
+		// The GUI is gone: the box dies with it, but only after the DNS hook,
+		// the extra process and the Xray generations are undone.
+		emergencyExit(0, "IPC connection dropped, exiting")
 	}()
 
 	var writeMu sync.Mutex

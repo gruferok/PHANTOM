@@ -64,6 +64,9 @@ clone googleapis/google-cloud-go ""         cloudgo
 # Two module paths point at the same code: the repo replaces sagernet/wireguard-go
 # with the throneproj fork, and vendored sing-box imports golang.zx2c4.com/wireguard.
 clone WireGuard/wireguard-go   ""           wireguard-go
+clone go4org/mem               ""           go4org-mem
+clone go4org/netipx            ""           go4org-netipx
+clone quic-go/qpack           v0.5.1       qpack           # what quic-go 0.55 asks for
 
 # +incompatible modules ship without go.mod; a directory replace requires one.
 [ -f "$MODS/capnproto2/go.mod" ] || printf 'module zombiezen.com/go/capnproto2\n\ngo 1.20\n' > "$MODS/capnproto2/go.mod"
@@ -129,6 +132,10 @@ LOCAL = {
     "github.com/sagernet/sing": "/tmp/mods/sing",
     "github.com/sagernet/gliderssh": "/tmp/mods/gliderlabs-ssh",
     "github.com/xtls/xray-core": "/tmp/mods/xray-core",
+    # go4.org is imported by sing / sing-tun; its vanity domain is unreachable
+    # here just like golang.org's.
+    "go4.org/mem": "/tmp/mods/go4org-mem",
+    "go4.org/netipx": "/tmp/mods/go4org-netipx",
 }
 
 def lhs(line):

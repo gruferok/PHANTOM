@@ -70,6 +70,8 @@ FIXED_IN_TREE = {
     "Q-07": "%1 is back inside the string literal in edit_chain.cpp",
     "Q-08": "mainwindow_chain.cpp includes mainwindow.h, not the interface header",
     "Q-10": "probeTargetOnce no longer reads `cancelled` off a URLTestResp",
+    "V2-101": "fatal exits go through emergencyExit -> teardownAll (rev/4_V6.md)",
+    "V2-301-2": "both early returns in the core-exit handler clear the pending-start flag",
 }
 
 
@@ -305,10 +307,11 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
     P = lambda name, rel, pattern, n: probe_count(report, "V2", name, rel, pattern, n, expect)
 
     # --- core (V2-101 … V2-115)
+    # Was the headline card: dispatch logged fatal straight from the moment the
+    # socket dropped. Phrased as the defect so FIXED_IN_TREE flips it.
     probe(report, "V2", "V2-101 no graceful shutdown: fatal exits bypass Stop()",
-          count(f"{CORE}/dispatch.go", r'log\.Fatal\("IPC connection dropped, exiting"\)') == 1
-          and count(f"{CORE}/internal/process/process_unix.go", r"Pdeathsig") == 0,
-          "dispatch log.Fatal=1, Pdeathsig=0", expect)
+          count(f"{CORE}/dispatch.go", r'log\.Fatal\(') > 0,
+          f"dispatch log.Fatal={count(f'{CORE}/dispatch.go', r'log[.]Fatal[(]')}", expect)
     P("V2-102 response frame written in two calls", f"{CORE}/dispatch.go",
       r"conn\.Write\(header\[:\]\)", 1)
     P("V2-102 second write ignores its error", f"{CORE}/dispatch.go",
@@ -353,8 +356,11 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
                     read(f"{PC}/src/sys/Process.cpp") or "") is not None,
           "started = false -> Start() -> QProcess::start on a running process", expect)
     probe(report, "V2", "V2-108 rate limit drops the guard and returns without a restart",
-          re.search(r'Core exits too frequently[^\n]*\n\s*[^\n]*\n(?:\s*//[^\n]*\n)*\s*NetGuard::Release'
-                    r'[^\n]*\n\s*return;', read(f"{PC}/src/sys/Process.cpp") or "") is not None,
+    # Any number of plain statements may sit between the release and the return;
+    # the finding is that the branch returns without restarting, not the exact
+    # shape of the block (a stale form made this probe fail for the wrong reason).
+          re.search(r'Core exits too frequently[\s\S]{0,600}?NetGuard::Release\([^\n]*\n'
+                    r'(?:\s*[^\n]*\n)*?\s*return;', read(f"{PC}/src/sys/Process.cpp") or "") is not None,
           "MW_show_log('too frequently') -> NetGuard::Release -> return (:98-103)", expect)
     P("V2-109 a fresh http.Transport per CDP call", f"{CORE}/internal/browsercdp/browsercdp.go",
       r"client := &http\.Client\{Transport: &http\.Transport\{Proxy: nil\}\}", 1)
@@ -453,6 +459,108 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
     P("V2-319 dead second return", f"{CORE}/internal/boxdns/dns_manager_windows.go",
       r"return nil\n\t\treturn nil", 1)
 
+    # --- V2-101 fix (leader, round 4): every exit must run the teardown
+    # The card was "no graceful shutdown on the fatal exits". The probes below
+    # describe the *defect*, so in `present` mode they flip (see FIXED_IN_TREE).
+    # Residual `log.Fatal` calls are counted on purpose: the ipc/ and
+    # parentcheck/ ones fire before anything is installed on the machine, so
+    # they are outside the card rather than a hole left in it.
+    process_files = [f"{CORE}/main.go", f"{CORE}/dispatch.go", f"{CORE}/server.go"]
+    fatal_in_process = sum(count(rel, r"\blog\.Fatalln?f?\(") for rel in process_files)
+    probe(report, "V2", "V2-101 a fatal path exits without running the teardown",
+          fatal_in_process > 0, f"{fatal_in_process} log.Fatal in main/dispatch/server", expect)
+    exits = count(f"{CORE}/shutdown.go", r"os\.Exit\(")
+    exit_callers = count(f"{CORE}/shutdown.go", r"emergencyExit\(") - 1  # minus the definition
+    probe(report, "V2", "V2-101 no emergency exit, and os.Exit is not confined to one helper",
+          not (exits == 1 and count(f"{CORE}/shutdown.go", r"func emergencyExit\(") == 1),
+          f"{exits} os.Exit, {exit_callers} emergencyExit call sites in shutdown.go", expect)
+    probe(report, "V2", "V2-101 the fatal paths do not go through emergencyExit",
+          count(f"{CORE}/dispatch.go", r"emergencyExit\(") == 0
+          and count(f"{CORE}/main.go", r"emergencyExit\(") == 0,
+          "0 emergencyExit in dispatch.go/main.go", expect)
+
+    # Second half of the card: the teardown cannot run if the core is SIGKILLed,
+    # so the child must die with us at the kernel level.
+    probe(report, "V2", "V2-101 the extra process outlives a SIGKILLed core",
+          count(f"{CORE}/internal/process/deathsig_linux.go", r"Pdeathsig") == 0,
+          "PR_SET_PDEATHSIG -> SIGTERM on linux; darwin/freebsd still rely on the teardown", expect)
+
+    # Exit codes are a contract with the GUI: Process.cpp:60 logs non-zero as
+    # an error and zero as a clean stop, so "we could not start" reported as 0
+    # turns a failed launch into a clean shutdown (raised in rev/2_REVIEW_V4.md §1).
+    startup_zero = count(f"{CORE}/main.go", r"emergencyExit\(0, \"(THRONE_CORE_SOCKET not set|find parent|failed to connect to GUI socket)")
+    probe(report, "V2", "V2-101 a failed start exits 0, so the GUI logs it as a clean stop",
+          startup_zero > 0 or count(f"{CORE}/shutdown.go", r"exitCodeStartup") == 0,
+          f"{startup_zero} startup failure(s) still exit 0; exitCodeStartup in shutdown.go: "
+          f"{count(f'{CORE}/shutdown.go', r'exitCodeStartup')}", expect)
+
+    # Signals: until now "every exit" meant every exit the core chose.
+    probe(report, "V2", "V2-101 SIGTERM kills the core outside the teardown",
+          count(f"{CORE}/shutdown.go", r"signal\.Notify") == 0
+          or count(f"{CORE}/main.go", r"installSignalTeardown\(\)") == 0,
+          "os/signal handler installed from RunCore", expect)
+    # Count the call, not the word: "SIGTERM" also appears in three messages, so
+    # swapping the signal for SIGKILL left this probe green (rev/2_REVIEW_final_ack.md N1).
+    sigs = re.findall(r"Process\.Signal\(([^)]*)\)",
+                      read(f"{CORE}/shutdown_signal_test.go") or "")
+    probe(report, "V2", "V2-101 the signal handler is not covered by a test",
+          not any("SIGTERM" in s for s in sigs),
+          f"Process.Signal(...) in shutdown_test.go: {sigs or 'none'}", expect)
+
+    # The teardown has to be the same one Stop runs, not a second copy: one
+    # definition, reached from both the RPC and the exit.
+    probe(report, "V2", "V2-101 Stop does not share a teardown with the exit path",
+          count(f"{CORE}/server.go", r"teardownAllLocked\(\)") == 0
+          and count(f"{CORE}/shutdown.go", r"func teardownAllLocked\(") == 0,
+          "no shared teardownAllLocked", expect)
+    # Parse the function, do not measure a character window: an earlier version
+    # of this probe used {0,400} and silently changed meaning when a comment grew.
+    sh_txt = read(f"{CORE}/shutdown.go") or ""
+    ta = re.search(r"func teardownAll\(\) \{[\s\S]*?\n\}", sh_txt)
+    ta_takes_locks = ta is not None and "retireMu.Lock()" in ta.group(0)
+    exits_via_hook = "teardownOnExit()" in sh_txt
+    probe(report, "V2", "V2-101 teardownAll is not reachable from emergencyExit",
+          not (ta_takes_locks and exits_via_hook),
+          f"teardownAll takes retireMu: {ta_takes_locks}; exit calls the hook: {exits_via_hook}", expect)
+    # Lock order. Stop and teardownAll both take lifecycleMu before retireMu;
+    # teardownAll additionally holds teardownMu outside both. A teardown path
+    # that grabbed retireMu first would deadlock against a concurrent Stop.
+    sh = read(f"{CORE}/shutdown.go") or ""
+    order_ok = (sh.find("lifecycleMu.Lock()") < sh.find("cancelPendingRetires()")
+                < sh.find("retireMu.Lock()")) if "lifecycleMu.Lock()" in sh else False
+    probe(report, "V2", "V2-101 the exit path takes the locks in a different order than Stop",
+          not order_ok, "teardownAll: teardownMu -> lifecycleMu -> retireMu" if order_ok
+          else "lock order not visible in shutdown.go", expect)
+
+    # The watchdog panics in its own goroutine: main()'s recover never sees it.
+    wm = re.search(r"func watchMemory\(\) \{[\s\S]*?\n\}", read(f"{CORE}/main.go") or "")
+    probe(report, "V2", "V2-101 a panic in the memory watchdog aborts without a teardown",
+          wm is None or "recover()" not in wm.group(0), "watchMemory has no recover", expect)
+
+    # A test that can only pass proves nothing: the receipt is a test that
+    # observes the teardown from a child process, because emergencyExit never
+    # returns to the caller.
+    st = read(f"{CORE}/shutdown_test.go") or ""
+    probe(report, "V2", "V2-101 nothing proves the exit runs the teardown",
+          "SHUTDOWN_TEST_CHILD" not in st or "exec.Command" not in st,
+          "shutdown_test.go re-executes itself to observe the exit", expect)
+    probe(report, "V2", "V2-101 the deadline is not exercised",
+          "emergencyTeardownTimeout" not in st, "a wedged teardown is covered", expect)
+
+    # The stand has to work on a machine that is not this one: a hard-coded
+    # tree makes "it built" a statement about somebody else's checkout
+    # (rev/2_REVIEW_V4.md §3).
+    # These two guard the harness itself, not the project: a stand that only
+    # works in one checkout turns "it built" into a claim about somebody else's
+    # tree (rev/2_REVIEW_V4.md §3). Phrased as the defect, so expect=fixed.
+    fr = read("rev/toolchain/fix_replaces.py") or ""
+    probe(report, "Q", "Q-H1 stand reads a hard-coded checkout path",
+          'CORE = "/home/user/PHANTOM' in fr,
+          "CORE from CORE= env or resolved from __file__", "fixed")
+    probe(report, "Q", "Q-H2 stand replaces a module nothing clones",
+          "qpack" not in (read("rev/toolchain/fetch_go_deps.sh") or ""),
+          "fetch_go_deps.sh clones qpack, which build_core_main.sh replaces", "fixed")
+
     # --- docs / build (V2-401 … V2-404)
     probe(report, "V2", "V2-401 VERIFICATION cites test files nobody executes",
           _unexecuted_tests(), "Kotlin/Go test suites are in the doc, not in the gate", expect)
@@ -466,6 +574,22 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
           and not (ROOT / "PC_CLEAN_BUILD" / "updater").exists(),
           "no updater in PC_CLEAN_BUILD", expect)
     P("V2-404 README says Go 1.22 while go.mod says 1.26", "README.md", r"Go 1\.22", 3)
+
+    # --- V2-301 fix 2 (round 4): a refusal must not be masked by the rate limit
+    # rev/2_REVIEW_V3.md L: the guard check sat after the rate limit, so the
+    # "too frequently" message won and the security message was lost.
+    proc = read(f"{PC}/src/sys/Process.cpp") or ""
+    guard_pos = proc.find("if (!guard_held)")
+    rate_pos = proc.find("Core exits too frequently")
+    probe(report, "V2", "V2-301 a refused guard is masked by the 'core exits too frequently' branch",
+          not (0 <= guard_pos < rate_pos),
+          f"guard check at {guard_pos}, rate-limit message at {rate_pos}", expect)
+
+    # Agent 2's hygiene note: neither early return used to clear the pending-start
+    # flag. No reachable outcome was found, so this is hygiene, but it is cheap.
+    armed = count(f"{PC}/src/sys/Process.cpp", r"start_profile_when_core_is_up = -1;")
+    probe(report, "V2", "V2-301-2 both early returns leave start_profile_when_core_is_up armed",
+          armed < 2, f"{armed} of 2 early returns clear it (rev/2_OPINION_V4.md)", expect)
 
     # --- V2-301 fix (leader, round 3): the guard must be able to refuse
     ng_h = read(f"{PC}/include/sys/NetGuard.h") or ""

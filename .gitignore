@@ -1,0 +1,5 @@
+# локальное состояние агентов AgentHub
+.agenthub/
+
+# python bytecode (tools/, rev/toolchain/)
+__pycache__/
