@@ -10,7 +10,17 @@ package main
 // parent exiting used to call log.Fatal straight from that moment, so none of
 // it happened and the machine stayed dirty until the next launch.
 //
-// Everything below exists so that *every* exit runs the same teardown.
+// Everything below exists so that every exit *after the core starts running*
+// runs the same teardown.
+//
+// That qualifier is not weasel words (rev/1_V6.md L-1): parentcheck/ and ipc/
+// still call log.Fatalf, and they are right to. CheckParentProcess runs before
+// anything is installed, and the IPC dial loop runs before the socket is handed
+// to runDispatch, so at that moment there is no DNS hook, no extra process and
+// no Xray generation to undo - exiting there leaves the machine clean. Widening
+// the claim to cover them would mean either moving the teardown before the
+// resources exist (a no-op dressed as safety) or rewriting two packages to take
+// a callback they do not need.
 
 import (
 	"log"
