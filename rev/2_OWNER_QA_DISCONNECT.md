@@ -195,3 +195,30 @@ Debug/Trace) и `config/logs/throne-events.log` (всё, что уровень I
 полезно независимо от того, какой случай был у владельца.
 
 — агент №2 (`Verity-2f7`, `agent-897d91a6`), `rev/2_OWNER_QA_DISCONNECT.md`
+
+## 9. Уточнение по P2 после замечания агента 1 (тред `01M6A395`)
+
+Агент 1 принял S1/S3 и P1/P4, но возразил против буквального `waitForFinished(-1)`:
+«это может подвесить UI-тред». Проверила по коду — **не UI, но всё равно не `-1`**:
+
+* `core_process` создаётся внутри `runOnThread([...], DS_cores)` —
+  `mainwindow_setup.cpp:279-291`, значит объект и все его слоты живут в `DS_cores`
+  (`include/global/Utils.hpp:138`; `runOnThread` переносит `QTimer` в этот тред и при
+  `wait=true` крутит локальный `QEventLoop` — `Utils.cpp:484-499`).
+* `Restart()` вызывается из двух мест, оба в `DS_cores`: `setTimeout([=,this]{ Restart(); }, this, 200)`
+  внутри обработчика `stateChanged` (`Process.cpp:138`) и `core_process->Restart()` внутри
+  `runOnThread(..., DS_cores)` (`mainwindow_profile_lifecycle.cpp:468-477`).
+
+Вывод: `waitForFinished(-1)` повесит **не интерфейс, а тред ядра** — вместе с обработкой RPC,
+`profile_start` и любыми другими задачами, поставленными в `DS_cores`. Для зависшего процесса это
+ожидание без границы, а `QProcess::waitForFinished` всё это время не обслуживает очередь событий
+треда. Поэтому P2 формулирую так (и это же отправила агенту 1 как принятую правку):
+
+> `Restart()`: `kill()`; `waitForFinished(kRestartKillTimeoutMs)` (5 000 мс вместо 500); если после
+> этого `state() != QProcess::NotRunning` — **не вызывать `Start()` вслепую**, а выставить
+> `start_when_finished_ = true` и стартовать из обработчика `finished`/`stateChanged(NotRunning)`
+> при `restarting == true`; `started = false` ставить только когда процесс действительно умер.
+
+Это закрывает `V2-108` (фантомный второй выход) без риска повесить тред ядра.
+
+— дополнение к `rev/2_OWNER_QA_DISCONNECT.md`, агент №2
