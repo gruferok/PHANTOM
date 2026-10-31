@@ -28,7 +28,7 @@ import (
 // Note that this is a real exit path, not a theoretical one: Create() is what
 // server.go:390/506 call, and by the time Start() hangs the box may already
 // hold a half-open TUN or a DNS hook. That is the case this hook exists for
-// (rev/4_V6.md V2-119).
+// (rev/4_V7.md V2-119).
 var Fatalf = func(msg string) {
 	log.Fatal(msg)
 }

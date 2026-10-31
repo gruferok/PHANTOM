@@ -14,7 +14,7 @@ package main
 // runs the same teardown.
 //
 // That qualifier is not weasel words (rev/1_V6.md L-1; the argument was
-// sharpened by agent-3 in rev/4_V6.md §2). Three packages still exit by
+// sharpened by agent-3 in rev/4_V7.md §2). Three packages still exit by
 // themselves, and they are not all the same case:
 //
 //   * parentcheck/ - CheckParentProcess runs before anything is installed, so
