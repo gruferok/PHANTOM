@@ -289,7 +289,7 @@ void EditChain::beginAutoPick(const int groupID) {
     for (const int profileID : ChainPicker::orderCandidates(candidates, kAutoPickAttempts))
         pendingCandidates_ << profileID;
     if (pendingCandidates_.isEmpty()) {
-        setBusy(false, tr("Nothing in "%1" can be a hop here: every server in it is already in this "
+        setBusy(false, tr("Nothing in %1 can be a hop here: every server in it is already in this "
                           "chain, or is a chain or an auto selector itself.").arg(group->name));
         return;
     }

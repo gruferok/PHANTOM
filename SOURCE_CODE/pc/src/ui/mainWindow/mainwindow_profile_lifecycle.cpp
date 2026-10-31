@@ -511,28 +511,16 @@ void MainWindow::profile_start(int _id, const QString &reason) {
                 // route and no WFP filter of sing-tun's - every application would
                 // reach the internet directly. Hold the traffic across that gap
                 // (design 3.5); profile_start_stage2 releases it on success.
-                //
-                // V2-301: fail-closed. Hold() reports whether the WFP block
-                // actually engaged; without it the restart would send every
-                // application directly during the gap while the GUI believed
-                // the machine was held. The current profile keeps running
-                // instead, and the user is told why.
-                if (!Configs_sys::NetGuard::Hold(reason.isEmpty() ? QStringLiteral("profile restart") : reason)) {
-                    MW_show_log("<<<<<<<< " + tr("Restart cancelled: traffic hold unavailable "
-                                                "(WFP failed to engage), the current profile keeps running"));
-                    mu_starting.unlock();
-                    // Same UI cleanup the normal tail does; the swap-outcome
-                    // handling below it does not apply to an aborted restart.
-                    runOnUiThread([=, this] {
-                        restartMsgboxTimer->cancel();
-                        restartMsgboxTimer->deleteLater();
-                        restartMsgbox->deleteLater();
-                        m_profileConnecting = false;
-                        refresh_startstop_button();
-                    });
-                    return;
+                // v3 (V2-301): only claim the guard when it really engaged. A
+                // user-initiated switch still proceeds - the user asked for it and
+                // refusing would look like a hang - but it must never be silent:
+                // from here to the next Start every application leaves directly.
+                guard_held_for_restart_ = Configs_sys::NetGuard::Hold(
+                    reason.isEmpty() ? QStringLiteral("profile restart") : reason);
+                if (!guard_held_for_restart_) {
+                    MW_show_log("[ERROR] " + tr("Traffic guard is not engaged: until the new core is up, "
+                                                "traffic leaves directly."));
                 }
-                guard_held_for_restart_ = true;
                 profile_stop(false, false, true);
                 mu_stopping.lock();
                 mu_stopping.unlock();

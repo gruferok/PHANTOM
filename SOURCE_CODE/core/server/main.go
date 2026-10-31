@@ -9,7 +9,6 @@ import (
 	"log"
 	"net"
 	"os"
-	"os/signal"
 	"runtime"
 	runtimeDebug "runtime/debug"
 	"runtime/metrics"
@@ -39,8 +38,18 @@ func liveHeap() uint64 {
 	return sample[0].Value.Uint64()
 }
 
-// watchMemory takes the core down when the live heap runs away
+// watchMemory takes the core down when the live heap runs away.
+//
+// It runs in its own goroutine, so a panic here never reaches main()'s recover:
+// unrecovered it would abort the process with no unwind, leaving the system DNS
+// pointing at a dead TUN and the extra process orphaned. Recover here and hand
+// the exit to the same path every other fatal outcome uses.
 func watchMemory() {
+	defer func() {
+		if r := recover(); r != nil {
+			emergencyExit(exitCodeWatchdog, "memory watchdog: %v", r)
+		}
+	}()
 	for {
 		time.Sleep(memoryCheckInterval)
 
@@ -66,10 +75,7 @@ func watchMemory() {
 		} else {
 			log.Printf("memory watchdog: heap profile written to %s", path)
 		}
-		// V2-101: a panic in this goroutine is not recovered by main()'s defer
-		// and would skip the Stop cleanup; exit through the graceful path with
-		// the same code 2 the GUI uses to tell a crash from a clean stop.
-		gracefulShutdown(fmt.Sprintf("memory watchdog: live heap reached %d MiB after a forced GC, this is not normal", live>>20), 2)
+		panic(fmt.Sprintf("Live heap reached %d MiB after a forced GC, this is not normal", live>>20))
 	}
 }
 
@@ -88,9 +94,13 @@ func writeHeapProfile() (string, error) {
 }
 
 func RunCore() {
+	installSignalTeardown()
+
 	socketName := os.Getenv("THRONE_CORE_SOCKET")
 	if socketName == "" {
-		log.Fatal("THRONE_CORE_SOCKET not set")
+		// Before anything is installed on the machine, but the exit still goes
+		// through one path so "how did the core die" has a single answer.
+		emergencyExit(exitCodeStartup, "THRONE_CORE_SOCKET not set")
 	}
 	debug = os.Getenv("THRONE_CORE_DEBUG") == "1"
 
@@ -100,25 +110,24 @@ func RunCore() {
 	go func() {
 		parent, err := os.FindProcess(parentcheck.ParentPID)
 		if err != nil {
-			log.Fatalln("find parent:", err)
+			emergencyExit(exitCodeStartup, "find parent: %v", err)
 		}
 		if runtime.GOOS == "windows" {
 			state, err := parent.Wait()
 			// Wait returns when the parent is gone, which is the expected way
-			// out of this goroutine; err is nil for a normal exit and would
-			// only add a confusing "<nil>" to the last log line.
-			// V2-101: the core is running by now, so these exits go through
-			// the graceful path (Stop cleanup) instead of a bare log.Fatalln.
+			// out of this goroutine. A3-09 (agent 3, wave 1): err is nil on a
+			// normal exit, and printing it unconditionally used to leave a
+			// confusing "<nil>" as the core's last words — split the branches.
 			if err != nil {
-				gracefulShutdown(fmt.Sprintf("parent exited: %v %v", state, err), 1)
+				emergencyExit(0, "parent exited: %v %v", state, err)
 			}
-			gracefulShutdown(fmt.Sprintf("parent exited: %v", state), 1)
+			emergencyExit(0, "parent exited: %v", state)
 		} else {
 			for {
 				time.Sleep(time.Second * 10)
 				err = parent.Signal(syscall.Signal(0))
 				if err != nil {
-					gracefulShutdown(fmt.Sprintf("parent exited: %v", err), 1)
+					emergencyExit(0, "parent exited: %v", err)
 				}
 			}
 		}
@@ -138,23 +147,10 @@ func RunCore() {
 		time.Sleep(500 * time.Millisecond)
 	}
 	if err != nil {
-		log.Fatalf("failed to connect to GUI socket after 10 attempts: %v", err)
+		emergencyExit(exitCodeStartup, "failed to connect to GUI socket after 10 attempts: %v", err)
 	}
 
 	fmt.Println("Core Has Successfully Connected to PHANTOM!")
-
-	// V2-101: the desktop core runs the RPC path here, not boxmain's run(), so
-	// without this a SIGTERM would kill it with the system DNS still set. The
-	// handler stays for the whole process life; boxmain.Create's short-lived
-	// registration is unaffected (Notify fans out to every channel).
-	osSignals := make(chan os.Signal, 1)
-	signal.Notify(osSignals, os.Interrupt, syscall.SIGTERM)
-	go func() {
-		if sig, ok := <-osSignals; ok {
-			gracefulShutdown(fmt.Sprintf("signal %v received, exiting", sig), 1)
-		}
-	}()
-
 	runDispatch(conn)
 }
 
@@ -163,7 +159,7 @@ func main() {
 		if err := recover(); err != nil {
 			// The exit code is all the GUI has to tell a panic from a clean stop.
 			fmt.Fprintf(os.Stderr, "Core panicked: %v\n%s\n", err, runtimeDebug.Stack())
-			os.Exit(2)
+			emergencyExit(exitCodePanic, "Core panicked")
 		}
 	}()
 	fmt.Println("sing-box:", C.Version)

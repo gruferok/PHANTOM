@@ -12,10 +12,8 @@ namespace Configs_sys::NetGuard {
 
     bool IsHeld() { return false; }
 
-    // V2-301: no hold mechanism exists on this platform (the guard is a
-    // Windows-only design, see the header). Returning true keeps restarts
-    // working; the registry carries the platform gap as its own line —
-    // "no guard at all on non-Windows" — rather than hiding it here.
+    // No WFP off Windows, so there is nothing to engage and nothing to refuse:
+    // `true` means "nothing was promised", not "the machine is guarded".
     bool Hold(const QString &) { return true; }
 
     void Release(const QString &) {}

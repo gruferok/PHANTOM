@@ -336,7 +336,9 @@ bool TestRunner::probeTargetOnce(const Target& target, int* latencyMs, QString* 
 
     const auto& res = result.results.front();
     const auto probeError = QString::fromStdString(res.error.value());
-    if (res.cancelled.value() || isTestAborted(probeError)) {
+    // URLTestResp has no `cancelled` field (only SpeedTestResult does); the core
+    // reports a stop through the error text, which isTestAborted() recognises.
+    if (isTestAborted(probeError)) {
         *error = MainWindow::tr("the test was stopped");
         return false;
     }

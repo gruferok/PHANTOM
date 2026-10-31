@@ -257,14 +257,12 @@ namespace Configs_sys::NetGuard {
     }
 
     bool Hold(const QString &reason) {
-        // A disabled hold is a user choice, not a failure: the restart may
-        // proceed (and IsHeld() stays false for it).
-        if (!Enabled()) return true;
+        if (!Enabled()) return true;   // nothing was asked for
         std::lock_guard<std::mutex> lock(g_mu);
-        if (g_held) return true;
-        // V2-301: the caller must see that the block did NOT engage, or a
-        // restart would open a direct-traffic window while the GUI believes
-        // the machine is held.
+        if (g_held) return true;       // already held: idempotent
+        // v3 (V2-301): engage() logs why it failed. Returning false here is the
+        // whole point - the caller has to decide what to do with a restart that
+        // would otherwise run with every application talking to the internet.
         if (!engage()) return false;
         g_held = true;
         g_heldAtMs = QDateTime::currentMSecsSinceEpoch();

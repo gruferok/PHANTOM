@@ -335,19 +335,16 @@ func (g *Gate) sweep() {
 		case <-g.stopped:
 			return
 		case <-ticker.C:
-			if g.idle <= 0 || g.active.Load() > 0 {
-				continue
-			}
-			if time.Since(time.Unix(0, g.lastUse.Load())) < g.idle {
+			if g.idle <= 0 {
 				continue
 			}
 			g.mu.Lock()
-			// V2-104: re-check under the lock. handle() does active.Add(1) +
-			// touch() before it takes g.mu in ensure(), so this Lock is where
-			// "the gate went idle" and "a connection just arrived" order
-			// themselves; without the re-check the window between the unlocked
-			// checks above and this Lock closed an instance that had just
-			// become busy.
+			// V2-104: every sweep decision is made under g.mu. handle() does
+			// active.Add(1) + touch() before it takes g.mu in ensure(), so
+			// this Lock is where "the gate went idle" and "a connection just
+			// arrived" order themselves; a check made before the Lock could
+			// close an instance that had just become busy in the window
+			// between the check and the Lock.
 			if g.active.Load() > 0 || time.Since(time.Unix(0, g.lastUse.Load())) < g.idle {
 				g.mu.Unlock()
 				continue

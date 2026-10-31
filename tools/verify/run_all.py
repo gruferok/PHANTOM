@@ -422,10 +422,10 @@ FIX_MARKERS = [
     # A3-08: exported zips are pruned.
     ("A3-08", "SOURCE_CODE/mobile/service/src/main/kotlin/app/phantom/service/log/LogExporter.kt",
      r"pruneOldExports", "export pruning", 2),
-    # A3-09 (folded into V2-101): the parent-exit path prints no "<nil>" and
-    # now also runs the Stop cleanup before exiting.
+    # A3-09: the parent-exit path prints no "<nil>" (split on the err branch on
+    # top of main's emergencyExit; the V2-101 architecture itself is main's).
     ("A3-09", "SOURCE_CODE/core/server/main.go",
-     r'gracefulShutdown\(fmt\.Sprintf\("parent exited: %v", state\), 1\)', "clean parent-exit line", 1),
+     r'emergencyExit\(0, "parent exited: %v", state\)', "clean parent-exit line", 1),
     ("A3-09", "SOURCE_CODE/core/server/main.go",
      r'log\.Fatalln\("parent exited:", state, err\)', "<nil> parent-exit gone", 0),
     ("A3-09", "SOURCE_CODE/core/server/internal/boxdns/dns_manager_windows.go",
@@ -437,22 +437,11 @@ FIX_MARKERS = [
     ("A3-11", "SOURCE_CODE/mobile/sub/src/main/kotlin/app/phantom/sub/sync/LanSyncService.kt",
      r"empty bundle", "empty push refused", 1),
     # ------------------------------------------------------------------
-    # V2 wave (rev/3_V3-fixes.md): both H items and the cheap M/L clusters,
-    # as agreed by all five reviews in the V2/V3 convergence rounds.
+    # V2 wave (rev/3_V3-fixes.md): the M/L clusters of my fix wave. V2-101 and
+    # V2-301 are NOT marked here: they are fixed in main by the leader's
+    # implementations (PR #4, delta aeddac6/c2a7769) and are covered by
+    # rev/verify_v2.py probes (FIXED_IN_TREE) — no double bookkeeping.
     # ------------------------------------------------------------------
-    # V2-101 (H): one graceful exit path for every fatal branch.
-    ("V2-101", "SOURCE_CODE/core/server/shutdown.go",
-     r"func gracefulShutdown\(", "graceful shutdown entrypoint exists", 1),
-    ("V2-101", "SOURCE_CODE/core/server/shutdown.go",
-     r"globalServer\.Stop\(context\.Background\(\)", "fatal paths reuse the Stop RPC teardown", 1),
-    ("V2-101", "SOURCE_CODE/core/server/dispatch.go",
-     r'log\.Fatal\("IPC connection dropped', "IPC drop is no longer a bare log.Fatal", 0),
-    ("V2-101", "SOURCE_CODE/core/server/dispatch.go",
-     r'gracefulShutdown\("IPC connection dropped, exiting", 1\)', "IPC drop runs the cleanup", 1),
-    ("V2-101", "SOURCE_CODE/core/server/main.go",
-     r'panic\(fmt\.Sprintf\("Live heap', "watchdog no longer raw-panics", 0),
-    ("V2-101", "SOURCE_CODE/core/server/main.go",
-     r"signal\.Notify\(osSignals, os\.Interrupt, syscall\.SIGTERM\)", "desktop core handles SIGTERM", 1),
     # V2-104 (M): the sweep decision is re-checked under g.mu.
     ("V2-104", "SOURCE_CODE/core/server/internal/xray/gate.go",
      r"g\.active\.Load\(\) > 0 \|\| time\.Since\(time\.Unix\(0, g\.lastUse\.Load\(\)\)\) < g\.idle",
@@ -485,18 +474,9 @@ FIX_MARKERS = [
     # V2-206 (M): the session keeps its random bridge secret across swaps.
     ("V2-206", "SOURCE_CODE/mobile/service/src/main/kotlin/app/phantom/service/CoreController.kt",
      r"next\.copy\(bridgeSecret = running\.input\.bridgeSecret\)", "session secret survives a swap", 1),
-    # V2-301 (H): Hold reports engagement; the restart fails closed.
-    ("V2-301", "SOURCE_CODE/pc/include/sys/NetGuard.h",
-     r"bool Hold\(", "Hold reports whether the hold engaged", 1),
-    ("V2-301", "SOURCE_CODE/pc/src/sys/windows/NetGuard.cpp",
-     r"if \(!engage\(\)\) return false;", "engage failure propagates to the caller", 1),
-    ("V2-301", "SOURCE_CODE/pc/src/sys/NetGuard.cpp",
-     r"bool Hold\(const QString &\)", "stub matches the new signature", 1),
-    ("V2-301", "SOURCE_CODE/pc/src/ui/mainWindow/mainwindow_profile_lifecycle.cpp",
-     r"if \(!Configs_sys::NetGuard::Hold\(", "restart fails closed without the hold", 1),
     # V2-307 (M): the updater tolerates a release asset without a suffix.
     ("V2-307", "SOURCE_CODE/pc/src/ui/mainWindow/mainwindow_system.cpp",
-     r"spl\.size\(\) > 1", "spl[1] access is bounds-checked", 1),
+     r"spl\.value\(1\)", "spl[1] access is bounds-checked", 1),
 ]
 
 
