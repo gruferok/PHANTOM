@@ -13,14 +13,29 @@ package main
 // Everything below exists so that every exit *after the core starts running*
 // runs the same teardown.
 //
-// That qualifier is not weasel words (rev/1_V6.md L-1): parentcheck/ and ipc/
-// still call log.Fatalf, and they are right to. CheckParentProcess runs before
-// anything is installed, and the IPC dial loop runs before the socket is handed
-// to runDispatch, so at that moment there is no DNS hook, no extra process and
-// no Xray generation to undo - exiting there leaves the machine clean. Widening
-// the claim to cover them would mean either moving the teardown before the
-// resources exist (a no-op dressed as safety) or rewriting two packages to take
-// a callback they do not need.
+// That qualifier is not weasel words (rev/1_V6.md L-1; the argument was
+// sharpened by agent-3 in rev/4_V6.md §2). Three packages still exit by
+// themselves, and they are not all the same case:
+//
+//   * parentcheck/ - CheckParentProcess runs before anything is installed, so
+//     there is no DNS hook, no extra process and no Xray generation to undo.
+//   * ipc/ - likewise, the dial loop finishes before the socket is handed to
+//     runDispatch. (Since V2-118 it returns errors instead of exiting anyway.)
+//   * boxmain/cmd_run.go:26 - a cobra subcommand of the CLI product. The GUI
+//     core only calls boxmain.Create/Check/DisableColor, so the product never
+//     reaches it.
+//   * boxmain/cmd_run.go:136 (closeMonitor) is the one that is *not* clean:
+//     Create() is reachable from server.go:390/506, and if instance.Start()
+//     fails to return within FatalStopTimeout after a signal, the box may be
+//     half-open (TUN or DNS already installed). The justification there is not
+//     "nothing to clean" but "cleaning is exactly what is wedged": the teardown
+//     goes through the same box. emergencyExit would still be better - it has a
+//     deadline and would at least try - so this one is carded as V2-119 rather
+//     than waved through.
+//
+// Widening the claim to cover them would mean either moving the teardown before
+// the resources exist (a no-op dressed as safety) or rewriting the packages to
+// take a callback they do not need.
 
 import (
 	"log"

@@ -94,6 +94,14 @@ func writeHeapProfile() (string, error) {
 }
 
 func RunCore() {
+	// A start or a close that will not unwind must still try the teardown before
+	// it leaves: boxmain cannot import package main, and emergencyExit has a
+	// deadline, so the policy travels the other way as a hook (V2-119).
+	// Set before the first Create(), which is the only thing that can call it.
+	boxmain.Fatalf = func(msg string) {
+		emergencyExit(exitCodeStartup, "%s", msg)
+	}
+
 	installSignalTeardown()
 
 	socketName := os.Getenv("THRONE_CORE_SOCKET")

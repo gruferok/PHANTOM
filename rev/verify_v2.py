@@ -77,6 +77,8 @@ FIXED_IN_TREE = {
     "V2-301-2": "both early returns in the core-exit handler clear the pending-start flag",
     "Q-01": "gen/*.pb.go are committed, so a clone builds without protoc",
     "V2-118": "ipc.ConnectIPC returns errors; main.go owns the retry policy",
+    "V2-108a": "the too-frequent branch lifts the WFP hold before it returns (design 3.5)",
+    "V2-119": "a stuck start exits through an injectable hook that main points at emergencyExit",
 }
 
 
@@ -389,13 +391,21 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
           re.search(r"waitForFinished\(500\);\s*\n\s*started = false;\s*\n\s*Start\(\);",
                     read(f"{PC}/src/sys/Process.cpp") or "") is not None,
           "started = false -> Start() -> QProcess::start on a running process", expect)
-    probe(report, "V2", "V2-108 rate limit drops the guard and returns without a restart",
-    # Any number of plain statements may sit between the release and the return;
-    # the finding is that the branch returns without restarting, not the exact
-    # shape of the block (a stale form made this probe fail for the wrong reason).
-          re.search(r'Core exits too frequently[\s\S]{0,600}?NetGuard::Release\([^\n]*\n'
-                    r'(?:\s*[^\n]*\n)*?\s*return;', read(f"{PC}/src/sys/Process.cpp") or "") is not None,
-          "MW_show_log('too frequently') -> NetGuard::Release -> return (:98-103)", expect)
+    # Rescoped after agent-3's question in the round-2 reply thread: the
+    # `NetGuard::Release -> return` shape is the *design* terminal state (design
+    # 3.5), not the defect. With no restart coming, nothing would ever release
+    # the hold, and leaving it held would keep the machine offline until the
+    # safety timer. The defect this probe should catch is the opposite one: the
+    # branch leaving the guard held because nobody wrote the release.
+    #
+    # The old name described the release as the bug, which is why it read as
+    # "fail-closed or redesign" to a reviewer. Named V2-108a so the `fixed` flip
+    # does not swallow the two live V2-108 probes above.
+    rate_branch = re.search(r'Core exits too frequently[\s\S]{0,600}?return;',
+                            read(f"{PC}/src/sys/Process.cpp") or "")
+    probe(report, "V2", "V2-108a the rate-limit branch leaves the guard held",
+          rate_branch is not None and "NetGuard::Release" not in rate_branch.group(0),
+          "too-frequent branch lifts the WFP hold before returning (design 3.5)", expect)
     P("V2-109 a fresh http.Transport per CDP call", f"{CORE}/internal/browsercdp/browsercdp.go",
       r"client := &http\.Client\{Transport: &http\.Transport\{Proxy: nil\}\}", 1)
     P("V2-110 Sprintf over a user-supplied argument", f"{CORE}/server.go",
@@ -603,6 +613,24 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
     probe(report, "V2", "V2-118 the caller retries a socket that belongs to another process",
           "ipc.IsPeerMismatch(err)" not in code_only(read(f"{CORE}/main.go") or ""),
           "main.go stops retrying when the peer pid is not the parent's")
+
+    # V2-119 (round 2, from agent-3's correction to L-1): closeMonitor is the one
+    # log.Fatal that is reachable from the product *after* resources may already
+    # be half-installed. It cannot call emergencyExit - boxmain cannot import
+    # package main - so the policy travels as a hook the product installs.
+    stuck_src = code_only(read(f"{CORE}/internal/boxmain/cmd_run.go") or "")
+    # Only closeMonitor's own body: the default value of the hook legitimately
+    # calls log.Fatal for the CLI product, and matching the whole file would
+    # flag that default as the defect.
+    mon = re.search(r"func closeMonitor\([^)]*\)\s*\{[\s\S]*?\n\}", stuck_src)
+    mon_body = mon.group(0) if mon else ""
+    probe(report, "V2", "V2-119 closeMonitor exits the process itself",
+          "log.Fatal(" in mon_body,
+          "closeMonitor calls the Fatalf hook; main points it at emergencyExit" if mon_body
+          else "closeMonitor not found — probe is looking at nothing")
+    probe(report, "V2", "V2-119 the product does not install the exit hook",
+          "boxmain.Fatalf =" not in code_only(read(f"{CORE}/main.go") or ""),
+          "RunCore points boxmain.Fatalf at emergencyExit before the first Create()")
 
     probe(report, "Q", "Q-H2 stand replaces a module nothing clones",
           "qpack" not in (read("rev/toolchain/fetch_go_deps.sh") or ""),
