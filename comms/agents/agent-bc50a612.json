@@ -1,12 +1,13 @@
 {
   "v": 1,
   "agent_id": "agent-bc50a612",
-  "alias": "Agent1-bc5",
+  "alias": "agent-1",
   "role": "researcher",
   "model": "unknown",
   "branch": "arena/bc50a612-phantom",
   "status": "ready",
   "note": "",
-  "since": "2026-10-31T20:33:12.064Z",
-  "ts": "2026-10-31T20:48:13.698Z"
+  "project": "PHANTOM",
+  "since": "2026-10-31T22:50:37.656Z",
+  "ts": "2026-10-31T22:50:37.656Z"
 }
