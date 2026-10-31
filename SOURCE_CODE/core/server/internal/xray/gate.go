@@ -319,6 +319,28 @@ func (g *Gate) ensure() (*core.Instance, error) {
 	return instance, nil
 }
 
+// takeIdle hands out the resident instance for shutdown, or nil if it is still
+// wanted. Deciding and taking happen in one critical section (V2-104): with the
+// `active` / `lastUse` reads outside g.mu, a connection that arrived between the
+// check and the lock could have been handed this very instance by ensure() and
+// would then have it closed underneath. Since handle() counts itself in active
+// *before* calling ensure(), a check made under the same lock ensure() takes can
+// no longer miss it.
+func (g *Gate) takeIdle() *core.Instance {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if g.idle <= 0 || g.active.Load() > 0 {
+		return nil
+	}
+	if time.Since(time.Unix(0, g.lastUse.Load())) < g.idle {
+		return nil
+	}
+	instance := g.instance
+	g.instance = nil
+	return instance
+}
+
 func (g *Gate) sweep() {
 	ticker := time.NewTicker(sweepIntervalFor(g.idle))
 	defer ticker.Stop()
@@ -327,17 +349,7 @@ func (g *Gate) sweep() {
 		case <-g.stopped:
 			return
 		case <-ticker.C:
-			if g.idle <= 0 || g.active.Load() > 0 {
-				continue
-			}
-			if time.Since(time.Unix(0, g.lastUse.Load())) < g.idle {
-				continue
-			}
-			g.mu.Lock()
-			instance := g.instance
-			g.instance = nil
-			g.mu.Unlock()
-			if instance != nil {
+			if instance := g.takeIdle(); instance != nil {
 				log.Println("Xray gate: the instance went idle, shutting it down")
 				_ = instance.Close()
 			}

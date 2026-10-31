@@ -79,6 +79,7 @@ FIXED_IN_TREE = {
     "V2-118": "ipc.ConnectIPC returns errors; main.go owns the retry policy",
     "V2-108a": "the too-frequent branch lifts the WFP hold before it returns (design 3.5)",
     "V2-102": "the RPC frame goes out as one write, and a torn frame drops the connection",
+    "V2-104": "the idle decision and taking the instance share one critical section",
     "V2-304": "DNS, WARP and wg-quick split host/port through one IPv6-aware helper",
     "V2-305": "the WARP endpoint goes through the same helper",
     "V2-306": "a wg-quick Endpoint goes through the same helper",
@@ -661,6 +662,15 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
                  and "conn.Write(frame)" in frame_src)
     dropped = "conn.Close()" in disp and "io.ErrShortWrite" in disp
     tested = read(f"{CORE}/dispatch_frame_test.go") is not None
+    gate = code_only(read(f"{CORE}/internal/xray/gate.go") or "")
+    take = gate[gate.find("func (g *Gate) takeIdle"):] if "func (g *Gate) takeIdle" in gate else ""
+    take = take[:take.find("\n}")] if take else ""
+    lock_first = take.find("g.mu.Lock()") < take.find("g.active.Load()") if "g.mu.Lock()" in take and "g.active.Load()" in take else False
+    tested = read(f"{CORE}/internal/xray/gate_idle_test.go") is not None
+    probe(report, "V2", "V2-104 idle instance taken out from under a live connection",
+          not (lock_first and tested),
+          f"lock precedes the counters: {lock_first}, test present: {tested}")
+
     probe(report, "V2", "V2-102 response frame is written in two writes, the second unchecked",
           not (one_write and dropped and tested),
           f"single-write frame: {one_write}, torn frame drops the conn: {dropped}, test present: {tested}")
