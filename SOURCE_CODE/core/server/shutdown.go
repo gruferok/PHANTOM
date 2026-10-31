@@ -56,6 +56,15 @@ func teardownAll() {
 	defer lifecycleMu.Unlock()
 	// Same order as Stop: cancel pending retires first, then take retireMu so a
 	// retire that already holds it finishes its remove loop before we tear down.
+	//
+	// Invariant that makes the cancel a fence rather than a sieve, written down
+	// after rev/1_REVIEW_V4.md R-1 asked what can slip through between the two
+	// calls below (it cannot, and the answer belongs here, not in a changelog):
+	//   * scheduleRetire has exactly one call site, inside SwapOutbounds under
+	//     lifecycleMu (server_swap.go:541 at :461) — and we hold lifecycleMu;
+	//   * a goroutine that already made it past the drain re-checks ctx.Err()
+	//     and currentBox() under retireMu (server_swap.go:786-788), while the
+	//     instance is already detached (server.go:606), so it finds nothing.
 	cancelPendingRetires()
 	retireMu.Lock()
 	defer retireMu.Unlock()

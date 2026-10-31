@@ -505,11 +505,15 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
           count(f"{CORE}/server.go", r"teardownAllLocked\(\)") == 0
           and count(f"{CORE}/shutdown.go", r"func teardownAllLocked\(") == 0,
           "no shared teardownAllLocked", expect)
+    # Parse the function, do not measure a character window: an earlier version
+    # of this probe used {0,400} and silently changed meaning when a comment grew.
+    sh_txt = read(f"{CORE}/shutdown.go") or ""
+    ta = re.search(r"func teardownAll\(\) \{[\s\S]*?\n\}", sh_txt)
+    ta_takes_locks = ta is not None and "retireMu.Lock()" in ta.group(0)
+    exits_via_hook = "teardownOnExit()" in sh_txt
     probe(report, "V2", "V2-101 teardownAll is not reachable from emergencyExit",
-          not re.search(r"func teardownAll\(\)[\s\S]{0,400}?retireMu\.Lock\(\)",
-                        read(f"{CORE}/shutdown.go") or "")
-          or "teardownOnExit()" not in (read(f"{CORE}/shutdown.go") or ""),
-          "shutdown.go runs the teardown before os.Exit", expect)
+          not (ta_takes_locks and exits_via_hook),
+          f"teardownAll takes retireMu: {ta_takes_locks}; exit calls the hook: {exits_via_hook}", expect)
     # Lock order. Stop and teardownAll both take lifecycleMu before retireMu;
     # teardownAll additionally holds teardownMu outside both. A teardown path
     # that grabbed retireMu first would deadlock against a concurrent Stop.
