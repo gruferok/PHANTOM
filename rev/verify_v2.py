@@ -17,6 +17,9 @@ Three groups:
   Q   — the quarantine: defects found by *building* the Go core in round 4
         (rev/4_V4.md), listed in rev/4_V2.md §7.5. Outside the frozen registry,
         but tracked by a probe so the fix has an acceptance test.
+  G   — one probe about the gate itself: every file the probes read must exist.
+        Without it a probe of the shape `read(x) or ""` passes on an empty tree
+        while checking nothing (rev/02_V6.md M-1).
 
 A probe proves a *pattern*, not a *runtime effect*. Where a finding needs a
 device, a Windows host or a toolchain, the registry says so and this script does
@@ -114,9 +117,27 @@ class Report:
 # primitives
 
 
+# Inputs the gate itself depends on exit.
+#
+# A probe written as `read(x) or ""` + regex cannot tell "the pattern is gone"
+# from "the file is gone", so on an empty tree it passes while checking nothing.
+# Verity's M-1 measured 15 of 113 doing exactly that (rev/02_V6.md §2.4, and I
+# reproduced 21 on this tree). Patching fifteen probes one by one would fix the
+# fifteen and leave the sixteenth to the next person, so the recording happens
+# in the primitives: everything the gate reads is noted here, and one probe at
+# the end fails if any of it was missing.
+_MISSING: list[str] = []
+
+# Paths a probe may legitimately find absent, e.g. one that asserts a file must
+# not exist. Empty today — V2-403 uses `.exists()` directly rather than `read`.
+ABSENT_OK: set[str] = set()
+
+
 def read(rel: str) -> str | None:
     path = ROOT / rel
     if not path.exists():
+        if rel not in ABSENT_OK:
+            _MISSING.append(rel)
         return None
     return path.read_text(errors="replace")
 
@@ -666,6 +687,10 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
 
 def _walk(rel: str, suffix: str) -> list[str]:
     base = ROOT / rel
+    if not base.is_dir():
+        if rel not in ABSENT_OK:
+            _MISSING.append(rel + "/")
+        return []
     out = []
     for dirpath, _dirnames, filenames in os.walk(base):
         if "third_party" in dirpath or "3rdparty" in dirpath:
@@ -850,6 +875,22 @@ def check_quarantine(report: Report, verbose: bool) -> None:
 # main
 
 
+def check_inputs(report: Report) -> None:
+    """The gate must see every input it was written against (M-1).
+
+    Runs last, after every probe has had its say, so the list is complete even
+    when a group is skipped by `--only`.
+    """
+    missing = sorted(set(_MISSING))
+    report.add(
+        "G",
+        "every input the gate reads exists",
+        not missing,
+        "all inputs present" if not missing
+        else f"{len(missing)} missing, e.g. {missing[:4]} — probes below may be passing on nothing",
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--expect", choices=["present", "fixed"], default="present")
@@ -858,6 +899,7 @@ def main() -> int:
     args = parser.parse_args()
 
     report = Report()
+    _MISSING.clear()
     if args.only in (None, "R"):
         check_refutations(report, args.verbose)
     if args.only in (None, "Q"):
@@ -866,6 +908,8 @@ def main() -> int:
         check_findings(report, args.verbose, args.expect)
         for ident, why in NEEDS_RUNTIME.items():
             report.add("V2", f"{ident} needs runtime", False, why, skipped=True)
+
+    check_inputs(report)
 
     width = max(len(r.name) for r in report.results) + 2
     current = None
