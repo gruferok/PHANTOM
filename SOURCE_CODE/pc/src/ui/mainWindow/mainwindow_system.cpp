@@ -329,7 +329,11 @@ bool isNewer(QString assetName) {
     QString version;
     auto spl = assetName.split('-');
     version += spl[0]; // version: 1.2.3
-    if (spl[1].contains("beta") || spl[1].contains("alpha") || spl[1].contains("rc")) version += "."+spl[1]; // .beta.13
+    // V2-307: a release asset without a pre-release suffix ("Throne-1.2.3")
+    // leaves spl with a single element; value(1) is the bounds-checked
+    // access, an absent suffix reads as an empty string.
+    const QString suffix = spl.value(1);
+    if (suffix.contains("beta") || suffix.contains("alpha") || suffix.contains("rc")) version += "."+suffix; // .beta.13
     auto parts = version.split("."); // [1,2,3,beta,13]
     auto currentParts = QString(NKR_VERSION).replace("-", ".").split('.');
     if (parts.size() < 3 || currentParts.size() < 3)

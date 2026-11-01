@@ -228,7 +228,7 @@ namespace Configs {
         // alignment arithmetic in one place. Shifting by the offset before the
         // floor-divide snaps each bucket to the local calendar boundary; subtracting
         // it back makes the returned bkt the epoch of that local boundary.
-        const std::string bkt = BucketExpr(bucketSecs, utcOffsetSecs);
+        const std::string bkt = trafficBucketExpr(bucketSecs, utcOffsetSecs);
         auto q = db.query(
             "SELECT " + bkt + " AS bkt, SUM(u), SUM(d) FROM ("
             "  SELECT bucket_start, up AS u, down AS d FROM config_traffic_minute "
@@ -253,7 +253,7 @@ namespace Configs {
         std::lock_guard<std::mutex> lk(mu);
         QList<TrafficSeriesPoint> out;
         if (bucketSecs <= 0) return out;
-        const std::string bkt = BucketExpr(bucketSecs, utcOffsetSecs);
+        const std::string bkt = trafficBucketExpr(bucketSecs, utcOffsetSecs);
         auto q = db.query(
             "SELECT " + bkt + " AS bkt, SUM(u), SUM(d) FROM ("
             "  SELECT bucket_start, up AS u, down AS d FROM app_traffic_minute "

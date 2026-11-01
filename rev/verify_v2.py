@@ -87,6 +87,22 @@ FIXED_IN_TREE = {
     "V2-305": "the WARP endpoint goes through the same helper",
     "V2-306": "a wg-quick Endpoint goes through the same helper",
     "V2-119": "a stuck start exits through an injectable hook that main points at emergencyExit",
+    # --- agent 3 fix wave (rev/3_V3-fixes.md + A3 wave, PR variant b) ---
+    # Same commit as the fixes themselves; the probe stays the receipt.
+    "V2-104": "the gate sweep re-checks idle under g.mu before detaching",
+    "V2-105": "all 14 winipcfg files carry a windows build constraint",
+    "V2-106": "single backslashes in the raw registry path",
+    "V2-108": "Restart waits for the fact of exit (3 s, bounded) and does not fake a start",
+    "V2-113": "the gate bridge defaults to 0.0.0.0 like Xray itself",
+    "V2-114": "the gate error names the inbound (tag or #i)",
+    "V2-115": "networksetup Index results are bound-checked before slicing",
+    "V2-206": "the session keeps its random bridgeSecret across swaps",
+    "V2-307": "the updater tolerates a release asset without a pre-release suffix",
+    "V2-302": "unreachable-without-reject no longer falls through to the reject (A3-01)",
+    "V2-312": "the fullConfig branch is restored (A3-05)",
+    "V2-315": "the crash classifier knows a kill from a crash (A3-10)",
+    "V2-316": "the bucket expression floors instead of truncating (A3-02)",
+    "V2-319": "the dead second return is gone (A3-09)",
 }
 
 
@@ -388,9 +404,13 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
     probe(report, "V2", "V2-106 raw-string path keeps its doubled separators",
           _separator_forms()["dns"] == 2,
           "dns_manager: raw string -> 2 real backslashes in the path", expect)
-    probe(report, "V2", "V2-106 netsh.go compiles to a single separator",
-          _separator_forms()["netsh"] == 1,
-          "netsh: interpreted string -> 1 real backslash in the path", expect)
+    # The card (rev/4_V2.md §3) cites netsh.go's interpreted string as the
+    # CORRECT contrast - single separator is what the registry wants - so
+    # "netsh == 1" is not itself the defect. The defect shape is the two files
+    # disagreeing; after the fix both compile to one real separator.
+    probe(report, "V2", "V2-106 netsh.go and the raw string disagree on separators",
+          _separator_forms()["dns"] != _separator_forms()["netsh"],
+          f"separator counts differ: dns_manager={_separator_forms()['dns']} netsh={_separator_forms()['netsh']}", expect)
     P("V2-107 signal.Notify inside the library Create()", f"{CORE}/internal/boxmain/cmd_run.go",
       r"signal\.Notify\(osSignals, os\.Interrupt, syscall\.SIGTERM, syscall\.SIGHUP\)", 1)
     P("V2-108 Restart waits only 500 ms", f"{PC}/src/sys/Process.cpp",

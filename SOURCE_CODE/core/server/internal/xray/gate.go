@@ -152,17 +152,25 @@ func remapInbounds(config string) (string, []gateAddrPair, error) {
 	}()
 
 	pairs := make([]gateAddrPair, 0, len(inbounds))
-	for _, inbound := range inbounds {
+	for i, inbound := range inbounds {
 		host, _ := inbound["listen"].(string)
 		if host == "" {
-			host = "127.0.0.1"
+			// V2-113: Xray listens on all interfaces when `listen` is absent;
+			// the gate bridge must match, or the moved port silently becomes
+			// loopback-only while the config asked for a public one.
+			host = "0.0.0.0"
 		}
 		port, ok := inbound["port"].(float64)
 		if !ok || port <= 0 {
 			// Every inbound has to be gated. One left on its own port would
 			// take connections while the instance is down, which is exactly the
 			// closed-port failure the gate exists to prevent.
-			return "", nil, errors.New("xray gate: inbound without a fixed port cannot be gated")
+			// V2-114: name the inbound so the user can fix the config.
+			tag, _ := inbound["tag"].(string)
+			if tag == "" {
+				tag = fmt.Sprintf("#%d", i)
+			}
+			return "", nil, fmt.Errorf("xray gate: inbound %q without a fixed port cannot be gated", tag)
 		}
 		probe, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
 		if err != nil {
@@ -330,10 +338,7 @@ func (g *Gate) takeIdle() *core.Instance {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	if g.idle <= 0 || g.active.Load() > 0 {
-		return nil
-	}
-	if time.Since(time.Unix(0, g.lastUse.Load())) < g.idle {
+	if g.idle <= 0 || g.active.Load() > 0 || time.Since(time.Unix(0, g.lastUse.Load())) < g.idle {
 		return nil
 	}
 	instance := g.instance

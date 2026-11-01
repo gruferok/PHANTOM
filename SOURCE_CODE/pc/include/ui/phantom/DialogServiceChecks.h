@@ -18,6 +18,10 @@ namespace Configs {
     struct CheckRule;
 }
 
+namespace Configs_network {
+    struct HTTPResponse;
+}
+
 // Editor for the service-reachability probes. Rules live in data, so a provider
 // rewording its error is repaired here rather than by shipping a build - which
 // is the whole reason checks are not hard-coded.
@@ -38,7 +42,14 @@ private:
     void restoreBuiltin();
     void testNow();
     // The HTTP half of testNow, once any browser session has been resolved.
-    void finishTest(const std::shared_ptr<Configs::ServiceCheck>& probed);
+    // Runs on a worker thread: the request blocks for as long as the service
+    // takes (its transfer timeout is ten seconds), and a preview that freezes
+    // the dialog for that long is a preview nobody can cancel.
+    void probeCheck(const std::shared_ptr<Configs::ServiceCheck>& probed);
+    // The UI half: evaluates the fetched answer against the check's rules and
+    // puts the verdict on the label. Runs on the UI thread.
+    void showTestResult(const std::shared_ptr<Configs::ServiceCheck>& probed,
+                        const Configs_network::HTTPResponse& response);
     // The PHANTOM browser: global settings and the manual login button.
     void loadBrowserSettings() const;
     void saveBrowserSettings() const;

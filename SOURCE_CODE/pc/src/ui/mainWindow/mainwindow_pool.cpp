@@ -62,13 +62,24 @@ void MainWindow::refresh_pool() {
     MW_show_log(tr("[pool] Refreshing sources..."));
 
     runOnNewThread([this] {
+        // The "already refreshing" flag must come down whatever happens below:
+        // the workers are fire-and-forget, and the first refresh whose update
+        // path blows up halfway would otherwise leave the flag standing and
+        // lock every later refresh out for good. A destructor is the one way
+        // to guarantee that on every path out of this lambda. Timing on the
+        // happy path is unchanged in effect: the results lambda below is
+        // already queued on the UI thread when this runs, so it is applied
+        // before any later click can start a new refresh.
+        struct FlagDown {
+            std::atomic<bool> &flag;
+            ~FlagDown() { flag = false; }
+        } flagDown{poolRefreshing};
         auto report = Configs::PoolUpdater::Run(
             [](const QString& line) { MW_show_log("[pool] " + line); },
             [] { return poolStop.load(); },
             [] { return poolPaused.load(); });
 
         runOnUiThread([this, report] {
-            poolRefreshing = false;
             refresh_proxy_list();
 
             if (report.aborted) {
