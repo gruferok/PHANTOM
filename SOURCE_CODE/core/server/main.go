@@ -121,8 +121,14 @@ func RunCore() {
 			emergencyExit(exitCodeStartup, "find parent: %v", err)
 		}
 		if runtime.GOOS == "windows" {
+			// Wait returns a nil error for a clean exit, and printing it produced
+			// "parent exited: <nil>" — a line that reads like a failure and is not
+			// one (V2-319). The state is what says whether it was clean.
 			state, err := parent.Wait()
-			emergencyExit(0, "parent exited: %v %v", state, err)
+			if err != nil {
+				emergencyExit(0, "parent exited: %v (%v)", state, err)
+			}
+			emergencyExit(0, "parent exited: %v", state)
 		} else {
 			for {
 				time.Sleep(time.Second * 10)

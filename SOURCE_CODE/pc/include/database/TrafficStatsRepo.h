@@ -113,9 +113,8 @@ namespace Configs {
         std::mutex mu;
 
         void createTables() const;
-        // SQL fragment computing a row's local-aligned bucket_start (see the
-        // QuerySeries doc above). A member rather than a file-local helper so the
-        // unity build can't collide its symbol with another translation unit's.
-        static std::string bucketExpr(long long bucketSecs, long long utcOffsetSecs);
+        // The bucket SQL lives in include/database/BucketExpr.h: it is pure string
+        // arithmetic, and keeping it Qt-free is what lets a test run the expression
+        // through a real SQLite (V2-316).
     };
 }

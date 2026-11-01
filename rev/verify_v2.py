@@ -78,6 +78,14 @@ FIXED_IN_TREE = {
     "Q-01": "gen/*.pb.go are committed, so a clone builds without protoc",
     "V2-118": "ipc.ConnectIPC returns errors; main.go owns the retry policy",
     "V2-108a": "the too-frequent branch lifts the WFP hold before it returns (design 3.5)",
+    "V2-102": "the RPC frame goes out as one write, and a torn frame drops the connection",
+    "V2-104": "the idle decision and taking the instance share one critical section",
+    "V2-304": "DNS, WARP and wg-quick split host/port through one IPv6-aware helper",
+    "V2-309": "the subscription splitter tracks JSON strings, so a brace in a value is text",
+    "V2-319": "no unreachable return, and the parent-exit line does not print a nil error",
+    "V2-316": "the bucket boundary is a floor in SQL, not SQLite's truncating divide",
+    "V2-305": "the WARP endpoint goes through the same helper",
+    "V2-306": "a wg-quick Endpoint goes through the same helper",
     "V2-119": "a stuck start exits through an injectable hook that main points at emergencyExit",
 }
 
@@ -631,6 +639,101 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
     probe(report, "V2", "V2-119 the product does not install the exit hook",
           "boxmain.Fatalf =" not in code_only(read(f"{CORE}/main.go") or ""),
           "RunCore points boxmain.Fatalf at emergencyExit before the first Create()")
+
+    # V2-304/305/306 share one fix and one probe. The defect shape is "cut on the
+    # first colon", which is what all three sites did; the fix is the helper in
+    # global/HostPort.h plus three call sites that use it. One probe, because a
+    # single site left behind is the same bug (rev/4_V7.md §9).
+    hp = code_only(read("SOURCE_CODE/pc/include/global/HostPort.h") or "")
+    gen_src = code_only(read(f"{PC}/src/configs/generate.cpp") or "")
+    wg_src = code_only(read(f"{PC}/src/configs/outbounds/wireguard.cpp") or "")
+    # Name the exact old shape per site. Matching the whole file for `SubStrBefore`
+    # flagged legitimate uses (the user-agent version, for one), which is how this
+    # probe first came out red on a fixed tree.
+    naive = []
+    if 'addr.split(":")' in gen_src:
+        naive.append("DNS")
+    if 'warp_ep.contains(":")' in gen_src:
+        naive.append("WARP")
+    if 'value.split(":")' in wg_src:
+        naive.append("Endpoint")
+    uses = gen_src.count("SplitHostPort(") >= 2 and "SplitHostPort(" in wg_src
+    disp = code_only(read(f"{CORE}/dispatch.go") or "")
+    frame_src = disp[disp.find("func writeFrame"):] if "func writeFrame" in disp else ""
+    one_write = ("func writeFrame" in disp and "conn.Write(header[:])" not in disp
+                 and "frame := make([]byte, 9+len(data))" in disp
+                 and "conn.Write(frame)" in frame_src)
+    dropped = "conn.Close()" in disp and "io.ErrShortWrite" in disp
+    tested = read(f"{CORE}/dispatch_frame_test.go") is not None
+    gate = code_only(read(f"{CORE}/internal/xray/gate.go") or "")
+    take = gate[gate.find("func (g *Gate) takeIdle"):] if "func (g *Gate) takeIdle" in gate else ""
+    take = take[:take.find("\n}")] if take else ""
+    lock_first = take.find("g.mu.Lock()") < take.find("g.active.Load()") if "g.mu.Lock()" in take and "g.active.Load()" in take else False
+    tested = read(f"{CORE}/internal/xray/gate_idle_test.go") is not None
+    # V2-309. The old splitter counted every brace; the fix has to know it is inside a
+    # string, and the dead second counter must not be left behind for the bug to return.
+    scan = code_only(read(f"{PC}/include/configs/sub/JsonScan.h") or "")
+    aware = ("inString" in scan and "escaped" in scan and "ObjectEnd" in scan)
+    adapter = code_only(read(f"{PC}/src/configs/sub/GroupUpdater.cpp") or "")
+    wired = "JsonScan::SplitTopLevel" in adapter and "JsonEndIdx" not in adapter
+    tested = read(f"{PC}/tests/JsonScanTest.cpp") is not None
+    # V2-319 (info). go vet on GOOS=windows flagged the second `return nil` as
+    # unreachable; the log line printed the nil error as if it were the reason.
+    dnsmgr = code_only(read(f"{CORE}/internal/boxdns/dns_manager_windows.go") or "")
+    dead = "return nil\n\t\treturn nil" in dnsmgr
+    quiet = '"parent exited: %v %v"' not in (code_only(read(f"{CORE}/main.go") or ""))
+    probe(report, "V2", "V2-319 unreachable return and a parent-exit line printing <nil>",
+          not (quiet and not dead),
+          f"no doubled return: {not dead}, exit line no longer prints the nil error: {quiet}")
+
+    probe(report, "V2", "V2-309 a brace inside a JSON string ends the object early",
+          not (aware and wired and tested),
+          f"string-aware scan: {aware}, Disect wired to it: {wired}, test present: {tested}")
+
+    # V2-316. The old fragment divided straight away; a floor needs the remainder
+    # normalised into [0, b) first, which is what the modulo pair is for.
+    bucket = code_only(read(f"{PC}/include/database/BucketExpr.h") or "")
+    floors = ("% " in bucket and "BucketExpr" in bucket
+              and "((bucket_start + (" not in bucket.replace(" ", ""))
+    no_old = '"/ " + b' not in bucket.split("rem")[0].split("return")[-1] if "return" in bucket else True
+    used = (code_only(read(f"{PC}/src/database/TrafficStatsRepo.cpp") or "").count("BucketExpr(") >= 2)
+    tested = read(f"{PC}/tests/TrafficStatsBucketTest.cpp") is not None
+    probe(report, "V2", "V2-316 bucket boundary truncates instead of flooring (pre-1970 rows)",
+          not (floors and used and tested),
+          f"floor expression: {floors}, both call sites: {used}, sqlite test: {tested}")
+
+    probe(report, "V2", "V2-104 idle instance taken out from under a live connection",
+          not (lock_first and tested),
+          f"lock precedes the counters: {lock_first}, test present: {tested}")
+
+    probe(report, "V2", "V2-102 response frame is written in two writes, the second unchecked",
+          not (one_write and dropped and tested),
+          f"single-write frame: {one_write}, torn frame drops the conn: {dropped}, test present: {tested}")
+
+    probe(report, "V2", "V2-304 host/port is cut on the first colon (IPv6 loses its groups)",
+          not hp or not uses or bool(naive),
+          f"helper: {bool(hp)}, three call sites use it: {uses}, still naive: {naive or 'none'}")
+
+    # Q-02/Q-03 (rev/4_V2.md §7.5.1) were read off "couldn't find remote ref <12 hex>", which is
+    # what git says for an abbreviated sha, not for a deleted revision. A probe cannot reach the
+    # network, so what is pinned here is the property that made the reading wrong: every pin the
+    # stand fetches must first be widened to 40 chars through the API.
+    stand = code_only(read("tools/verify/go/github_only_build.sh") or "")
+    stand_ok = ("gh api" in stand and "--jq .sha" in stand
+                and "slug=googleapis/go-genproto" in stand
+                and '${#full} -eq 40' in stand)
+    probe(report, "Q", "Q-02/Q-03 the pins are read as full 40-char shas, not as refs",
+          stand_ok,
+          f"api widening present in tools/verify/go/github_only_build.sh: {stand_ok}")
+
+    # The stand used to invent an empty module for anything it could not find (`auto_stub`),
+    # which turns "the stand is blind" into "the product is broken" — the exact failure mode
+    # §6.1 warns about. It must fetch at the pinned version, and say STUB loudly when it cannot.
+    fetches = ("fetch_missing" in stand and "resolve_deps" in stand
+               and "the build is no longer honest" in stand)
+    probe(report, "Q", "Q-H3 the stand fetches deps instead of inventing empty modules",
+          fetches,
+          f"fetch-first resolution present in tools/verify/go/github_only_build.sh: {fetches}")
 
     probe(report, "Q", "Q-H2 stand replaces a module nothing clones",
           "qpack" not in (read("rev/toolchain/fetch_go_deps.sh") or ""),

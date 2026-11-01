@@ -133,10 +133,15 @@ namespace Configs {
                 if (key == "PresharedKey") peer->pre_shared_key = value;
                 if (key == "PersistentKeepalive") peer->persistent_keepalive = value;
                 if (key == "Endpoint") {
-                    QStringList parts = value.split(":");
-                    if (parts.size() >= 2) {
-                        peer->address = parts[0].trimmed();
-                        peer->port = parts.last().trimmed().toInt();
+                    // V2-306: split(":") on "[v6]:port" gave address "[2606" and
+                    // port 0, so importing a wg-quick config produced a profile
+                    // that never dialled — without an error. An Endpoint needs a
+                    // port, so a host without one is not applied.
+                    QString endpointHost;
+                    int endpointPort = 0;
+                    if (SplitHostPort(value, &endpointHost, &endpointPort, 0) && endpointPort > 0) {
+                        peer->address = endpointHost;
+                        peer->port = endpointPort;
                         server = peer->address;
                         server_port = peer->port;
                     }
