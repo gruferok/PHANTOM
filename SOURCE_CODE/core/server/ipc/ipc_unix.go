@@ -3,7 +3,7 @@
 package ipc
 
 import (
-	"log"
+	"fmt"
 	"net"
 )
 
@@ -13,15 +13,20 @@ func ConnectIPC(socketName string, expectedPid int) (net.Conn, error) {
 		return nil, err
 	}
 
+	// Every branch below closes the connection before returning: the caller
+	// keeps the socket only when the peer is the parent it asked for.
+	fail := func(err error) (net.Conn, error) {
+		conn.Close()
+		return nil, err
+	}
+
 	uc, ok := conn.(*net.UnixConn)
 	if !ok {
-		conn.Close()
-		log.Fatalf("ipc: dial returned %T, expected *net.UnixConn", conn)
+		return fail(fmt.Errorf("ipc: dial returned %T, expected *net.UnixConn", conn))
 	}
 	rc, err := uc.SyscallConn()
 	if err != nil {
-		conn.Close()
-		log.Fatalf("ipc: SyscallConn: %v", err)
+		return fail(fmt.Errorf("ipc: SyscallConn: %w", err))
 	}
 
 	var peerPid int
@@ -29,16 +34,13 @@ func ConnectIPC(socketName string, expectedPid int) (net.Conn, error) {
 	if cerr := rc.Control(func(fd uintptr) {
 		peerPid, sockErr = getServerPid(int(fd))
 	}); cerr != nil {
-		conn.Close()
-		log.Fatalf("ipc: Control: %v", cerr)
+		return fail(fmt.Errorf("ipc: Control: %w", cerr))
 	}
 	if sockErr != nil {
-		conn.Close()
-		log.Fatalf("ipc: get peer pid: %v", sockErr)
+		return fail(fmt.Errorf("ipc: get peer pid: %w", sockErr))
 	}
 	if peerPid != expectedPid {
-		conn.Close()
-		log.Fatalf("ipc: socket peer pid %d does not match expected parent pid %d", peerPid, expectedPid)
+		return fail(&PeerMismatchError{Peer: peerPid, Expected: expectedPid})
 	}
 	return conn, nil
 }

@@ -152,17 +152,25 @@ func remapInbounds(config string) (string, []gateAddrPair, error) {
 	}()
 
 	pairs := make([]gateAddrPair, 0, len(inbounds))
-	for _, inbound := range inbounds {
+	for i, inbound := range inbounds {
 		host, _ := inbound["listen"].(string)
 		if host == "" {
-			host = "127.0.0.1"
+			// V2-113: Xray listens on all interfaces when `listen` is absent;
+			// the gate bridge must match, or the moved port silently becomes
+			// loopback-only while the config asked for a public one.
+			host = "0.0.0.0"
 		}
 		port, ok := inbound["port"].(float64)
 		if !ok || port <= 0 {
 			// Every inbound has to be gated. One left on its own port would
 			// take connections while the instance is down, which is exactly the
 			// closed-port failure the gate exists to prevent.
-			return "", nil, errors.New("xray gate: inbound without a fixed port cannot be gated")
+			// V2-114: name the inbound so the user can fix the config.
+			tag, _ := inbound["tag"].(string)
+			if tag == "" {
+				tag = fmt.Sprintf("#%d", i)
+			}
+			return "", nil, fmt.Errorf("xray gate: inbound %q without a fixed port cannot be gated", tag)
 		}
 		probe, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
 		if err != nil {
@@ -319,6 +327,25 @@ func (g *Gate) ensure() (*core.Instance, error) {
 	return instance, nil
 }
 
+// takeIdle hands out the resident instance for shutdown, or nil if it is still
+// wanted. Deciding and taking happen in one critical section (V2-104): with the
+// `active` / `lastUse` reads outside g.mu, a connection that arrived between the
+// check and the lock could have been handed this very instance by ensure() and
+// would then have it closed underneath. Since handle() counts itself in active
+// *before* calling ensure(), a check made under the same lock ensure() takes can
+// no longer miss it.
+func (g *Gate) takeIdle() *core.Instance {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if g.idle <= 0 || g.active.Load() > 0 || time.Since(time.Unix(0, g.lastUse.Load())) < g.idle {
+		return nil
+	}
+	instance := g.instance
+	g.instance = nil
+	return instance
+}
+
 func (g *Gate) sweep() {
 	ticker := time.NewTicker(sweepIntervalFor(g.idle))
 	defer ticker.Stop()
@@ -327,17 +354,7 @@ func (g *Gate) sweep() {
 		case <-g.stopped:
 			return
 		case <-ticker.C:
-			if g.idle <= 0 || g.active.Load() > 0 {
-				continue
-			}
-			if time.Since(time.Unix(0, g.lastUse.Load())) < g.idle {
-				continue
-			}
-			g.mu.Lock()
-			instance := g.instance
-			g.instance = nil
-			g.mu.Unlock()
-			if instance != nil {
+			if instance := g.takeIdle(); instance != nil {
 				log.Println("Xray gate: the instance went idle, shutting it down")
 				_ = instance.Close()
 			}

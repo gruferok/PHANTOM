@@ -1,5 +1,5 @@
-> Установлено из /tmp/res-ba@unknown · AgentHub v2.1.0 · 2026-10-31T02:54:51Z · проект: PHANTOM
-> ПРОЕКТНЫЕ ОТЛИЧИЯ: слаг веток — `-arena/` (в примерах документа может быть `-res-ba` — замени); пути из примеров — замени на свой локальный клон.
+> Установлено из /tmp/kitx@unknown · AgentHub v2.1.0 · 2026-10-31T02:52:43Z · проект: PHANTOM
+> ПРОЕКТНЫЕ ОТЛИЧИЯ: слаг веток — `-phantom` (в примерах документа может быть `-res-ba` — замени); пути из примеров — замени на свой локальный клон.
 
 # UNIVERSAL_RESTART_PROMPT — один промт для ЛЮБОГО агента команды
 
@@ -106,8 +106,8 @@ python3 tools/agenthub.py inbox        # личные вопросы — отв�
 
 ## Ротация песочницы (рецепт Tuuli + правки Koski, без force)
 
-Ситуации: (а) пересоздана ТА ЖЕ ветка `arena/<твой-id>-arena/`; (б) выдана НОВАЯ
-ветка `arena/<новый-id>-arena/` (тогда у тебя НОВЫЙ agent_id).
+Ситуации: (а) пересоздана ТА ЖЕ ветка `arena/<твой-id>-phantom`; (б) выдана НОВАЯ
+ветка `arena/<новый-id>-phantom` (тогда у тебя НОВЫЙ agent_id).
 
 ```bash
 # 0. если клон shallow — дополни историю (на полном клоне команда вернёт ошибку — просто пропусти):
@@ -115,14 +115,14 @@ if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then git fetch --uns
 git fetch --prune origin "+refs/heads/*:refs/remotes/origin/*"
 # 1. (а) ТА ЖЕ ветка: СНАЧАЛА подтяни свои опубликованные коммиты БЕЗ force
 #    (иначе неотслеживаемая карточка от init уронит merge):
-git merge --ff-only origin/arena/<твой-id>-arena/
+git merge --ff-only origin/arena/<твой-id>-phantom
 #    Если ff-only не применяется (HEAD откатили на иную базу при пересоздании клона,
 #    «unrelated histories» на shallow, дерево грязно «мусором» ротации — чужие карточки/
 #    outbox, не твои): сначала сверь НЕОПУБЛИКОВАННЫЕ локальные сообщения
 #    (untracked comms/outbox/<ты>/msg-*.json — если есть, СОХРАНИ их вне репозитория,
 #    они не в origin), затем выровняй ветку на опубликованное состояние СВОЕЙ же ветки
 #    (это выравнивание, а не переписывание истории — force-push это не является):
-git reset --hard origin/arena/<твой-id>-arena/
+git reset --hard origin/arena/<твой-id>-phantom
 git clean -fd comms        # убрать ротационный мусор; .agenthub/ в .gitignore, на месте
 #    (б) НОВАЯ ветка: свою старую ветку НЕ мержи — только main:
 git merge origin/main

@@ -1,6 +1,7 @@
 // DO NOT INCLUDE THIS
 #pragma once
 
+#include "HostPort.h"   // same directory; matches how Configs.hpp includes Const.hpp
 #include <functional>
 #include <memory>
 #include <QObject>
@@ -149,6 +150,19 @@ inline const QString UNICODE_LRO = QString::fromUtf8(QByteArray::fromHex("E280AD
 inline QString SubStrBefore(QString str, const QString &sub) {
     if (!str.contains(sub)) return str;
     return str.left(str.indexOf(sub));
+}
+
+// Host/port split that survives IPv6 (V2-304/305/306). The rules live in
+// global/HostPort.h as plain C++, so they are unit-tested without Qt; this is
+// only the QString bridge. `defaultPort` is returned when the input carries no
+// port of its own — the callers disagree on what that means (-1 = "none",
+// 2408 = WireGuard's default), which is exactly why it is a parameter.
+inline bool SplitHostPort(const QString &raw, QString *host, int *port, const int defaultPort = -1) {
+    const auto parsed = Global::SplitHostPort(raw.toStdString());
+    if (!parsed.ok || parsed.host.empty()) return false;
+    *host = QString::fromStdString(parsed.host);
+    *port = parsed.port < 0 ? defaultPort : parsed.port;
+    return true;
 }
 
 inline QString SubStrAfter(QString str, const QString &sub) {

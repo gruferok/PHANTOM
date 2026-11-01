@@ -19,6 +19,11 @@ func startChild(path string, args []string, noOut bool) (running, error) {
 	if err := applyPrivilegeDrop(cmd); err != nil {
 		return nil, err
 	}
+	// The privilege drop allocates SysProcAttr only when it is elevated.
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	setParentDeathSignal(cmd.SysProcAttr)
 	return startCmd(cmd)
 }
 

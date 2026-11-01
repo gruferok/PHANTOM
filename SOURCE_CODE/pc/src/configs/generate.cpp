@@ -1,4 +1,5 @@
 #include "include/configs/generate.h"
+#include "include/global/Utils.hpp"  // SplitHostPort: V2-304/305
 #include "include/api/RPC.h"
 #include "include/configs/AutoSelectorPlan.h"
 #include "include/global/Configs.hpp"
@@ -563,8 +564,19 @@ namespace Configs {
             warpProfile->type = "wireguard";
             auto outbound = std::make_shared<wireguard>();
             outbound->name = "warp";
-            outbound->server = settings.warp_ep.contains(":") ? SubStrBefore(settings.warp_ep, ":") : settings.warp_ep;
-            outbound->server_port = settings.warp_ep.contains(":") ? SubStrAfter(settings.warp_ep, ":").toInt() : 2408;
+            // V2-305: "[2606:4700:d0::a29f:c001]:2408" used to give host "[2606"
+            // and port 0 — the standard Cloudflare form, not an exotic input.
+            QString warpHost;
+            int warpPort = 2408;
+            if (!SplitHostPort(settings.warp_ep, &warpHost, &warpPort, 2408)) {
+                // Unparseable endpoint: keep what the user typed rather than
+                // emitting an empty server, which would build a config that fails
+                // somewhere far from here.
+                warpHost = settings.warp_ep;
+                warpPort = 2408;
+            }
+            outbound->server = warpHost;
+            outbound->server_port = warpPort;
             outbound->private_key = settings.warp_private_key;
             outbound->address = settings.warp_ifc_addrs;
             auto peer = std::make_shared<Peer>();
@@ -853,10 +865,14 @@ namespace Configs {
                     addr = addr.left(slashIndex);
                 }
             }
-            if (addr.contains(":")) {
-                auto spl = addr.split(":");
-                addr = spl[0];
-                port = spl[1].toInt();
+            // V2-304: splitting on the first ':' turned the resolver
+            // "2001:4860:4860::8888" into host "2001" and port 4860. A bare IPv6
+            // literal has no port, so the default (-1) stays in place.
+            QString dnsHost;
+            int dnsPort = -1;
+            if (SplitHostPort(addr, &dnsHost, &dnsPort, -1)) {
+                addr = dnsHost;
+                if (dnsPort != -1) port = dnsPort;
             }
             QJsonObject res = {
                 {"type", type},

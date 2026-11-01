@@ -4,7 +4,7 @@
 // between them: one place that knows a probe may be asked for while the test
 // runner is missing (early start-up) and that the reply is a plain callback.
 
-#include "include/ui/mainwindow_interface.h"
+#include "include/ui/mainwindow.h"
 
 #include "include/ui/mainWindow/TestRunner.h"
 

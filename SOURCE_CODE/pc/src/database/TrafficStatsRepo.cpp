@@ -1,17 +1,10 @@
 #include "include/database/TrafficStatsRepo.h"
+#include "include/database/BucketExpr.h"
 
 namespace Configs {
 
     TrafficStatsRepo::TrafficStatsRepo(Database& database) : db(database) {
         createTables();
-    }
-
-    std::string TrafficStatsRepo::bucketExpr(long long bucketSecs, long long utcOffsetSecs) {
-        const std::string b = std::to_string(bucketSecs);
-        const std::string off = std::to_string(utcOffsetSecs);
-        // floor((bucket_start + off) / b) * b - off. Wrapping off in parens keeps a
-        // negative (west-of-UTC) offset valid: "+ (-28800)" / "- (-28800)".
-        return "((bucket_start + (" + off + ")) / " + b + ") * " + b + " - (" + off + ")";
     }
 
     void TrafficStatsRepo::createTables() const {
@@ -235,7 +228,7 @@ namespace Configs {
         // alignment arithmetic in one place. Shifting by the offset before the
         // floor-divide snaps each bucket to the local calendar boundary; subtracting
         // it back makes the returned bkt the epoch of that local boundary.
-        const std::string bkt = bucketExpr(bucketSecs, utcOffsetSecs);
+        const std::string bkt = trafficBucketExpr(bucketSecs, utcOffsetSecs);
         auto q = db.query(
             "SELECT " + bkt + " AS bkt, SUM(u), SUM(d) FROM ("
             "  SELECT bucket_start, up AS u, down AS d FROM config_traffic_minute "
@@ -260,7 +253,7 @@ namespace Configs {
         std::lock_guard<std::mutex> lk(mu);
         QList<TrafficSeriesPoint> out;
         if (bucketSecs <= 0) return out;
-        const std::string bkt = bucketExpr(bucketSecs, utcOffsetSecs);
+        const std::string bkt = trafficBucketExpr(bucketSecs, utcOffsetSecs);
         auto q = db.query(
             "SELECT " + bkt + " AS bkt, SUM(u), SUM(d) FROM ("
             "  SELECT bucket_start, up AS u, down AS d FROM app_traffic_minute "

@@ -12,7 +12,9 @@ namespace Configs_sys::NetGuard {
 
     bool IsHeld() { return false; }
 
-    void Hold(const QString &) {}
+    // No WFP off Windows, so there is nothing to engage and nothing to refuse:
+    // `true` means "nothing was promised", not "the machine is guarded".
+    bool Hold(const QString &) { return true; }
 
     void Release(const QString &) {}
 

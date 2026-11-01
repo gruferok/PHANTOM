@@ -52,8 +52,7 @@ public:
     // two into one call. It fires on whichever thread applied the result - a poller
     // thread or a probe worker - so a consumer still has to be thread-safe.
     void runUrlTests(const QList<int>& profileIDs, const std::function<void()>& onFinished = {},
-                     const std::function<void(int profileID)>& onResult = {},
-                     bool allowAutoClear = true);
+                     const std::function<void(int profileID)>& onResult = {});
 
     void runIpTests(const QList<int>& profileIDs);
 

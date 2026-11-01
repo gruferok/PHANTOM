@@ -103,6 +103,16 @@ void MainWindow::run_pipeline_for(const std::shared_ptr<Configs::Group> &group) 
     UpdateDataView(true);
 
     runOnNewThread([this, group, plan] {
+        // The "a pipeline run is in progress" flag must come down whatever
+        // happens below: a run whose worker blows up halfway through would
+        // otherwise leave it standing, and every later run would be met with
+        // "already in progress" until the app is restarted. A destructor is the
+        // one way to guarantee that on every path out of this lambda.
+        struct FlagDown {
+            std::atomic<bool> &flag;
+            ~FlagDown() { flag = false; }
+        } flagDown{pipelineRunning};
+
         Configs::PipelineRunner runner(testRunner.get());
 
         // Drawn from the worker thread, like the test panels: the generator
@@ -163,7 +173,6 @@ void MainWindow::run_pipeline_for(const std::shared_ptr<Configs::Group> &group) 
             dialog->setAttribute(Qt::WA_DeleteOnClose);
             dialog->show();
         });
-        pipelineRunning = false;
     });
 }
 

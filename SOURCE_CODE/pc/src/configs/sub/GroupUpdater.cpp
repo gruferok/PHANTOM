@@ -2,6 +2,7 @@
 #include "include/global/HTTPRequestHelper.hpp"
 
 #include "include/configs/sub/GroupUpdater.hpp"
+#include "include/configs/sub/JsonScan.h"
 #include "include/configs/sub/clash.hpp"
 
 #include <QInputDialog>
@@ -19,47 +20,32 @@ namespace Subscription {
 
     GroupUpdater *groupUpdater = new GroupUpdater;
 
-    int JsonEndIdx(const QString &str, int begin) {
-        int sz = str.length();
-        int counter = 1;
-        for (int i=begin+1;i<sz;i++) {
-            if (str[i] == '{') counter++;
-            if (str[i] == '}') counter--;
-            if (counter==0) return i;
-        }
-        return -1;
-    }
-
+    // V2-309: the scan itself lives in include/configs/sub/JsonScan.h, where it is
+    // templated over the character type so a test can run it without Qt. This is the
+    // QString adapter: same units in, same units out (QChars, not bytes).
+    // JsonEndIdx is gone with it — Disect was its only caller, and keeping a second,
+    // string-unaware brace counter around is how the bug would come back.
     QList<QString> Disect(const QString &str) {
         QList<QString> res = QList<QString>();
-        int idx=0;
-        int sz = str.size();
-        while(idx < sz) {
-            if (str[idx] == '\n') {
-                idx++;
-                continue;
-            }
-            if (str[idx] == '{') {
-                int endIdx = JsonEndIdx(str, idx);
-                if (endIdx == -1) return res;
-                res.append(str.mid(idx, endIdx-idx + 1));
-                idx = endIdx+1;
-                continue;
-            }
-            int nlineIdx = str.indexOf('\n', idx);
-            if (nlineIdx == -1) nlineIdx = sz;
-            res.append(str.mid(idx, nlineIdx-idx));
-            idx = nlineIdx+1;
-        }
+        for (const auto &range : JsonScan::SplitTopLevel(str.constData(), std::size_t(str.size())))
+            res.append(str.mid(int(range.begin), int(range.size())));
         return res;
     }
 
     SingBoxSubType getSingBoxSubType(const QJsonDocument &doc) {
         if (doc.isObject()) {
             auto obj = doc.object();
-            bool hasInbound = obj.contains("inbounds");
-            bool hasOutbound = obj.contains("outbounds") || obj.contains("endpoints");
-            // if (hasInbound && hasOutbound) return SingBoxSubType::fullConfig;
+            // A full config is only a full config when it carries inbounds to
+            // run: this branch was commented out at some point, and every full
+            // sing-box config since has been misread as an outbounds-only
+            // subscription - the inbounds, routes and DNS the author wrote were
+            // silently dropped on import. An explicitly empty `inbounds: []`
+            // does not count: that is a subscription carrying outbounds, not a
+            // runnable config.
+            const auto inbounds = obj.value("inbounds").toArray();
+            const bool hasInbound = !inbounds.isEmpty();
+            const bool hasOutbound = obj.contains("outbounds") || obj.contains("endpoints");
+            if (hasInbound && hasOutbound) return SingBoxSubType::fullConfig;
             if (hasOutbound) return SingBoxSubType::outboundInJson;
             if (obj.contains("type")) return SingBoxSubType::outboundObject;
             return SingBoxSubType::invalid;
@@ -794,7 +780,13 @@ namespace Subscription {
                                            QObject::tr("url detected"),
                                            QObject::tr("%1\nHow to update?").arg(content),
                                            items, 0, false, &ok);
-            if (!ok) return;
+            if (!ok) {
+                // The caller's finish must run on this path too: callers use it
+                // to drop their "an update is in flight" flag, and a flag left
+                // standing locks every later update out of the UI for good.
+                if (finish != nullptr) finish();
+                return;
+            }
             switch (items.indexOf(a)) {
                 case 1: createNewGroup = true;
                 case 0: asURL = true; break;
@@ -811,9 +803,18 @@ namespace Subscription {
                 gid = group->id;
                 MW_dialog_message(MwMessage::SubscriptionNewGroup, {});
             }
+            // `finish` drops the caller's "update in flight" flag, and callers
+            // are locked out for as long as it stands. Run it from a destructor
+            // so it happens even if the update itself blows up halfway through,
+            // not only on the path where everything below succeeds.
+            struct RunFinish {
+                const std::function<void()> &f;
+                ~RunFinish() {
+                    if (f != nullptr) f();
+                }
+            } runFinish{finish};
             Update(str, gid, asURL, showDiff);
             emit asyncUpdateCallback(gid);
-            if (finish != nullptr) finish();
         });
     }
 

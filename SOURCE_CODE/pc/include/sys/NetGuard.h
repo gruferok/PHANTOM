@@ -30,7 +30,12 @@ namespace Configs_sys::NetGuard {
     bool Enabled();
 
     // Engage the block. No-op when already held or when !Enabled().
-    void Hold(const QString &reason);
+    //
+    // v3 (V2-301): returns whether traffic is actually held now. `true` also
+    // covers "the guard was never required" (!Enabled()), because nothing was
+    // promised in that case; `false` means a hold was required and WFP refused,
+    // and the caller must not carry on with a restart that silently leaks.
+    bool Hold(const QString &reason);
 
     // Lift the block. No-op when not held.
     void Release(const QString &reason);

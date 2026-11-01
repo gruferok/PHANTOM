@@ -38,8 +38,18 @@ func liveHeap() uint64 {
 	return sample[0].Value.Uint64()
 }
 
-// watchMemory takes the core down when the live heap runs away
+// watchMemory takes the core down when the live heap runs away.
+//
+// It runs in its own goroutine, so a panic here never reaches main()'s recover:
+// unrecovered it would abort the process with no unwind, leaving the system DNS
+// pointing at a dead TUN and the extra process orphaned. Recover here and hand
+// the exit to the same path every other fatal outcome uses.
 func watchMemory() {
+	defer func() {
+		if r := recover(); r != nil {
+			emergencyExit(exitCodeWatchdog, "memory watchdog: %v", r)
+		}
+	}()
 	for {
 		time.Sleep(memoryCheckInterval)
 
@@ -84,9 +94,21 @@ func writeHeapProfile() (string, error) {
 }
 
 func RunCore() {
+	// A start or a close that will not unwind must still try the teardown before
+	// it leaves: boxmain cannot import package main, and emergencyExit has a
+	// deadline, so the policy travels the other way as a hook (V2-119).
+	// Set before the first Create(), which is the only thing that can call it.
+	boxmain.Fatalf = func(msg string) {
+		emergencyExit(exitCodeStartup, "%s", msg)
+	}
+
+	installSignalTeardown()
+
 	socketName := os.Getenv("THRONE_CORE_SOCKET")
 	if socketName == "" {
-		log.Fatal("THRONE_CORE_SOCKET not set")
+		// Before anything is installed on the machine, but the exit still goes
+		// through one path so "how did the core die" has a single answer.
+		emergencyExit(exitCodeStartup, "THRONE_CORE_SOCKET not set")
 	}
 	debug = os.Getenv("THRONE_CORE_DEBUG") == "1"
 
@@ -96,17 +118,23 @@ func RunCore() {
 	go func() {
 		parent, err := os.FindProcess(parentcheck.ParentPID)
 		if err != nil {
-			log.Fatalln("find parent:", err)
+			emergencyExit(exitCodeStartup, "find parent: %v", err)
 		}
 		if runtime.GOOS == "windows" {
+			// Wait returns a nil error for a clean exit, and printing it produced
+			// "parent exited: <nil>" — a line that reads like a failure and is not
+			// one (V2-319). The state is what says whether it was clean.
 			state, err := parent.Wait()
-			log.Fatalln("parent exited:", state, err)
+			if err != nil {
+				emergencyExit(0, "parent exited: %v (%v)", state, err)
+			}
+			emergencyExit(0, "parent exited: %v", state)
 		} else {
 			for {
 				time.Sleep(time.Second * 10)
 				err = parent.Signal(syscall.Signal(0))
 				if err != nil {
-					log.Fatalln("parent exited:", err)
+					emergencyExit(0, "parent exited: %v", err)
 				}
 			}
 		}
@@ -114,7 +142,14 @@ func RunCore() {
 
 	boxmain.DisableColor()
 
-	// Connect to GUI IPC socket, retry up to 10 times
+	// Connect to GUI IPC socket, retry up to 10 times.
+	//
+	// A peer mismatch is not retried. Every other failure is a dial that might
+	// succeed on the next attempt; this one means the socket belongs to a
+	// process that is not our parent, so ten retries would be ten more chances
+	// to talk to the wrong process. The check itself lives in ipc.ConnectIPC,
+	// which now returns instead of exiting — the retry policy is the caller's
+	// to set (rev/4_V7.md V2-118).
 	var conn net.Conn
 	var err error
 	for i := 0; i < 10; i++ {
@@ -122,11 +157,14 @@ func RunCore() {
 		if err == nil {
 			break
 		}
+		if ipc.IsPeerMismatch(err) {
+			emergencyExit(exitCodeStartup, "refusing the GUI socket: %v", err)
+		}
 		log.Printf("IPC connect attempt %d/10 failed: %v", i+1, err)
 		time.Sleep(500 * time.Millisecond)
 	}
 	if err != nil {
-		log.Fatalf("failed to connect to GUI socket after 10 attempts: %v", err)
+		emergencyExit(exitCodeStartup, "failed to connect to GUI socket after 10 attempts: %v", err)
 	}
 
 	fmt.Println("Core Has Successfully Connected to PHANTOM!")
@@ -138,7 +176,7 @@ func main() {
 		if err := recover(); err != nil {
 			// The exit code is all the GUI has to tell a panic from a clean stop.
 			fmt.Fprintf(os.Stderr, "Core panicked: %v\n%s\n", err, runtimeDebug.Stack())
-			os.Exit(2)
+			emergencyExit(exitCodePanic, "Core panicked")
 		}
 	}()
 	fmt.Println("sing-box:", C.Version)

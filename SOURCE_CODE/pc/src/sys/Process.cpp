@@ -16,6 +16,9 @@ namespace Configs_sys {
     }
 
     void CoreProcess::Kill() {
+        // Read by the finished handler's crash classifier: what follows is this
+        // side ending the process on purpose, not the process dying.
+        m_killedByUs = true;
         kill();
         waitForFinished();
     }
@@ -57,12 +60,21 @@ namespace Configs_sys {
             LOG_ERROR(QString("core process error %1: %2").arg(static_cast<int>(error)).arg(errorString()));
         });
         connect(this, &QProcess::finished, this, [&](int exitCode, ExitStatus exitStatus) {
-            const bool crashed = exitStatus == CrashExit || exitCode != 0;
+            // A3-10 (agent 3, wave 0): a process this side ended on purpose is
+            // not a crash, whatever exit code or status the platform's
+            // termination call leaves behind (TerminateProcess gives a nonzero
+            // code, a signal gives CrashExit — both used to log Error "crash"
+            // lines for every ordinary stop and restart). Anything else with a
+            // nonzero code still gets the Error level it always had.
+            const bool stoppedByRequest = m_killedByUs;
+            m_killedByUs = false;
+            const bool crashed = !stoppedByRequest && (exitStatus == CrashExit || exitCode != 0);
             Logging::Write(crashed ? Logging::Level::Error : Logging::Level::Info,
-                           QString("core process exited: code=%1 status=%2%3")
-                               .arg(exitCode)
-                               .arg(exitStatus == CrashExit ? "crash" : "normal")
-                               .arg(Configs::dataManager->settingsRepo->prepare_exit ? " (during shutdown)" : ""));
+                           QString("core process exited: code=%1 status=%2%3%4")
+                                .arg(exitCode)
+                                .arg(exitStatus == CrashExit ? "crash" : "normal")
+                                .arg(stoppedByRequest ? " (stopped by request)" : "")
+                                .arg(Configs::dataManager->settingsRepo->prepare_exit ? " (during shutdown)" : ""));
         });
         connect(this, &QProcess::stateChanged, this, [&](ProcessState state) {
             if (state == NotRunning) {
@@ -85,11 +97,36 @@ namespace Configs_sys {
                 // tray's "Restart Proxy" (stop, then Kill), a core exit with Tun
                 // merely ticked, or a "Reset" after a failed Start would all leave
                 // the machine offline until the safety timer.
-                if (Configs::dataManager->settingsRepo->started_id >= 0) NetGuard::Hold("core exited");
+                // v3 (V2-301): a guard that could not engage must never be
+                // followed by a silent restart - that gap is the only reason the
+                // guard exists. Record the outcome now, act on it after the
+                // cleanup, so `profile_stop` still runs either way.
+                const bool guard_held = Configs::dataManager->settingsRepo->started_id < 0
+                                        || NetGuard::Hold("core exited");
 
                 MW_show_log("[Fatal] " + QObject::tr("Core exited, cleaning up..."));
 
                 GetMainWindow()->profile_stop(true, true);
+
+                // v4 (V2-301): the refusal is checked before the rate limit, not
+                // after it. Both conditions mean "the core came back too fast", and
+                // the rate limit used to win the race and log "core exits too
+                // frequently" - a message about frequency - while the real news was
+                // that WFP refused to block direct egress and traffic is not
+                // tunnelled. A security message must not be masked by a routine one,
+                // and this is the only path where it could be.
+                //
+                // Observable side effect, named so the next reader does not take it
+                // for an oversight: because the refusal now returns before the rate
+                // limit, `coreRestartTimer` is no longer reset by it. That is the
+                // accurate behaviour - the frequency of crashes is a property of the
+                // core, not of whether the guard engaged - but it is a change.
+                if (!guard_held) {
+                    MW_show_log("[ERROR] " + QObject::tr("Traffic guard could not block direct egress; "
+                                                         "automatic restart refused. Traffic is NOT tunnelled."));
+                    start_profile_when_core_is_up = -1;
+                    return;
+                }
 
                 // Retry rate limit
                 if (coreRestartTimer.isValid()) {
@@ -100,6 +137,7 @@ namespace Configs_sys {
                         // hold - lift it now rather than leave the machine offline
                         // until the safety timer fires (design 3.5).
                         NetGuard::Release("core exits too frequently");
+                        start_profile_when_core_is_up = -1;
                         return;
                     }
                 } else {
@@ -117,6 +155,11 @@ namespace Configs_sys {
     void CoreProcess::Start() {
         if (started) return;
         started = true;
+        // A3-10: a Kill() that never reached a running process leaves the flag
+        // set with no finished signal to consume it; the next run must start
+        // from a clean slate or its first exit would read as "stopped by
+        // request".
+        m_killedByUs = false;
 
         auto env = QProcessEnvironment::systemEnvironment();
         env.insert("THRONE_CORE_SOCKET", m_socketName);
@@ -137,7 +180,20 @@ namespace Configs_sys {
     void CoreProcess::Restart() {
         restarting = true;
         kill();
-        waitForFinished(500);
+        // V2-108 (agent 3, wave 1): wait for the fact of exit, not a 500ms hope.
+        // If the old core is still alive, Start() silently refuses to launch a
+        // new one (Qt rejects start() on an already-running QProcess) while
+        // `started` claims a core is coming up — and the eventual exit then
+        // runs the full crash path on top of the lie. Bounded so a wedged
+        // process cannot freeze the UI thread forever either.
+        if (!waitForFinished(3000) && state() != QProcess::NotRunning) {
+            // Still alive after a hard kill and 3 s: do not fake a restart.
+            // Let the crash path (traffic hold + honest cleanup + its own
+            // retry) handle the exit whenever it actually happens.
+            restarting = false;
+            started = false;
+            return;
+        }
         started = false;
         Start();
         restarting = false;

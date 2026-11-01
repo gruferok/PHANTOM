@@ -32,12 +32,16 @@ object LogExporter {
     private const val EVENTS_DIR_NAME = "logs"
     private const val EXPORT_DIR_NAME = "logs-export"
 
+    /** How many of the most recent exported zips to keep in the cache dir. */
+    private const val MAX_EXPORTS_KEPT = 5
+
     private fun fileStamp() = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).apply {
         timeZone = TimeZone.getTimeZone("UTC")
     }.format(Date())
 
     fun zip(context: Context, coreLog: CoreLogBuffer): Uri {
         val exportDir = File(context.cacheDir, EXPORT_DIR_NAME).apply { mkdirs() }
+        pruneOldExports(exportDir)
         val zipFile = File(exportDir, "phantom-log-${fileStamp()}.zip")
 
         ZipOutputStream(zipFile.outputStream()).use { zip ->
@@ -50,6 +54,23 @@ object LogExporter {
         }
 
         return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", zipFile)
+    }
+
+    /**
+     * Every "share logs" tap leaves another zip in the cache dir, and nothing
+     * else ever removed them: a support session over days grew without bound
+     * until Android decided to reclaim the whole cache. Keep the newest few
+     * (the stamps sort lexicographically, so name order is time order) and
+     * drop the rest.
+     */
+    private fun pruneOldExports(exportDir: File) {
+        val zips = exportDir.listFiles { f -> f.isFile && f.name.endsWith(".zip") }
+            ?.sortedBy { it.name }
+            ?: return
+        if (zips.size < MAX_EXPORTS_KEPT) return
+        zips.dropLast(MAX_EXPORTS_KEPT - 1).forEach { file ->
+            runCatching { file.delete() }
+        }
     }
 
     private fun ZipOutputStream.writeRedactedEntry(name: String, content: String) {

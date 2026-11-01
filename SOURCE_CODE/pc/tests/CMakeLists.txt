@@ -45,3 +45,55 @@ add_executable(LanSyncProtocolTest
 )
 target_include_directories(LanSyncProtocolTest PRIVATE ${CMAKE_SOURCE_DIR})
 add_test(NAME LanSyncProtocolTest COMMAND LanSyncProtocolTest)
+
+# v2: the host/port split must survive IPv6 — V2-304 (DNS address), V2-305 (WARP
+# endpoint), V2-306 (wg-quick Endpoint). Plain C++ for the same reason as the
+# three above: the rule needs no Qt, and neither does the test that pins it.
+add_executable(HostPortTest
+    HostPortTest.cpp
+)
+target_include_directories(HostPortTest PRIVATE ${CMAKE_SOURCE_DIR})
+add_test(NAME HostPortTest COMMAND HostPortTest)
+
+# v2: V2-316 — the dashboard's bucket boundary is a floor, and SQLite's "/" truncates.
+# This one needs a real SQLite, because the defect lives in SQL semantics rather than
+# in the expression's shape: it uses the amalgamation already vendored for the app, so
+# the test pins the engine the application ships. Costs one extra compile of sqlite3.c.
+add_executable(TrafficStatsBucketTest
+    TrafficStatsBucketTest.cpp
+    ../3rdparty/SQLiteCpp/src/sqlite3.c
+)
+target_include_directories(TrafficStatsBucketTest PRIVATE
+    ${CMAKE_SOURCE_DIR}
+    ${CMAKE_SOURCE_DIR}/3rdparty/SQLiteCpp/include
+)
+add_test(NAME TrafficStatsBucketTest COMMAND TrafficStatsBucketTest)
+
+# v2: V2-309 — a brace inside a JSON string is text, not structure. Plain C++ again,
+# and instantiated for char16_t as well: that is the shape QString has, so the test
+# covers the instantiation the application actually uses.
+add_executable(JsonScanTest
+    JsonScanTest.cpp
+)
+target_include_directories(JsonScanTest PRIVATE ${CMAKE_SOURCE_DIR})
+add_test(NAME JsonScanTest COMMAND JsonScanTest)
+
+# A3-01 (rev/3.md): the service-check stage's survival rule — which driver
+# outcomes reject a server and which survive as undecided. Plain C++ for the
+# same reason as the two above.
+add_executable(ServiceVerdictRuleTest
+    ServiceVerdictRuleTest.cpp
+    ../src/testing/pipeline/ServiceVerdictRule.cpp
+)
+target_include_directories(ServiceVerdictRuleTest PRIVATE ${CMAKE_SOURCE_DIR})
+add_test(NAME ServiceVerdictRuleTest COMMAND ServiceVerdictRuleTest)
+
+# A3-02 (rev/3.md): local-calendar bucket arithmetic floors instead of
+# truncating toward zero. The SQL itself is executed against real SQLite by
+# tools/verify/db/bucket_expr_check.py, which compiles the same source.
+add_executable(BucketExprTest
+    BucketExprTest.cpp
+    ../src/database/BucketExpr.cpp
+)
+target_include_directories(BucketExprTest PRIVATE ${CMAKE_SOURCE_DIR})
+add_test(NAME BucketExprTest COMMAND BucketExprTest)
