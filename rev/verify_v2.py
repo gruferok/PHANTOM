@@ -82,6 +82,7 @@ FIXED_IN_TREE = {
     "V2-104": "the idle decision and taking the instance share one critical section",
     "V2-304": "DNS, WARP and wg-quick split host/port through one IPv6-aware helper",
     "V2-309": "the subscription splitter tracks JSON strings, so a brace in a value is text",
+    "V2-319": "no unreachable return, and the parent-exit line does not print a nil error",
     "V2-316": "the bucket boundary is a floor in SQL, not SQLite's truncating divide",
     "V2-305": "the WARP endpoint goes through the same helper",
     "V2-306": "a wg-quick Endpoint goes through the same helper",
@@ -676,6 +677,15 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
     adapter = code_only(read(f"{PC}/src/configs/sub/GroupUpdater.cpp") or "")
     wired = "JsonScan::SplitTopLevel" in adapter and "JsonEndIdx" not in adapter
     tested = read(f"{PC}/tests/JsonScanTest.cpp") is not None
+    # V2-319 (info). go vet on GOOS=windows flagged the second `return nil` as
+    # unreachable; the log line printed the nil error as if it were the reason.
+    dnsmgr = code_only(read(f"{CORE}/internal/boxdns/dns_manager_windows.go") or "")
+    dead = "return nil\n\t\treturn nil" in dnsmgr
+    quiet = '"parent exited: %v %v"' not in (code_only(read(f"{CORE}/main.go") or ""))
+    probe(report, "V2", "V2-319 unreachable return and a parent-exit line printing <nil>",
+          not (quiet and not dead),
+          f"no doubled return: {not dead}, exit line no longer prints the nil error: {quiet}")
+
     probe(report, "V2", "V2-309 a brace inside a JSON string ends the object early",
           not (aware and wired and tested),
           f"string-aware scan: {aware}, Disect wired to it: {wired}, test present: {tested}")
