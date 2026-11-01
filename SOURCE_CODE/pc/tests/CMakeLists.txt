@@ -54,3 +54,17 @@ add_executable(HostPortTest
 )
 target_include_directories(HostPortTest PRIVATE ${CMAKE_SOURCE_DIR})
 add_test(NAME HostPortTest COMMAND HostPortTest)
+
+# v2: V2-316 — the dashboard's bucket boundary is a floor, and SQLite's "/" truncates.
+# This one needs a real SQLite, because the defect lives in SQL semantics rather than
+# in the expression's shape: it uses the amalgamation already vendored for the app, so
+# the test pins the engine the application ships. Costs one extra compile of sqlite3.c.
+add_executable(TrafficStatsBucketTest
+    TrafficStatsBucketTest.cpp
+    ../3rdparty/SQLiteCpp/src/sqlite3.c
+)
+target_include_directories(TrafficStatsBucketTest PRIVATE
+    ${CMAKE_SOURCE_DIR}
+    ${CMAKE_SOURCE_DIR}/3rdparty/SQLiteCpp/include
+)
+add_test(NAME TrafficStatsBucketTest COMMAND TrafficStatsBucketTest)

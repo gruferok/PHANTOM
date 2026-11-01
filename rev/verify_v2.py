@@ -81,6 +81,7 @@ FIXED_IN_TREE = {
     "V2-102": "the RPC frame goes out as one write, and a torn frame drops the connection",
     "V2-104": "the idle decision and taking the instance share one critical section",
     "V2-304": "DNS, WARP and wg-quick split host/port through one IPv6-aware helper",
+    "V2-316": "the bucket boundary is a floor in SQL, not SQLite's truncating divide",
     "V2-305": "the WARP endpoint goes through the same helper",
     "V2-306": "a wg-quick Endpoint goes through the same helper",
     "V2-119": "a stuck start exits through an injectable hook that main points at emergencyExit",
@@ -667,6 +668,18 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
     take = take[:take.find("\n}")] if take else ""
     lock_first = take.find("g.mu.Lock()") < take.find("g.active.Load()") if "g.mu.Lock()" in take and "g.active.Load()" in take else False
     tested = read(f"{CORE}/internal/xray/gate_idle_test.go") is not None
+    # V2-316. The old fragment divided straight away; a floor needs the remainder
+    # normalised into [0, b) first, which is what the modulo pair is for.
+    bucket = code_only(read(f"{PC}/include/database/BucketExpr.h") or "")
+    floors = ("% " in bucket and "BucketExpr" in bucket
+              and "((bucket_start + (" not in bucket.replace(" ", ""))
+    no_old = '"/ " + b' not in bucket.split("rem")[0].split("return")[-1] if "return" in bucket else True
+    used = (code_only(read(f"{PC}/src/database/TrafficStatsRepo.cpp") or "").count("BucketExpr(") >= 2)
+    tested = read(f"{PC}/tests/TrafficStatsBucketTest.cpp") is not None
+    probe(report, "V2", "V2-316 bucket boundary truncates instead of flooring (pre-1970 rows)",
+          not (floors and used and tested),
+          f"floor expression: {floors}, both call sites: {used}, sqlite test: {tested}")
+
     probe(report, "V2", "V2-104 idle instance taken out from under a live connection",
           not (lock_first and tested),
           f"lock precedes the counters: {lock_first}, test present: {tested}")
