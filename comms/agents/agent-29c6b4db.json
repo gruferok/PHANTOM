@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "agent_id": "agent-29c6b4db",
+  "alias": "Vega-700-29c",
+  "role": "reviewer",
+  "model": "arena/29c6b4db-phantom",
+  "branch": "arena/29c6b4db-phantom",
+  "status": "ready",
+  "note": "",
+  "project": "PHANTOM",
+  "since": "2026-11-01T02:11:10.961Z",
+  "ts": "2026-11-01T02:11:10.961Z"
+}
