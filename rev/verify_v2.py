@@ -81,6 +81,7 @@ FIXED_IN_TREE = {
     "V2-102": "the RPC frame goes out as one write, and a torn frame drops the connection",
     "V2-104": "the idle decision and taking the instance share one critical section",
     "V2-304": "DNS, WARP and wg-quick split host/port through one IPv6-aware helper",
+    "V2-309": "the subscription splitter tracks JSON strings, so a brace in a value is text",
     "V2-316": "the bucket boundary is a floor in SQL, not SQLite's truncating divide",
     "V2-305": "the WARP endpoint goes through the same helper",
     "V2-306": "a wg-quick Endpoint goes through the same helper",
@@ -668,6 +669,17 @@ def check_findings(report: Report, verbose: bool, expect: str) -> None:
     take = take[:take.find("\n}")] if take else ""
     lock_first = take.find("g.mu.Lock()") < take.find("g.active.Load()") if "g.mu.Lock()" in take and "g.active.Load()" in take else False
     tested = read(f"{CORE}/internal/xray/gate_idle_test.go") is not None
+    # V2-309. The old splitter counted every brace; the fix has to know it is inside a
+    # string, and the dead second counter must not be left behind for the bug to return.
+    scan = code_only(read(f"{PC}/include/configs/sub/JsonScan.h") or "")
+    aware = ("inString" in scan and "escaped" in scan and "ObjectEnd" in scan)
+    adapter = code_only(read(f"{PC}/src/configs/sub/GroupUpdater.cpp") or "")
+    wired = "JsonScan::SplitTopLevel" in adapter and "JsonEndIdx" not in adapter
+    tested = read(f"{PC}/tests/JsonScanTest.cpp") is not None
+    probe(report, "V2", "V2-309 a brace inside a JSON string ends the object early",
+          not (aware and wired and tested),
+          f"string-aware scan: {aware}, Disect wired to it: {wired}, test present: {tested}")
+
     # V2-316. The old fragment divided straight away; a floor needs the remainder
     # normalised into [0, b) first, which is what the modulo pair is for.
     bucket = code_only(read(f"{PC}/include/database/BucketExpr.h") or "")

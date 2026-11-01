@@ -2,6 +2,7 @@
 #include "include/global/HTTPRequestHelper.hpp"
 
 #include "include/configs/sub/GroupUpdater.hpp"
+#include "include/configs/sub/JsonScan.h"
 #include "include/configs/sub/clash.hpp"
 
 #include <QInputDialog>
@@ -19,38 +20,15 @@ namespace Subscription {
 
     GroupUpdater *groupUpdater = new GroupUpdater;
 
-    int JsonEndIdx(const QString &str, int begin) {
-        int sz = str.length();
-        int counter = 1;
-        for (int i=begin+1;i<sz;i++) {
-            if (str[i] == '{') counter++;
-            if (str[i] == '}') counter--;
-            if (counter==0) return i;
-        }
-        return -1;
-    }
-
+    // V2-309: the scan itself lives in include/configs/sub/JsonScan.h, where it is
+    // templated over the character type so a test can run it without Qt. This is the
+    // QString adapter: same units in, same units out (QChars, not bytes).
+    // JsonEndIdx is gone with it — Disect was its only caller, and keeping a second,
+    // string-unaware brace counter around is how the bug would come back.
     QList<QString> Disect(const QString &str) {
         QList<QString> res = QList<QString>();
-        int idx=0;
-        int sz = str.size();
-        while(idx < sz) {
-            if (str[idx] == '\n') {
-                idx++;
-                continue;
-            }
-            if (str[idx] == '{') {
-                int endIdx = JsonEndIdx(str, idx);
-                if (endIdx == -1) return res;
-                res.append(str.mid(idx, endIdx-idx + 1));
-                idx = endIdx+1;
-                continue;
-            }
-            int nlineIdx = str.indexOf('\n', idx);
-            if (nlineIdx == -1) nlineIdx = sz;
-            res.append(str.mid(idx, nlineIdx-idx));
-            idx = nlineIdx+1;
-        }
+        for (const auto &range : JsonScan::SplitTopLevel(str.constData(), std::size_t(str.size())))
+            res.append(str.mid(int(range.begin), int(range.size())));
         return res;
     }
 

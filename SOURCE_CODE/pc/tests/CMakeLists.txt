@@ -68,3 +68,12 @@ target_include_directories(TrafficStatsBucketTest PRIVATE
     ${CMAKE_SOURCE_DIR}/3rdparty/SQLiteCpp/include
 )
 add_test(NAME TrafficStatsBucketTest COMMAND TrafficStatsBucketTest)
+
+# v2: V2-309 — a brace inside a JSON string is text, not structure. Plain C++ again,
+# and instantiated for char16_t as well: that is the shape QString has, so the test
+# covers the instantiation the application actually uses.
+add_executable(JsonScanTest
+    JsonScanTest.cpp
+)
+target_include_directories(JsonScanTest PRIVATE ${CMAKE_SOURCE_DIR})
+add_test(NAME JsonScanTest COMMAND JsonScanTest)
