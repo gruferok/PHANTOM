@@ -397,29 +397,48 @@ namespace Configs::Import {
                 }
             }
 
-            const auto profile = parser.updated_order.first();
-            if (!name.isEmpty()) profile->outbound->name = name;
-            if (present.contains(ProfileFilter::IdentityKey(profile))) {
-                ++report.serversAlreadyThere;
-                // Still mapped, so the rules that point at it keep working.
-                for (const int id : existingGroup->Profiles()) {
-                    const auto existing = dataManager->profilesRepo->GetProfile(id);
-                    if (existing != nullptr &&
-                        ProfileFilter::IdentityKey(existing) == ProfileFilter::IdentityKey(profile)) {
-                        serverIDs.insert(key, id);
-                        break;
-                    }
+            // A link is not always one server: subscription-style links and
+            // base64 server lists expand to several profiles. The whole
+            // expansion is imported, and the bundle's key maps to the first
+            // profile that landed (or the first one already present), so the
+            // rules below keep pointing at a real id either way. Taking only
+            // the first, as this used to, silently dropped the rest.
+            bool keyMapped = false;
+            bool nameApplied = false;
+            for (const auto& profile : parser.updated_order) {
+                if (profile == nullptr) continue;
+                if (!nameApplied && !name.isEmpty()) {
+                    profile->outbound->name = name;
+                    nameApplied = true;
                 }
-                continue;
-            }
+                if (present.contains(ProfileFilter::IdentityKey(profile))) {
+                    if (!keyMapped) {
+                        ++report.serversAlreadyThere;
+                        // Still mapped, so the rules that point at it keep working.
+                        for (const int id : existingGroup->Profiles()) {
+                            const auto existing = dataManager->profilesRepo->GetProfile(id);
+                            if (existing != nullptr &&
+                                ProfileFilter::IdentityKey(existing) == ProfileFilter::IdentityKey(profile)) {
+                                serverIDs.insert(key, id);
+                                break;
+                            }
+                        }
+                        keyMapped = true;
+                    }
+                    continue;
+                }
 
-            auto added = profile;
-            if (!dataManager->profilesRepo->AddProfile(added, serverGroup)) {
-                report.warnings << QObject::tr("A server could not be added (%1).").arg(name);
-                continue;
+                auto added = profile;
+                if (!dataManager->profilesRepo->AddProfile(added, serverGroup)) {
+                    report.warnings << QObject::tr("A server could not be added (%1).").arg(name);
+                    continue;
+                }
+                if (!keyMapped) {
+                    serverIDs.insert(key, added->id);
+                    keyMapped = true;
+                }
+                ++report.serversAdded;
             }
-            serverIDs.insert(key, added->id);
-            ++report.serversAdded;
         }
 
         // 4. Route profiles, matched by name.

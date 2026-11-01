@@ -514,6 +514,7 @@ set(PROJECT_SOURCES
 
         src/database/ServiceChecksRepo.cpp
         src/database/SubIdentitiesRepo.cpp
+        src/database/BucketExpr.cpp
         src/database/TrafficStatsRepo.cpp
 
         include/database/DatabaseManager.h

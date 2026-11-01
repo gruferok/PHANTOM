@@ -16,6 +16,9 @@ namespace Configs_sys {
     }
 
     void CoreProcess::Kill() {
+        // Read by the finished handler's crash classifier: what follows is this
+        // side ending the process on purpose, not the process dying.
+        m_killedByUs = true;
         kill();
         waitForFinished();
     }
@@ -57,12 +60,21 @@ namespace Configs_sys {
             LOG_ERROR(QString("core process error %1: %2").arg(static_cast<int>(error)).arg(errorString()));
         });
         connect(this, &QProcess::finished, this, [&](int exitCode, ExitStatus exitStatus) {
-            const bool crashed = exitStatus == CrashExit || exitCode != 0;
+            // A3-10 (agent 3, wave 0): a process this side ended on purpose is
+            // not a crash, whatever exit code or status the platform's
+            // termination call leaves behind (TerminateProcess gives a nonzero
+            // code, a signal gives CrashExit — both used to log Error "crash"
+            // lines for every ordinary stop and restart). Anything else with a
+            // nonzero code still gets the Error level it always had.
+            const bool stoppedByRequest = m_killedByUs;
+            m_killedByUs = false;
+            const bool crashed = !stoppedByRequest && (exitStatus == CrashExit || exitCode != 0);
             Logging::Write(crashed ? Logging::Level::Error : Logging::Level::Info,
-                           QString("core process exited: code=%1 status=%2%3")
-                               .arg(exitCode)
-                               .arg(exitStatus == CrashExit ? "crash" : "normal")
-                               .arg(Configs::dataManager->settingsRepo->prepare_exit ? " (during shutdown)" : ""));
+                           QString("core process exited: code=%1 status=%2%3%4")
+                                .arg(exitCode)
+                                .arg(exitStatus == CrashExit ? "crash" : "normal")
+                                .arg(stoppedByRequest ? " (stopped by request)" : "")
+                                .arg(Configs::dataManager->settingsRepo->prepare_exit ? " (during shutdown)" : ""));
         });
         connect(this, &QProcess::stateChanged, this, [&](ProcessState state) {
             if (state == NotRunning) {
@@ -143,6 +155,11 @@ namespace Configs_sys {
     void CoreProcess::Start() {
         if (started) return;
         started = true;
+        // A3-10: a Kill() that never reached a running process leaves the flag
+        // set with no finished signal to consume it; the next run must start
+        // from a clean slate or its first exit would read as "stopped by
+        // request".
+        m_killedByUs = false;
 
         auto env = QProcessEnvironment::systemEnvironment();
         env.insert("THRONE_CORE_SOCKET", m_socketName);
@@ -163,7 +180,20 @@ namespace Configs_sys {
     void CoreProcess::Restart() {
         restarting = true;
         kill();
-        waitForFinished(500);
+        // V2-108 (agent 3, wave 1): wait for the fact of exit, not a 500ms hope.
+        // If the old core is still alive, Start() silently refuses to launch a
+        // new one (Qt rejects start() on an already-running QProcess) while
+        // `started` claims a core is coming up — and the eventual exit then
+        // runs the full crash path on top of the lie. Bounded so a wedged
+        // process cannot freeze the UI thread forever either.
+        if (!waitForFinished(3000) && state() != QProcess::NotRunning) {
+            // Still alive after a hard kill and 3 s: do not fake a restart.
+            // Let the crash path (traffic hold + honest cleanup + its own
+            // retry) handle the exit whenever it actually happens.
+            restarting = false;
+            started = false;
+            return;
+        }
         started = false;
         Start();
         restarting = false;

@@ -7,6 +7,10 @@ exit status is the answer, so the same script serves three purposes:
   * keep FIX_PLAN_2026-10-25 internally consistent (group A);
   * prove that each defect the plan describes is still in the code (group B,
     default mode) — or that it is gone (`--expect=fixed`);
+  * prove that the fixes from rev/3.md are still in the code (group B,
+    FIX_MARKERS — checked in both modes; red means a fix was reverted);
+  * prove the same for the V2 fix wave from rev/3_V3-fixes.md: the V2-*
+    FIX_MARKERS entries and the winipcfg build-tag count (group B);
   * run the checks that need real toolchains (group C), skipping only when the
     tool is genuinely absent from the machine.
 
@@ -410,8 +414,203 @@ def check_generated_go(report: Report, verbose: bool, expect: str) -> None:
     report.add("B", "V-D01 generated gen package", ok, detail)
 
 
+# The fixes that landed with rev/3.md (agent 3's review), as markers in the
+# code. Unlike MARKERS above these assert that a fix is PRESENT, in baseline
+# and fixed mode alike: the check and the fix went into the tree together, so a
+# red line here means a fix was reverted, not that a defect came back.
+#
+# Each entry: (id, file, regex, semantic, expected hits).
+
+FIX_MARKERS = [
+    # A3-01: survival rule extracted to a Qt-free unit and used by the stage;
+    # the blanket status/error rejects that used to sit in front of the
+    # verdict branches must stay gone.
+    ("A3-01", "SOURCE_CODE/pc/src/testing/pipeline/stages/ServiceCheckStage.cpp",
+     r"decideServiceOutcome\(", "survival rule called by the stage", 1),
+    ("A3-01", "SOURCE_CODE/pc/src/testing/pipeline/stages/ServiceCheckStage.cpp",
+     r"outcome\.status >= 400", "blanket HTTP-status reject gone", 0),
+    ("A3-01", "SOURCE_CODE/pc/src/testing/pipeline/stages/ServiceCheckStage.cpp",
+     r"!outcome\.error\.isEmpty\(\)", "error-field reject gone", 0),
+    ("A3-01", "SOURCE_CODE/pc/src/testing/pipeline/ServiceVerdictRule.cpp",
+     r"KeepUnreachableUndecided", "unreachable-without-reject decision exists", 1),
+    # A3-02: floor, not truncation, and the repos embed the extracted helper.
+    ("A3-02", "SOURCE_CODE/pc/src/database/TrafficStatsRepo.cpp",
+     r"trafficBucketExpr\(", "repos use the extracted bucket expression", 2),
+    ("A3-02", "SOURCE_CODE/pc/src/database/BucketExpr.cpp",
+     r"\)\s*/\s*\"", "integer division gone from the expression", 0),
+    # A3-03: sort keys precomputed once per member, not per comparison.
+    ("A3-03", "SOURCE_CODE/pc/src/configs/AutoSelectorPlan.cpp",
+     r"sortIdsByLatency", "decorated sort in use", 3),
+    # A3-04: the preview request runs off the UI thread.
+    ("A3-04", "SOURCE_CODE/pc/src/ui/phantom/DialogServiceChecks.cpp",
+     r"probeCheck", "probe split out of the UI path", 3),
+    # A3-05: full sing-box configs are detected again.
+    ("A3-05", "SOURCE_CODE/pc/src/configs/sub/GroupUpdater.cpp",
+     r"return SingBoxSubType::fullConfig;", "full-config detection restored", 1),
+    # A3-06: in-flight flags come down on every path out of the worker.
+    ("A3-06", "SOURCE_CODE/pc/src/ui/mainWindow/mainwindow_pool.cpp",
+     r"flagDown\{poolRefreshing\}", "pool flag guard", 1),
+    ("A3-06", "SOURCE_CODE/pc/src/ui/mainWindow/mainwindow_pipeline.cpp",
+     r"flagDown\{pipelineRefreshing\}|flagDown\{pipelineRunning\}", "pipeline flag guard", 1),
+    ("A3-06", "SOURCE_CODE/pc/src/configs/sub/GroupUpdater.cpp",
+     r"RunFinish", "subscription finish runs on cancel and unwind", 2),
+    # A3-07: every profile a link expands to is imported.
+    ("A3-07", "SOURCE_CODE/pc/src/configs/import/BundleImporter.cpp",
+     r"for \(const auto& profile : parser\.updated_order\)", "whole expansion imported", 1),
+    # A3-08: exported zips are pruned.
+    ("A3-08", "SOURCE_CODE/mobile/service/src/main/kotlin/app/phantom/service/log/LogExporter.kt",
+     r"pruneOldExports", "export pruning", 2),
+    # A3-09: the parent-exit path prints no "<nil>" (split on the err branch on
+    # top of main's emergencyExit; the V2-101 architecture itself is main's).
+    ("A3-09", "SOURCE_CODE/core/server/main.go",
+     r'emergencyExit\(0, "parent exited: %v", state\)', "clean parent-exit line", 1),
+    ("A3-09", "SOURCE_CODE/core/server/main.go",
+     r'log\.Fatalln\("parent exited:", state, err\)', "<nil> parent-exit gone", 0),
+    ("A3-09", "SOURCE_CODE/core/server/internal/boxdns/dns_manager_windows.go",
+     r"return nil\s*\n\s*return nil", "dead double return gone", 0),
+    # A3-10: an intentional kill is not logged as a crash.
+    ("A3-10", "SOURCE_CODE/pc/src/sys/Process.cpp",
+     r"m_killedByUs", "kill-aware crash classifier", 4),
+    # A3-11: an empty POST body is refused instead of acknowledged.
+    ("A3-11", "SOURCE_CODE/mobile/sub/src/main/kotlin/app/phantom/sub/sync/LanSyncService.kt",
+     r"empty bundle", "empty push refused", 1),
+    # ------------------------------------------------------------------
+    # V2 wave (rev/3_V3-fixes.md): the M/L clusters of my fix wave. V2-101 and
+    # V2-301 are NOT marked here: they are fixed in main by the leader's
+    # implementations (PR #4, delta aeddac6/c2a7769) and are covered by
+    # rev/verify_v2.py probes (FIXED_IN_TREE) — no double bookkeeping.
+    # ------------------------------------------------------------------
+    # V2-104 (M): the sweep decision is re-checked under g.mu.
+    ("V2-104", "SOURCE_CODE/core/server/internal/xray/gate.go",
+     r"g\.active\.Load\(\) > 0 \|\| time\.Since\(time\.Unix\(0, g\.lastUse\.Load\(\)\)\) < g\.idle",
+     "combined idle re-check under the lock", 1),
+    # V2-106 (M): single backslashes in the raw registry path.
+    ("V2-106", "SOURCE_CODE/core/server/internal/boxdns/dns_manager_windows.go",
+     r"SYSTEM\\\\CurrentControlSet", "doubled separators gone from the raw string", 0),
+    ("V2-106", "SOURCE_CODE/core/server/internal/boxdns/dns_manager_windows.go",
+     r"SYSTEM\\CurrentControlSet", "raw registry path has single separators", 1),
+    # V2-108 (M): the restart waits for the fact of exit.
+    ("V2-108", "SOURCE_CODE/pc/src/sys/Process.cpp",
+     r"waitForFinished\(500\)", "500 ms hope-and-start gone", 0),
+    ("V2-108", "SOURCE_CODE/pc/src/sys/Process.cpp",
+     r"waitForFinished\(3000\)", "bounded wait for the actual exit", 1),
+    # V2-113/V2-114 (L): the gate bridge matches Xray's listen default and
+    # names the inbound in the error.
+    ("V2-113", "SOURCE_CODE/core/server/internal/xray/gate.go",
+     r'host = "127\.0\.0\.1"', "loopback-only default gone", 0),
+    ("V2-113", "SOURCE_CODE/core/server/internal/xray/gate.go",
+     r'host = "0\.0\.0\.0"', "gate bridge matches Xray's all-interfaces default", 1),
+    ("V2-114", "SOURCE_CODE/core/server/internal/xray/gate.go",
+     r'errors\.New\("xray gate: inbound without a fixed port', "anonymous gate error gone", 0),
+    ("V2-114", "SOURCE_CODE/core/server/internal/xray/gate.go",
+     r'fmt\.Errorf\("xray gate: inbound %q without a fixed port', "gate error names the inbound", 1),
+    # V2-115 (L): networksetup parsing checks its Index results.
+    ("V2-115", "SOURCE_CODE/core/server/internal/sys/set_dns_darwin.go",
+     r"end := strings\.Index\(deviceSpan", "newline Index is bound-checked", 1),
+    ("V2-115", "SOURCE_CODE/core/server/internal/sys/set_dns_darwin.go",
+     r"if start < 0", "port-name Index is bound-checked", 1),
+    # V2-206 (M): the session keeps its random bridge secret across swaps.
+    ("V2-206", "SOURCE_CODE/mobile/service/src/main/kotlin/app/phantom/service/CoreController.kt",
+     r"next\.copy\(bridgeSecret = running\.input\.bridgeSecret\)", "session secret survives a swap", 1),
+    # V2-307 (M): the updater tolerates a release asset without a suffix.
+    ("V2-307", "SOURCE_CODE/pc/src/ui/mainWindow/mainwindow_system.cpp",
+     r"spl\.value\(1\)", "spl[1] access is bounds-checked", 1),
+]
+
+
+def check_fix_markers(report: Report, verbose: bool) -> None:
+    for ident, rel, regex, what, expected in FIX_MARKERS:
+        path = ROOT / rel
+        if not path.exists():
+            report.add("B", f"{ident} {what}", False, f"{rel} does not exist")
+            continue
+        hits = len(re.findall(regex, path.read_text(errors="replace")))
+        ok = hits == expected
+        report.add("B", f"{ident} {what}", ok, f"{hits} hit(s) in {rel} (expects {expected})")
+
+
+def check_winipcfg_tags(report: Report, verbose: bool) -> None:
+    """V2-105: every winipcfg file must be windows-constrained.
+
+    15 .go files live in internal/boxdns/winipcfg; one (zwinipcfg_windows.go)
+    is constrained by its _windows.go suffix. The other 14 need an explicit
+    `//go:build windows` (four of them combined with their arch condition), or
+    `go build ./...` / `go vet ./...` fail on Linux/macOS.
+    """
+    winipcfg = ROOT / "SOURCE_CODE" / "core" / "server" / "internal" / "boxdns" / "winipcfg"
+    go_files = sorted(p.name for p in winipcfg.glob("*.go"))
+    untagged = []
+    for name in go_files:
+        if name.endswith("_windows.go"):
+            continue
+        head = (winipcfg / name).read_text(errors="replace").splitlines()
+        first = next((ln for ln in head if ln.strip()), "")
+        if not (first.startswith("//go:build") and "windows" in first):
+            untagged.append(name)
+    ok = len(go_files) == 15 and not untagged
+    detail = f"{len(go_files) - len(untagged) - 1}/14 tagged" if len(go_files) == 15 else f"{len(go_files)} files"
+    if untagged:
+        detail += f", missing: {', '.join(untagged)}"
+    report.add("B", "V2-105 winipcfg files are windows-constrained", ok, detail)
+
+
 # --------------------------------------------------------------------------
 # group C — real toolchains
+
+
+# The plain, Qt-free unit tests under SOURCE_CODE/pc/tests: they exist precisely
+# so the rules they pin build and run wherever a C++ compiler does, without the
+# Qt/CMake setup the rest of the PC tree needs.
+PLAIN_TESTS = [
+    ("ChainPickerTest", ("tests/ChainPickerTest.cpp", "src/testing/ChainPicker.cpp")),
+    ("SpeedFloorPlanTest", ("tests/SpeedFloorPlanTest.cpp", "src/testing/pipeline/SpeedFloorPlan.cpp")),
+    ("LanSyncProtocolTest", ("tests/LanSyncProtocolTest.cpp", "src/sync/LanSyncProtocol.cpp")),
+    ("ServiceVerdictRuleTest", ("tests/ServiceVerdictRuleTest.cpp", "src/testing/pipeline/ServiceVerdictRule.cpp")),
+    ("BucketExprTest", ("tests/BucketExprTest.cpp", "src/database/BucketExpr.cpp")),
+]
+
+
+def _cxx() -> str | None:
+    for cc in ("g++", "clang++"):
+        if has(cc):
+            return cc
+    return None
+
+
+def check_plain_cpp(report: Report, verbose: bool) -> None:
+    """A3-01/A3-02 and the older plain rules: compiled and run for real."""
+    cc = _cxx()
+    if cc is None:
+        for name, _ in PLAIN_TESTS:
+            report.add("C", f"plain test {name}", False, "no C++ compiler", skipped=True)
+        return
+    pc = ROOT / "SOURCE_CODE" / "pc"
+    for name, srcs in PLAIN_TESTS:
+        binary = Path("/tmp") / f"phantom-verify-{name}"
+        files = [str(pc / s) for s in srcs]
+        code, log = run([cc, "-std=c++20", "-I", str(pc), *files, "-o", str(binary)])
+        if code != 0:
+            report.add("C", f"plain test {name}", False, (log.splitlines() or ["compile failed"])[-1][:160])
+            continue
+        code, log = run([str(binary)])
+        report.add("C", f"plain test {name}", code == 0, (log.splitlines() or [""])[-1][:160])
+
+
+def check_bucket_expr_sqlite(report: Report, verbose: bool) -> None:
+    """A3-02: the repo's real bucket expression, executed by real SQLite.
+
+    The expression is built by the repository's own BucketExpr.cpp and run over
+    epochs and offsets on both sides of UTC; the expected value is floor
+    division. See tools/verify/db/bucket_expr_check.py.
+    """
+    if _cxx() is None:
+        report.add("C", "bucket expr floors (real SQLite)", False, "no C++ compiler", skipped=True)
+        return
+    code, log = run([sys.executable, str(ROOT / "tools" / "verify" / "db" / "bucket_expr_check.py")])
+    if code != 0 and "g++ absent" in log:
+        report.add("C", "bucket expr floors (real SQLite)", False, "g++ absent", skipped=True)
+        return
+    report.add("C", "bucket expr floors (real SQLite)", code == 0, (log.splitlines() or [""])[-1][:160])
 
 
 def check_go(report: Report, verbose: bool) -> None:
@@ -611,7 +810,11 @@ def main() -> int:
     if args.only in (None, "B"):
         check_markers(report, args.verbose, args.expect)
         check_generated_go(report, args.verbose, args.expect)
+        check_fix_markers(report, args.verbose)
+        check_winipcfg_tags(report, args.verbose)
     if args.only in (None, "C"):
+        check_plain_cpp(report, args.verbose)
+        check_bucket_expr_sqlite(report, args.verbose)
         check_go(report, args.verbose)
         check_go_vet(report, args.verbose)
         check_cmake(report, args.verbose)

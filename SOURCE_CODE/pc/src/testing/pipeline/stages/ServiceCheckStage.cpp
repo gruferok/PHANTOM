@@ -6,6 +6,7 @@
 #include "include/global/Configs.hpp"
 #include "include/testing/BrowserSession.h"
 #include "include/testing/ServiceTestDriver.h"
+#include "include/testing/pipeline/ServiceVerdictRule.h"
 
 #include <QJsonArray>
 #include <QStringList>
@@ -21,8 +22,12 @@ namespace Configs {
         // answered and what to do about it, because the person reading it has
         // to go and fix the check, not the servers.
         QString brokenCheckReason(const ServiceCheck& check, const int status, const QString& matchedRule,
-                                  const QString& where) {
-            QString answer = status > 0 ? QObject::tr("HTTP %1").arg(status) : QObject::tr("no status");
+                                  const QString& where, const QString& error = {}) {
+            // A status of 0 with an error is a probe that never ran - the core
+            // did not answer, the config would not build - and the error says
+            // so more honestly than "no status" would.
+            QString answer = status > 0 ? QObject::tr("HTTP %1").arg(status)
+                                        : (error.isEmpty() ? QObject::tr("no status") : error);
             if (!matchedRule.isEmpty()) answer += QStringLiteral(", ") + matchedRule;
             QString hint;
             if ((status == 401 || status == 403) && check.browser_session) {
@@ -189,13 +194,17 @@ namespace Configs {
             int blocked = 0;
             int unreachable = 0;
             int noVerdict = 0;
-            // Answers that reached the service and still decided nothing, for
-            // this check alone - the figure the broken-check guard reads.
+            // Answers that decided nothing, for this check alone - the figure
+            // the broken-check guard reads. Both kinds count: a reply no rule
+            // recognised, and a probe this side never managed to send.
             int undecidedHere = 0;
             // The most common status among them, so the report can say "401"
             // rather than only "something is wrong".
             QHash<int, int> undecidedStatuses;
             QString undecidedRule;
+            // The first "never asked" error, so the report can say "the core
+            // did not answer" rather than "no status".
+            QString undecidedError;
 
             QList<int> stillGood;
             for (const int profileID : surviving) {
@@ -207,48 +216,52 @@ namespace Configs {
                 }
                 const auto outcome = outcomes.value(profileID);
 
-                if (outcome.verdict == Verdict::RegionBlocked) {
-                    ++blocked;
-                    result.Reject(profileID, QObject::tr("%1: region not supported").arg(check->name));
-                    continue;
-                }
-                if (outcome.verdict == Verdict::Unreachable) {
-                    ++unreachable;
-                    if (rejectUnreachable) {
+                // The survival semantics live in decideServiceOutcome (and its
+                // test); this switch only translates a decision into counters,
+                // reasons and report lines.
+                switch (decideServiceOutcome(outcome.verdict.toStdString(), rejectUnreachable)) {
+                    case ServiceOutcomeDecision::RejectRegionBlocked:
+                        ++blocked;
+                        result.Reject(profileID, QObject::tr("%1: region not supported").arg(check->name));
+                        continue;
+                    case ServiceOutcomeDecision::RejectUnreachable:
+                        ++unreachable;
                         result.Reject(profileID, QObject::tr("%1: could not be reached").arg(check->name));
                         continue;
-                    }
-                    result.undecided.insert(profileID);
-                }
-                if (outcome.status >= 400) {
-                    result.Reject(profileID, QObject::tr("%1: check failed with HTTP status %2").arg(check->name).arg(outcome.status));
-                    if (ctx.log) {
-                        ctx.log(QObject::tr("Candidate %1 failed check \"%2\": HTTP %3").arg(QString::number(profileID), check->name).arg(outcome.status));
-                    }
-                    continue;
-                }
-                if (!outcome.error.isEmpty()) {
-                    result.Reject(profileID, QObject::tr("%1: check failed with error: %2").arg(check->name, outcome.error));
-                    if (ctx.log) {
-                        ctx.log(QObject::tr("Candidate %1 failed check \"%2\": error: %3").arg(QString::number(profileID), check->name, outcome.error));
-                    }
-                    continue;
+                    case ServiceOutcomeDecision::KeepUnreachableUndecided:
+                        ++unreachable;
+                        result.undecided.insert(profileID);
+                        stillGood.append(profileID);
+                        continue;
+                    case ServiceOutcomeDecision::KeepPassed:
+                        ++passed;
+                        stillGood.append(profileID);
+                        continue;
+                    case ServiceOutcomeDecision::KeepUndecided:
+                        break;
                 }
 
                 // Ok and Unknown both survive. A check that recognised nothing
                 // has proved nothing, and proving nothing is not grounds to
-                // throw a server away.
-                if (outcome.verdict == Verdict::Unknown) {
-                    result.undecided.insert(profileID);
-                    ++noVerdict;
-                    ++undecided;
-                    if (outcome.status == 200 || outcome.status == 0) {
-                        ++undecidedHere;
-                        ++undecidedStatuses[outcome.status];
-                        if (undecidedRule.isEmpty()) undecidedRule = outcome.matchedRule;
-                    }
-                }
-                if (outcome.verdict == Verdict::Ok) ++passed;
+                // throw a server away. That includes the driver's "could not
+                // ask" outcomes (a config that would not build, a core that
+                // did not answer): the error field says why nothing was asked
+                // and is never evidence against the server.
+                result.undecided.insert(profileID);
+                ++noVerdict;
+                ++undecided;
+                // Guard input, whatever the status: an answer that decided
+                // nothing counts against the check whether the service replied
+                // with a page no rule matched (200, 401, 429, ...) or this
+                // side never managed to ask at all (status 0, error says why).
+                // The old `status == 200 || status == 0` filter never saw 4xx
+                // because a blanket `status >= 400` reject used to drop those
+                // profiles first - exactly the statuses brokenCheckReason()
+                // carries hints for.
+                ++undecidedHere;
+                ++undecidedStatuses[outcome.status];
+                if (undecidedRule.isEmpty()) undecidedRule = outcome.matchedRule;
+                if (undecidedError.isEmpty() && outcome.status == 0) undecidedError = outcome.error;
                 stillGood.append(profileID);
             }
             surviving = stillGood;
@@ -263,13 +276,14 @@ namespace Configs {
                             .arg(noVerdict);
 
             // The guard for a run without a reference, or a check that broke
-            // halfway through: when most of the servers that were actually asked
-            // got an answer that decided nothing, "the rest passed" means nothing
-            // either. Stopping costs one more run after the credentials are
-            // fixed; carrying on hands every unverified server to the alive group
-            // as though AI Studio had approved it.
-            // Probes this side never managed to send are not answers either.
-            const int answered = asked - unreachable - (noVerdict - undecidedHere);
+            // halfway through: when most of the servers that were asked came
+            // back with an answer that decided nothing, "the rest passed"
+            // means nothing either. Stopping costs one more run after the
+            // credentials are fixed; carrying on hands every unverified server
+            // to the alive group as though AI Studio had approved it. Probes
+            // this side never managed to send count as undecided here too: a
+            // run that could not ask is not a run that verified anything.
+            const int answered = asked - unreachable;
             if (!stopped(ctx) && undecidedHere > 0 && undecidedHere * 2 > answered) {
                 int status = 0;
                 int seen = 0;
@@ -278,7 +292,8 @@ namespace Configs {
                 }
                 result.abortRun = brokenCheckReason(
                     *check, status, undecidedRule,
-                    QObject::tr("for %1 of %2 servers that answered").arg(undecidedHere).arg(answered));
+                    QObject::tr("for %1 of %2 servers").arg(undecidedHere).arg(answered),
+                    undecidedError);
                 perCheck << result.abortRun;
                 result.note = perCheck.join(QStringLiteral("\n"));
                 if (ctx.log) ctx.log(result.note);

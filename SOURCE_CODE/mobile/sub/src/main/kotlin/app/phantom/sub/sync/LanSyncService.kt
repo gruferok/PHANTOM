@@ -328,9 +328,19 @@ class LanSyncService(
                     }
                 }
                 request.method == "POST" && request.path == "/v1/bundle" -> {
-                    val line = bundleReceiver(request.body)
-                    say(line)
-                    LanSyncProtocol.buildResponse(200, """{"ok":true}""")
+                    // An empty body is a broken transfer, not a bundle. The
+                    // receiver would only log "could not parse" while this
+                    // side answered ok:true, and the sender would believe the
+                    // sync landed. The sender's `request` throws on non-200,
+                    // so a 400 makes the failure visible where it can be fixed.
+                    if (request.body.isBlank()) {
+                        say("Отклонён пустой пакет от ${socket.inetAddress.hostAddress}")
+                        LanSyncProtocol.buildResponse(400, error("empty bundle"))
+                    } else {
+                        val line = bundleReceiver(request.body)
+                        say(line)
+                        LanSyncProtocol.buildResponse(200, """{"ok":true}""")
+                    }
                 }
                 else -> LanSyncProtocol.buildResponse(404, error("unknown path"))
             }

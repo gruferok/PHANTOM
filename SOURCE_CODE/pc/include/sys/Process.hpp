@@ -32,6 +32,10 @@ namespace Configs_sys {
         bool show_stderr = false;
         bool failed_to_start = false;
         bool restarting = false;
+        // Set by Kill() and read by the finished handler: a process this side
+        // ended on purpose is not a crash, whatever exit code or status the
+        // platform's termination call leaves behind.
+        bool m_killedByUs = false;
 
         QElapsedTimer coreRestartTimer;
 

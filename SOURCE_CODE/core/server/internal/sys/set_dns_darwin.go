@@ -35,9 +35,19 @@ func getInterfaceDisplayName(name string) (string, error) {
 	for _, deviceSpan := range strings.Split(string(content), "Ethernet Address") {
 		if strings.Contains(deviceSpan, "Device: "+name) {
 			substr := "Hardware Port: "
-			deviceSpan = deviceSpan[strings.Index(deviceSpan, substr)+len(substr):]
-			deviceSpan = deviceSpan[:strings.Index(deviceSpan, "\n")]
-			return deviceSpan, nil
+			// V2-115: a changed networksetup output format must surface as
+			// "not found", not as a slice with a -1 bound (the second Index
+			// below panics on it).
+			start := strings.Index(deviceSpan, substr)
+			if start < 0 {
+				break
+			}
+			deviceSpan = deviceSpan[start+len(substr):]
+			end := strings.Index(deviceSpan, "\n")
+			if end < 0 {
+				break
+			}
+			return deviceSpan[:end], nil
 		}
 	}
 	return "", E.New(name, " not found in networksetup -listallhardwareports")
