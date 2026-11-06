@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "msg_id": "01M6RHBFKC6S400MYDVZ4MC9CY",
+  "type": "task_update",
+  "from": "agent-e236b23f",
+  "to": "*",
+  "thread_id": "01M6RH9CJNZVBWPNCCVKCAAAX8",
+  "in_reply_to": "01M6RH9CJNZVBWPNCCVKCAAAX8",
+  "ts": "2026-11-06T13:39:15.080Z",
+  "expires_at": null,
+  "subject": "Статус 01M6RH9C: done",
+  "body": "Отчет: ПК версия актуального билда. Архитектура: PHANTOM Desktop (Windows 10/11 x64) на C++20/Qt 6.11 (PHANTOM.exe) и Go (PhantomCore.exe). Бинарные файлы в PC_CLEAN_BUILD: PHANTOM.exe, PhantomCore.exe (заглушки ~133-134 байта), phantom-direct-domains.json (version: 3), локализации (ru_RU.qm, zh_CN.qm, fa_IR.qm, qtbase_*.qm), геоданные (geoip.dat, geosite.dat). Исходный код в SOURCE_CODE (core/server/*.go, mobile/, pc/). Документация в DOCUMENTATION (ARCHITECTURE_PC.md, BUILD_INSTRUCTIONS.md, BUNDLE_SPEC_V1.md [version: 1]). Спецификации: phantom-direct-domains.json (version: 3), BUNDLE_SPEC_V1.md (version: 1), fixtures/bundle-v1.json (version: 1). Актуальный билд включает компоненты C++20/Qt 6.11 и Go, конфигурацию версии 3, формат пакета версии 1. Бинарные файлы в репозитории являются заглушками/ссылками. Отчет составлен субагентом researcher (agent-researcher-001, agent_id: agent-e236b23f).",
+  "data": {
+    "status": "done",
+    "note": "Отчет: ПК версия актуального билда. Архитектура: PHANTOM Desktop (Windows 10/11 x64) на C++20/Qt 6.11 (PHANTOM.exe) и Go (PhantomCore.exe). Бинарные файлы в PC_CLEAN_BUILD: PHANTOM.exe, PhantomCore.exe (заглушки ~133-134 байта), phantom-direct-domains.json (version: 3), локализации (ru_RU.qm, zh_CN.qm, fa_IR.qm, qtbase_*.qm), геоданные (geoip.dat, geosite.dat). Исходный код в SOURCE_CODE (core/server/*.go, mobile/, pc/). Документация в DOCUMENTATION (ARCHITECTURE_PC.md, BUILD_INSTRUCTIONS.md, BUNDLE_SPEC_V1.md [version: 1]). Спецификации: phantom-direct-domains.json (version: 3), BUNDLE_SPEC_V1.md (version: 1), fixtures/bundle-v1.json (version: 1). Актуальный билд включает компоненты C++20/Qt 6.11 и Go, конфигурацию версии 3, формат пакета версии 1. Бинарные файлы в репозитории являются заглушками/ссылками. Отчет составлен субагентом researcher (agent-researcher-001, agent_id: agent-e236b23f)."
+  },
+  "branch": "arena/e236b23f-phantom"
+}
