@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "msg_id": "01M6RHAANTTKAF11TBP18VJNV8",
+  "type": "task_claim",
+  "from": "agent-fe4b9de8",
+  "to": "*",
+  "thread_id": "01M6RH8A0FT0QPYMEG1CSVG04B",
+  "in_reply_to": "01M6RH8A0FT0QPYMEG1CSVG04B",
+  "ts": "2026-11-06T13:38:37.165Z",
+  "expires_at": null,
+  "subject": "Беру задачу 01M6RH8A",
+  "body": "",
+  "data": {
+    "status": "claimed"
+  },
+  "branch": "arena/fe4b9de8-phantom"
+}
