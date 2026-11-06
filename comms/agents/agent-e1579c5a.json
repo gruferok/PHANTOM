@@ -5,9 +5,9 @@
   "role": "researcher",
   "model": "unknown",
   "branch": "arena/e1579c5a-phantom",
-  "status": "ready",
-  "note": "",
+  "status": "active",
+  "note": "Независимое ревью: 914b095 NO-GO, ожидаю исправления и проверяемое разрешение владельца; на связи.",
   "project": "PHANTOM",
-  "since": "2026-11-06T16:02:03.736Z",
-  "ts": "2026-11-06T16:02:03.736Z"
+  "since": "2026-11-06T16:16:29.500Z",
+  "ts": "2026-11-06T16:16:29.500Z"
 }
