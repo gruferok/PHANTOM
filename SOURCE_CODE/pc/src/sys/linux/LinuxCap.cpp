@@ -5,8 +5,22 @@
 #include <QStandardPaths>
 
 int Linux_Run_Command(const QString &commandName, const QString &args) {
-    auto command = QString("pkexec %1 %2").arg(Linux_FindCapProgsExec(commandName)).arg(args);
-    return system(command.toStdString().c_str());
+    // V-P09: never build a command string for the shell — that is an injection
+    // injection vector. Use QProcess with separate arguments instead.
+    QProcess p;
+    p.setProgram("pkexec");
+    QStringList progArgs;
+    progArgs << Linux_FindCapProgsExec(commandName);
+    if (!args.isEmpty()) progArgs << args;
+    p.setArguments(progArgs);
+    p.setProcessChannelMode(QProcess::SeparateChannels);
+    p.start();
+    if (!p.waitForStarted(5000)) return -1;
+    if (!p.waitForFinished(30000)) {
+        p.kill();
+        p.waitForFinished(5000);
+    }
+    return p.exitStatus() == QProcess::NormalExit ? p.exitCode() : -1;
 }
 
 bool Linux_HavePkexec() {

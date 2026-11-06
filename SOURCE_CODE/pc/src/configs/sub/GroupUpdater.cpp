@@ -1003,6 +1003,17 @@ namespace Subscription {
                 stickyIDs.insert(currentProfiles[i]);
             }
             if (Configs::dataManager->settingsRepo->sub_clear) {
+                // Parse the incoming subscription first: an empty or invalid
+                // response must not wipe the group's existing profiles (V-P05).
+                MW_show_log(">>>>>>>> " + QObject::tr("Processing subscription data..."));
+                rawUpdater->update(content);
+                content.clear();
+
+                if (rawUpdater->updated_order.isEmpty()) {
+                    MW_show_log(QObject::tr("Subscription update produced no profiles; keeping existing servers."));
+                    return;
+                }
+
                 MW_show_log(QObject::tr("Clearing servers..."));
                 QList<int> clear_ids;
                 for (int id : currentProfiles) {
