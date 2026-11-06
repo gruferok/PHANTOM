@@ -1,8 +1,10 @@
 #include "include/configs/zapret/ZapretManager.h"
 
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QHostAddress>
@@ -10,6 +12,7 @@
 #include <QNetworkProxy>
 #include <QSslSocket>
 #include <QThread>
+#include <QTimer>
 #include <QUrl>
 
 #include "include/database/ProfilesRepo.h"
@@ -109,7 +112,11 @@ namespace Configs_zapret {
 
     ZapretManager::ZapretManager(QObject* parent) : QObject(parent) {}
 
-    QString ZapretManager::Dir() { return QDir(QDir::currentPath()).absoluteFilePath("zapret"); }
+    QString ZapretManager::Dir() {
+    // V-P10: never resolve paths from QDir::currentPath() — use the application
+    // directory, which is stable regardless of launch context.
+    return QDir(QCoreApplication::applicationDirPath()).absoluteFilePath("zapret");
+}
     QString ZapretManager::BinDir() { return QDir(Dir()).absoluteFilePath("bin"); }
     QString ZapretManager::WinwsPath() { return QDir(BinDir()).absoluteFilePath("winws.exe"); }
     QString ZapretManager::UserListPath() { return QDir(Dir()).absoluteFilePath("hosts-user.txt"); }
@@ -203,7 +210,21 @@ namespace Configs_zapret {
             // A profile may name its server by domain; the filter needs addresses, so resolve it
             // once at start. An unresolvable name is skipped rather than fatal: the run is still
             // useful, it just deforms one more destination than needed.
-            const auto info = QHostInfo::fromName(server);
+            // V-P11: never block on synchronous DNS — lookupHost with a bounded
+            // event loop so an unresponsive server cannot hang startup.
+            QHostInfo info;
+            {
+                QEventLoop loop;
+                QTimer timer;
+                timer.setSingleShot(true);
+                QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
+                QHostInfo::lookupHost(server, [&info, &loop](const QHostInfo &hostInfo) {
+                    info = hostInfo;
+                    loop.quit();
+                });
+                timer.start(5000);
+                loop.exec();
+            }
             for (const auto& addr : info.addresses()) {
                 if (addr.protocol() != QAbstractSocket::IPv4Protocol) continue;
                 const QString s = addr.toString();

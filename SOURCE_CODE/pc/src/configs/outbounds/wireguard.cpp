@@ -22,9 +22,12 @@ namespace Configs {
         if (query.hasQueryItem("reserved")) {
             QString rawReserved = query.queryItemValue("reserved");
             if (!rawReserved.isEmpty()) {
+                // N6: WireGuard reserved is exactly 3 bytes, each 0..255.
+                // Accept zero-valued bytes and reject anything outside 0..255.
                 for (const auto& item : rawReserved.split("-")) {
-                    int val = item.toInt();
-                    if (val > 0) reserved.append(val);
+                    bool ok = false;
+                    int val = item.toInt(&ok);
+                    if (ok && val >= 0 && val <= 255) reserved.append(val);
                 }
             }
         }

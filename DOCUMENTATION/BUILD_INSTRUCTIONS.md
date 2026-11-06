@@ -16,7 +16,7 @@
 ### 1.2. Сборка ядра `PhantomCore.exe`
 ```bash
 cd SOURCE_CODE/core/server
-go build -v -trimpath -ldflags "-s -w" -tags "with_gvisor,with_quic,with_dhcp,with_wireguard,with_shadowsocksr,with_ech,with_utls" -o ../../../PC_CLEAN_BUILD/PhantomCore.exe .
+go build -v -trimpath -ldflags "-s -w" -tags "with_gvisor,with_quic,with_dhcp,with_wireguard,with_shadowsocksr,with_utls" -o ../../../PC_CLEAN_BUILD/PhantomCore.exe .
 ```
 
 `protoc` для этого шага не нужен: Go-биндинги протокола (`core/server/gen/*.pb.go`) лежат в репозитории.
@@ -55,7 +55,7 @@ cmake -G "Ninja" \
       ..
 
 # Компиляция
-ninja PHANTOM
+ninja Throne
 
 # Скопировать полученный PHANTOM.exe в папку дистрибутива
 cp PHANTOM.exe ../../../PC_CLEAN_BUILD/

@@ -3,6 +3,7 @@
 #include <3rdparty/SQLiteCpp/include/SQLiteCpp.h>
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <iostream>
 #include <vector>
@@ -111,6 +112,9 @@ namespace Configs {
         // is never released shows up in the log instead of silently stopping
         // every checkpoint for the rest of the session.
         std::atomic<int> skippedCheckpoints{0};
+        // Serialises BEGIN…COMMIT/ROLLBACK on the single connection so two
+        // threads cannot interleave transactions (V-P01).
+        mutable std::mutex txMutex;
         void maybeCheckpoint(int count);
         void maybeVacuum();
 
@@ -306,19 +310,25 @@ namespace Configs {
             }
         }
 
-        void execBatchInsertProfiles(const std::vector<ProfileInsertRow>& rows) {
+        // V-P14: returns false on insert failure so callers can roll back
+        // in-memory state (identityMap) instead of silently succeeding.
+        bool execBatchInsertProfiles(const std::vector<ProfileInsertRow>& rows) {
             try {
                 execBatchInsertProfiles0(rows);
+                return true;
             } catch (std::exception& e) {
                 NotifyError("execBatchInsertProfiles", e);
+                return false;
             }
         }
 
-        void execBatchReplaceProfiles(const std::vector<ProfileInsertRow>& rows) {
+        bool execBatchReplaceProfiles(const std::vector<ProfileInsertRow>& rows) {
             try {
                 execBatchReplaceProfiles0(rows);
+                return true;
             } catch (std::exception& e) {
                 NotifyError("execBatchReplaceProfiles", e);
+                return false;
             }
         }
 

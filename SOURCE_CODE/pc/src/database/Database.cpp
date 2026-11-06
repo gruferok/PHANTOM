@@ -87,10 +87,15 @@ namespace Configs {
 
     void Database::maybeCheckpoint(int count) {
         if (writeCount.fetch_add(count) >= WAL_CHECKPOINT_AFTER_WRITES) {
-            // Only a checkpoint that actually happened starts the count again.
-            // Zeroing it on a skipped one would put the WAL off for another ten
-            // thousand writes because a query happened to be open at that moment.
-            if (checkpointWal()) writeCount = 0;
+            // V-P02: сбрасываем счётчик независимо от того, удался ли чекпоинт.
+            // Иначе при открытых читателях каждый subsequent write будет
+            // хаммеровать checkpointWal() с той же ошибкой "database table is
+            // locked", и чекпоинт никогда не дождётся своего шанса.
+            const bool checkpointed = checkpointWal();
+            if (!checkpointed) {
+                LOG_WARN(QStringLiteral("[db] WAL checkpoint skipped at write threshold; retrying next cycle"));
+            }
+            writeCount = 0;
         }
     }
 
@@ -215,32 +220,28 @@ namespace Configs {
             if (i > 0) sql += ",";
             sql += "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
         }
-        try {
-            SQLite::Statement stmt(db, sql);
-            int idx = 1;
-            for (const auto& r : rows) {
-                stmt.bind(idx++, r.id);
-                stmt.bind(idx++, r.type);
-                stmt.bind(idx++, r.name);
-                stmt.bind(idx++, r.gid);
-                stmt.bind(idx++, r.latency);
-                stmt.bind(idx++, static_cast<int64_t>(r.latency_at));
-                stmt.bind(idx++, r.dl_speed);
-                stmt.bind(idx++, r.ul_speed);
-                stmt.bind(idx++, r.test_country);
-                stmt.bind(idx++, r.ip_out);
-                stmt.bind(idx++, r.outbound_json);
-                stmt.bind(idx++, static_cast<int64_t>(r.traffic_dl));
-                stmt.bind(idx++, static_cast<int64_t>(r.traffic_up));
-                // v2: pipeline speed floor
-                stmt.bind(idx++, static_cast<int64_t>(r.dl_bps));
-                stmt.bind(idx++, static_cast<int64_t>(r.ul_bps));
-            }
-            stmt.exec();
-            maybeCheckpoint(static_cast<int>(rows.size()));
-        } catch (std::exception& e) {
-            LOG_ERROR(QStringLiteral("[db] batch insert of %1 profiles failed; none of them reached the table: %2").arg(static_cast<int>(rows.size())).arg(QString::fromUtf8(e.what())));
+        SQLite::Statement stmt(db, sql);
+        int idx = 1;
+        for (const auto& r : rows) {
+            stmt.bind(idx++, r.id);
+            stmt.bind(idx++, r.type);
+            stmt.bind(idx++, r.name);
+            stmt.bind(idx++, r.gid);
+            stmt.bind(idx++, r.latency);
+            stmt.bind(idx++, static_cast<int64_t>(r.latency_at));
+            stmt.bind(idx++, r.dl_speed);
+            stmt.bind(idx++, r.ul_speed);
+            stmt.bind(idx++, r.test_country);
+            stmt.bind(idx++, r.ip_out);
+            stmt.bind(idx++, r.outbound_json);
+            stmt.bind(idx++, static_cast<int64_t>(r.traffic_dl));
+            stmt.bind(idx++, static_cast<int64_t>(r.traffic_up));
+            // v2: pipeline speed floor
+            stmt.bind(idx++, static_cast<int64_t>(r.dl_bps));
+            stmt.bind(idx++, static_cast<int64_t>(r.ul_bps));
         }
+        stmt.exec();
+        maybeCheckpoint(static_cast<int>(rows.size()));
     }
 
     void Database::execBatchReplaceProfilesChunk(const std::vector<ProfileInsertRow>& rows) {
@@ -251,32 +252,28 @@ namespace Configs {
             if (i > 0) sql += ",";
             sql += "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
         }
-        try {
-            SQLite::Statement stmt(db, sql);
-            int idx = 1;
-            for (const auto& r : rows) {
-                stmt.bind(idx++, r.id);
-                stmt.bind(idx++, r.type);
-                stmt.bind(idx++, r.name);
-                stmt.bind(idx++, r.gid);
-                stmt.bind(idx++, r.latency);
-                stmt.bind(idx++, static_cast<int64_t>(r.latency_at));
-                stmt.bind(idx++, r.dl_speed);
-                stmt.bind(idx++, r.ul_speed);
-                stmt.bind(idx++, r.test_country);
-                stmt.bind(idx++, r.ip_out);
-                stmt.bind(idx++, r.outbound_json);
-                stmt.bind(idx++, static_cast<int64_t>(r.traffic_dl));
-                stmt.bind(idx++, static_cast<int64_t>(r.traffic_up));
-                // v2: pipeline speed floor
-                stmt.bind(idx++, static_cast<int64_t>(r.dl_bps));
-                stmt.bind(idx++, static_cast<int64_t>(r.ul_bps));
-            }
-            stmt.exec();
-            maybeCheckpoint(static_cast<int>(rows.size()));
-        } catch (std::exception& e) {
-            LOG_ERROR(QStringLiteral("[db] batch replace of %1 profiles failed; none of them reached the table: %2").arg(static_cast<int>(rows.size())).arg(QString::fromUtf8(e.what())));
+        SQLite::Statement stmt(db, sql);
+        int idx = 1;
+        for (const auto& r : rows) {
+            stmt.bind(idx++, r.id);
+            stmt.bind(idx++, r.type);
+            stmt.bind(idx++, r.name);
+            stmt.bind(idx++, r.gid);
+            stmt.bind(idx++, r.latency);
+            stmt.bind(idx++, static_cast<int64_t>(r.latency_at));
+            stmt.bind(idx++, r.dl_speed);
+            stmt.bind(idx++, r.ul_speed);
+            stmt.bind(idx++, r.test_country);
+            stmt.bind(idx++, r.ip_out);
+            stmt.bind(idx++, r.outbound_json);
+            stmt.bind(idx++, static_cast<int64_t>(r.traffic_dl));
+            stmt.bind(idx++, static_cast<int64_t>(r.traffic_up));
+            // v2: pipeline speed floor
+            stmt.bind(idx++, static_cast<int64_t>(r.dl_bps));
+            stmt.bind(idx++, static_cast<int64_t>(r.ul_bps));
         }
+        stmt.exec();
+        maybeCheckpoint(static_cast<int>(rows.size()));
     }
 
     void Database::backupTo(const std::string& destPath) {
@@ -298,6 +295,10 @@ namespace Configs {
         const std::vector<std::string> kProfileTables = {"profiles", "groups_order", "groups"};
         const std::vector<std::string> kRouteTables = {"route_rules", "route_profiles"};
         const std::vector<std::string> kSettingsTables = {"settings"};
+        // group_blacklist holds per-subscription bans including outbound_json,
+        // which carries the full server configuration. A selective backup must
+        // never leak it into another subscription's snapshot.
+        const std::vector<std::string> kBlacklistTables = {"group_blacklist"};
 
         std::vector<std::string> tableColumns(SQLite::Database& d, const std::string& schema, const std::string& table) {
             std::vector<std::string> cols;
@@ -356,11 +357,17 @@ namespace Configs {
         if (!parts.profiles) wipe(kProfileTables);
         if (!parts.routes) wipe(kRouteTables);
         if (!parts.settings) wipe(kSettingsTables);
+        // group_blacklist is always stripped from a selective backup: its
+        // outbound_json carries full server configs that must not be exported
+        // alongside a profile/route/settings subset.
+        wipe(kBlacklistTables);
         try { dest.exec("VACUUM"); } catch (...) {}
     }
 
     void Database::restoreSelective(const std::string& srcPath, const BackupParts& parts) {
         if (!parts.anyDb()) return;
+
+        std::lock_guard<std::mutex> lock(txMutex);
 
         {
             SQLite::Statement attach(db, "ATTACH DATABASE ? AS bak");

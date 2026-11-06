@@ -22,10 +22,10 @@ void from_node(const fkyaml::node& node, MyInt& i) {
         try {
             i.value = std::stoi(node.get_value<std::string>());
         } catch (...) {
-            i.value = 0;
+            i.value = -1; // V-P12: unparseable number → -1 so callers can reject it
         }
     } else {
-        i.value = 0;
+        i.value = -1; // V-P12: missing or wrong type → -1 so callers can reject it
     }
 }
 

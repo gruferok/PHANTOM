@@ -111,7 +111,9 @@ namespace Configs
         if (!curr.isEmpty()) list<<curr;
 
         if (list.size()%2 != 0) {
-            return {};
+            // V-P13: one orphaned token must not wipe every header already
+            // parsed. Drop the last token and keep the valid pairs.
+            list.removeLast();
         }
 
         return list;

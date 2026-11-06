@@ -1002,33 +1002,40 @@ namespace Subscription {
                 sticky << qMakePair(i, currentProfiles[i]);
                 stickyIDs.insert(currentProfiles[i]);
             }
-            if (Configs::dataManager->settingsRepo->sub_clear) {
-                MW_show_log(QObject::tr("Clearing servers..."));
-                QList<int> clear_ids;
-                for (int id : currentProfiles) {
-                    if (!stickyIDs.contains(id)) clear_ids << id;
-                }
-                const auto outcome = deleteProfiles(clear_ids);
-                if (!outcome.ok) {
-                    runOnUiThread([=] {
-                        MessageBoxWarning("Internal Error", "DB Error when deleting profiles, Please try again.");
-                    });
-                    return;
-                }
-                disturbed = outcome.deleted;
-                // A survivor still belongs to the subscription: fall through to the diff.
-                cleared = outcome.kept.isEmpty();
-            }
-            if (!cleared) {
-                for (const auto &ent : Configs::dataManager->profilesRepo->GetProfileBatch(group->Profiles())) {
-                    if (ent != nullptr && !stickyIDs.contains(ent->id)) in << ent;
-                }
-            }
-        }
-
+        // V-P05: parse the incoming subscription first, before any clearing.
+        // An empty or invalid response must not wipe existing profiles.
         MW_show_log(">>>>>>>> " + QObject::tr("Processing subscription data..."));
         rawUpdater->update(content);
         content.clear();
+
+        if (Configs::dataManager->settingsRepo->sub_clear) {
+            if (rawUpdater->updated_order.isEmpty()) {
+                MW_show_log(QObject::tr("Subscription update produced no profiles; keeping existing servers."));
+                return;
+            }
+
+            MW_show_log(QObject::tr("Clearing servers..."));
+            QList<int> clear_ids;
+            for (int id : currentProfiles) {
+                if (!stickyIDs.contains(id)) clear_ids << id;
+            }
+            const auto outcome = deleteProfiles(clear_ids);
+            if (!outcome.ok) {
+                runOnUiThread([=] {
+                    MessageBoxWarning("Internal Error", "DB Error when deleting profiles, Please try again.");
+                });
+                return;
+            }
+            disturbed = outcome.deleted;
+            // A survivor still belongs to the subscription: fall through to the diff.
+            cleared = outcome.kept.isEmpty();
+        }
+        if (!cleared) {
+            for (const auto &ent : Configs::dataManager->profilesRepo->GetProfileBatch(group->Profiles())) {
+                if (ent != nullptr && !stickyIDs.contains(ent->id)) in << ent;
+            }
+        }
+    }
 
         // v2: subscription blacklist. Struck out here, between parsing and
         // AddProfileBatch, which is the only moment a banned server can be made

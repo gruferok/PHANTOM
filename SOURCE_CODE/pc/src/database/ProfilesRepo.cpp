@@ -316,19 +316,34 @@ namespace Configs {
         int firstId = NewProfileIDRange(n);
 
         QMutexLocker locker(&mutex);
+
+        // Assign IDs and build rows, but do NOT touch identityMap yet —
+        // V-P14: identityMap is updated only after a successful DB insert,
+        // so a failed insert never leaves phantom entries in the map.
+        std::vector<ProfileInsertRow> rows;
+        rows.reserve(n);
         for (int i = 0; i < n; ++i) {
             int id = firstId + i;
             toAdd[i]->id = id;
             toAdd[i]->gid = gid;
-            identityMap[id] = std::weak_ptr<Profile>(toAdd[i]);
-        }
-
-        std::vector<ProfileInsertRow> rows;
-        rows.reserve(n);
-        for (int i = 0; i < n; ++i) {
             rows.push_back(profileToInsertRow(toAdd[i].get(), toAdd[i]->id, toAdd[i]->gid));
         }
-        db.execBatchInsertProfiles(rows);
+
+        if (!db.execBatchInsertProfiles(rows)) {
+            // Insert failed: release the ID range and leave profiles unregistered.
+            for (int i = 0; i < n; ++i) {
+                identityMap.erase(firstId + i);
+                toAdd[i]->id = -1;
+                toAdd[i]->gid = -1;
+            }
+            return false;
+        }
+
+        // Only now publish the new profiles in identityMap.
+        for (int i = 0; i < n; ++i) {
+            int id = firstId + i;
+            identityMap[id] = std::weak_ptr<Profile>(toAdd[i]);
+        }
 
         QList<int> profileIDs;
         for (const auto& profile : toAdd) {

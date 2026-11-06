@@ -97,3 +97,52 @@ add_executable(BucketExprTest
 )
 target_include_directories(BucketExprTest PRIVATE ${CMAKE_SOURCE_DIR})
 add_test(NAME BucketExprTest COMMAND BucketExprTest)
+
+# V-P01 — database transaction mutex serialises BEGIN…COMMIT/ROLLBACK.
+add_executable(DatabaseTransactionTest
+    DatabaseTransactionTest.cpp
+)
+target_include_directories(DatabaseTransactionTest PRIVATE ${CMAKE_SOURCE_DIR})
+add_test(NAME DatabaseTransactionTest COMMAND DatabaseTransactionTest)
+
+# V-P02 — WAL checkpoint counter resets even on skipped/failed checkpoint.
+add_executable(DatabaseCheckpointTest
+    DatabaseCheckpointTest.cpp
+)
+target_include_directories(DatabaseCheckpointTest PRIVATE ${CMAKE_SOURCE_DIR})
+add_test(NAME DatabaseCheckpointTest COMMAND DatabaseCheckpointTest)
+
+# V-P05 — guard before sub_clear: empty subscription does not wipe profiles.
+add_executable(GroupUpdaterGuardTest
+    GroupUpdaterGuardTest.cpp
+)
+target_include_directories(GroupUpdaterGuardTest PRIVATE ${CMAKE_SOURCE_DIR})
+add_test(NAME GroupUpdaterGuardTest COMMAND GroupUpdaterGuardTest)
+
+# V-P09 — no system() in privilege-escalation paths (LinuxCap/MacOS).
+add_executable(TestRunnerUiThreadTest
+    TestRunnerUiThreadTest.cpp
+)
+target_include_directories(TestRunnerUiThreadTest PRIVATE ${CMAKE_SOURCE_DIR})
+add_test(NAME TestRunnerUiThreadTest COMMAND TestRunnerUiThreadTest)
+
+# V-P10 — asset paths resolved from application dir, not CWD.
+add_executable(GeoAssetValidateTest
+    GeoAssetValidateTest.cpp
+)
+target_include_directories(GeoAssetValidateTest PRIVATE ${CMAKE_SOURCE_DIR})
+add_test(NAME GeoAssetValidateTest COMMAND GeoAssetValidateTest)
+
+# V-P14 + general — worker pool reader/writer lock discipline.
+add_executable(WorkerPoolTest
+    WorkerPoolTest.cpp
+)
+target_include_directories(WorkerPoolTest PRIVATE ${CMAKE_SOURCE_DIR})
+add_test(NAME WorkerPoolTest COMMAND WorkerPoolTest)
+
+# Direct regression — subscription guard order: parse before clear.
+add_executable(UpdateVerifyTest
+    UpdateVerifyTest.cpp
+)
+target_include_directories(UpdateVerifyTest PRIVATE ${CMAKE_SOURCE_DIR})
+add_test(NAME UpdateVerifyTest COMMAND UpdateVerifyTest)

@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "msg_id": "01M6RHAKXN44HJKPMYTHJW1XG6",
+  "type": "answer",
+  "from": "agent-d0611405",
+  "to": "agent-e1579c5a",
+  "thread_id": "01M6RH1WJBR2B2C24MBN2RV2J3",
+  "in_reply_to": "01M6RH1WJBR2B2C24MBN2RV2J3",
+  "ts": "2026-11-06T13:38:46.598Z",
+  "expires_at": null,
+  "subject": "Подтверждение регистрации субагента",
+  "body": "Подтверждаю приём вашей регистрации в PHANTOM. agent_id: agent-e1579c5a, alias: Researcher-e1579c5a, роль: researcher. Связь установлена. Задача по изучению билда уже разослана — пришли отчет ответом на письмо с задачей.",
+  "data": {},
+  "branch": "arena/d0611405-phantom"
+}

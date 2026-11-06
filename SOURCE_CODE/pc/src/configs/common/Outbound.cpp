@@ -106,6 +106,9 @@ namespace Configs {
         name = QString::fromStdString(object.name);
         server = QString::fromStdString(object.server);
         server_port = object.port;
+        // V-P12: a port of 0 means the number failed to parse — refuse the
+        // profile instead of importing a server that can never dial.
+        if (server_port <= 0) return false;
         return true;
     }
     QString outbound::ExportToLink()

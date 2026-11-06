@@ -407,7 +407,10 @@ namespace Configs {
         // running profile's server domains. The working directory is the config
         // dir (src/main.cpp does QDir::setCurrent), same as the zapret lists.
         QString directDomainsRuleSetPath() {
-            return QDir(QDir::currentPath()).absoluteFilePath("phantom-direct-domains.json");
+            // V-P10: never resolve paths from QDir::currentPath() — the CWD is
+            // not stable across launch contexts. Use the application directory
+            // instead, which is the same location the config dir is relative to.
+            return QDir(QApplication::applicationDirPath()).absoluteFilePath("phantom-direct-domains.json");
         }
 
         void writeDirectDomainsRuleSetImpl(const QStringList &domains) {
