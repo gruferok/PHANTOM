@@ -8,14 +8,15 @@
 // Each entry is {rule-set tag, download URL}. The list is kept sorted by tag
 // so generate.cpp's ruleSetUrl() can binary-search it.
 
+#include <array>
 #include <string_view>
 
 namespace Configs {
 
-inline const std::pair<std::string_view, std::string_view> ruleSetList[] = {
+inline const std::array<std::pair<std::string_view, std::string_view>, 1> ruleSetList = {{
     {"throne-adblocksingbox", "https://raw.githubusercontent.com/217heidai/adblockfilters/main/rules/adblocksingbox.srs"},
-};
+}};
 
-inline constexpr std::size_t ruleSetListSize = sizeof(ruleSetList) / sizeof(ruleSetList[0]);
+inline constexpr std::size_t ruleSetListSize = ruleSetList.size();
 
 } // namespace Configs

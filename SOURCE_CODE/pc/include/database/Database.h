@@ -310,19 +310,25 @@ namespace Configs {
             }
         }
 
-        void execBatchInsertProfiles(const std::vector<ProfileInsertRow>& rows) {
+        // V-P14: returns false on insert failure so callers can roll back
+        // in-memory state (identityMap) instead of silently succeeding.
+        bool execBatchInsertProfiles(const std::vector<ProfileInsertRow>& rows) {
             try {
                 execBatchInsertProfiles0(rows);
+                return true;
             } catch (std::exception& e) {
                 NotifyError("execBatchInsertProfiles", e);
+                return false;
             }
         }
 
-        void execBatchReplaceProfiles(const std::vector<ProfileInsertRow>& rows) {
+        bool execBatchReplaceProfiles(const std::vector<ProfileInsertRow>& rows) {
             try {
                 execBatchReplaceProfiles0(rows);
+                return true;
             } catch (std::exception& e) {
                 NotifyError("execBatchReplaceProfiles", e);
+                return false;
             }
         }
 

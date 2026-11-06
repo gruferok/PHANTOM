@@ -317,7 +317,7 @@ def check_no_customer_verification(report: Report, verbose: bool) -> None:
 
 MARKERS = [
     ("V-P01", "SOURCE_CODE/pc/src/database/Database.cpp", r"std::lock_guard<", "transaction mutex lock", 0),
-    ("V-P02", "SOURCE_CODE/pc/src/database/Database.cpp", r"if \(checkpointWal\(\)\) writeCount = 0;", "checkpoint busy ignored", 1),
+    ("V-P02", "SOURCE_CODE/pc/src/database/Database.cpp", r"const bool checkpointed = checkpointWal\(\);", "checkpoint result tracked, counter always reset", 0),
     ("V-P05", "SOURCE_CODE/pc/src/configs/sub/GroupUpdater.cpp", r"updated_order\.isEmpty\(\)", "guard before sub_clear", 0),
     ("V-P09", "SOURCE_CODE/pc/src/sys/linux/LinuxCap.cpp", r"system\(", "shell exec with root", 1),
     ("V-P09", "SOURCE_CODE/pc/src/sys/macos/MacOS.cpp", r"system\(", "shell exec with root", 1),

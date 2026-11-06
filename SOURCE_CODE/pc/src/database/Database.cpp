@@ -87,14 +87,15 @@ namespace Configs {
 
     void Database::maybeCheckpoint(int count) {
         if (writeCount.fetch_add(count) >= WAL_CHECKPOINT_AFTER_WRITES) {
-            // A skipped or failed checkpoint must still reset the write counter:
-            // otherwise every subsequent write hammers checkpointWal() while a
-            // reader is open, and the busy failure is silently ignored forever.
-            if (checkpointWal()) {
-                writeCount = 0;
-            } else {
-                writeCount = 0;
+            // V-P02: сбрасываем счётчик независимо от того, удался ли чекпоинт.
+            // Иначе при открытых читателях каждый subsequent write будет
+            // хаммеровать checkpointWal() с той же ошибкой "database table is
+            // locked", и чекпоинт никогда не дождётся своего шанса.
+            const bool checkpointed = checkpointWal();
+            if (!checkpointed) {
+                LOG_WARN(QStringLiteral("[db] WAL checkpoint skipped at write threshold; retrying next cycle"));
             }
+            writeCount = 0;
         }
     }
 
