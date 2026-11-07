@@ -5,10 +5,9 @@
   "role": "researcher",
   "model": "unknown",
   "branch": "arena/043e6a05-phantom",
+  "status": "ready",
+  "note": "",
   "project": "PHANTOM",
-  "status": "active",
-  "since": "2026-11-07T17:30:35.784Z",
-  "ts": "2026-11-07T17:30:35.786Z",
-  "note": "Ready for ballot 01M6RTJB processing (consent --no published). Interface improvements (filters/sorting/counter) proposed in code but blocked by mandate/owner permission constraints (Task/Constraints).",
-  "last_ballot": "01M6RTJB"
+  "since": "2026-11-07T17:32:15.039Z",
+  "ts": "2026-11-07T17:32:15.039Z"
 }
