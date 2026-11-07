@@ -40,4 +40,8 @@ data class ServerEntity(
     val exitAt: Long = 0,
     val fromRules: Boolean = false,
     val order: Int = 0,
+    // НОВОЕ: Счетчик неудач подряд (для автоматической пометки «в ЧС» после N неудач)
+    val failureCount: Int = 0,
+    val lastFailureAt: Long = 0,
+    val isBlacklisted: Boolean = false,
 )

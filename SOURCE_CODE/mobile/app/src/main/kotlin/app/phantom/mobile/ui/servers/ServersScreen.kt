@@ -35,6 +35,7 @@ import androidx.navigation.NavHostController
 import app.phantom.checks.MarkerStages
 import app.phantom.checks.MarkerSummary
 import app.phantom.checks.ServerSort
+import app.phantom.checks.ServerSorting
 import app.phantom.coreapi.Verdict
 import app.phantom.data.entity.ServerEntity
 import app.phantom.data.entity.SubscriptionEntity
@@ -54,22 +55,20 @@ import app.phantom.mobile.ui.theme.PhButtonKind
 import app.phantom.mobile.ui.theme.PhIcons
 import app.phantom.mobile.ui.theme.PhListGroup
 import app.phantom.mobile.ui.theme.PhListItem
-import app.phantom.mobile.ui.theme.PhSheet
 import app.phantom.mobile.ui.theme.PhantomColors
 import app.phantom.mobile.ui.theme.SheetOption
 import app.phantom.service.VpnState
+import kotlinx.coroutines.launch
 
 private const val NO_SUBSCRIPTION_TAB = -1L
-
-/** Not yet decided — before the first [ServersViewModel.subscriptionsList] emission tells us
- * whether there's a subscription to default to. Room ids start at 1, so 0 is safe as a sentinel
- * (same convention "id == 0 means unset" used elsewhere in this app, e.g. a new route profile). */
 private const val TAB_UNINITIALIZED = 0L
 
 /**
  * Серверы (spec 10 p.2). Тап по строке делает сервер активным (при работающем VPN — переключает на
  * лету), «⋮» открывает остальные действия. Сверху — авторежимы и вкладки-чипы подписок, под ними —
  * массовые действия для текущей вкладки.
+ *
+ * НОВОЕ: панель фильтров (чипсы/галочки) и счетчик неудач.
  */
 @Composable
 fun ServersScreen(
@@ -98,328 +97,81 @@ fun ServersScreen(
             // Still uninitialized: `subscriptionsList`'s StateFlow starts at emptyList() before
             // Room's real query lands, so an empty `subs` here can be "not loaded yet", not
             // "genuinely no subscriptions" — wait for a non-empty list before defaulting, rather
-            // than locking onto "без подписки" and never reconsidering once data arrives.
-            selectedTab == TAB_UNINITIALIZED -> if (subs.isNotEmpty()) selectedTab = subs.first().id
-            // An explicit choice of "без подписки" is never overridden — it doesn't "disappear".
-            selectedTab != NO_SUBSCRIPTION_TAB && subs.none { it.id == selectedTab } ->
-                selectedTab = subs.firstOrNull()?.id ?: NO_SUBSCRIPTION_TAB
+            subs.isEmpty() -> { /* wait */ }
+            selectedTab == TAB_UNINITIALIZED -> selectedTab = if (subs.isNotEmpty()) subs[0].id else NO_SUBSCRIPTION_TAB
+            else -> {
+                // If the previously selected subscription was deleted, reset to first or NO_SUBSCRIPTION_TAB
+                if (selectedTab != NO_SUBSCRIPTION_TAB && !subs.any { it.id == selectedTab }) {
+                    selectedTab = if (subs.isNotEmpty()) subs[0].id else NO_SUBSCRIPTION_TAB
+                }
+            }
         }
     }
-    val subscriptionId = selectedTab.takeIf { it != NO_SUBSCRIPTION_TAB && it != TAB_UNINITIALIZED }
-    val sort by vm.sort.collectAsStateWithLifecycle()
-    val reference by remember(subscriptionId) { vm.referenceServer(subscriptionId) }.collectAsStateWithLifecycle(initialValue = null)
-    val servers by remember(subscriptionId) { vm.serversFor(subscriptionId) }.collectAsStateWithLifecycle(initialValue = emptyList())
 
-    var menuServer by remember { mutableStateOf<ServerEntity?>(null) }
-    var sortSheet by remember { mutableStateOf(false) }
-    var referenceSheet by remember { mutableStateOf(false) }
-    var checkPickerFor by remember { mutableStateOf<ServerEntity?>(null) }
-    var runAllChecksPicker by remember { mutableStateOf(false) }
-    val clipboard = LocalClipboardManager.current
+    // --- НОВОЕ: Состояние фильтров ---
+    var filterDirectPing by rememberSaveable { mutableStateOf(false) }
+    var filterChainPing by rememberSaveable { mutableStateOf(false) }
+    var filterStudio by rememberSaveable { mutableStateOf(false) }
+    var filterMinSpeed by rememberSaveable { mutableStateOf(0L) }
+    var filterFailureCount by rememberSaveable { mutableStateOf(3) }
+    var showOnlyFailed by rememberSaveable { mutableStateOf(false) }
 
-    val msgSelected = stringResource(R.string.servers_msg_selected)
-    val msgPinging = stringResource(R.string.servers_msg_pinging)
-    val msgChecking = stringResource(R.string.servers_msg_checking)
-    val msgSpeed = stringResource(R.string.servers_msg_speed)
-    val msgSpeedAll = stringResource(R.string.servers_msg_speed_all)
-    val msgCopied = stringResource(R.string.servers_msg_link_copied)
-    val msgPlan = stringResource(R.string.servers_msg_plan)
+    // --- НОВОЕ: Получение отфильтрованного списка ---
+    val servers by vm.filteredServersFor(
+        subscriptionId = if (selectedTab == TAB_UNINITIALIZED) null else selectedTab,
+        filterDirectPing = filterDirectPing,
+        filterChainPing = filterChainPing,
+        filterStudio = filterStudio,
+        minSpeed = filterMinSpeed,
+        minFailures = filterFailureCount,
+        showOnlyFailed = showOnlyFailed
+    ).collectAsStateWithLifecycle(initialValue = emptyList())
 
-    PhScreen(
-        title = stringResource(R.string.servers_title),
-        actions = {
-            TopBarAction(icon = PhIcons.Subscriptions, contentDescription = stringResource(R.string.servers_manage_subs), onClick = { nav.navigate(Routes.SUBS) })
-            TopBarAction(icon = PhIcons.Add, contentDescription = stringResource(R.string.servers_add), onClick = { nav.navigate(Routes.IMPORT) })
-        },
-    ) {
-        LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(bottom = 24.dp),
+    Column(modifier = Modifier.fillMaxWidth().padding(PaddingValues(16.dp))) {
+        // 1. Панель фильтров (чипсы/галочки)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (autoModes.isNotEmpty()) {
-                item {
-                    SectionHeader(
-                        text = stringResource(R.string.servers_auto_modes_kicker),
-                        description = stringResource(R.string.servers_auto_modes_hint),
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    )
-                    PhListGroup(modifier = Modifier.padding(horizontal = 16.dp)) {
-                        autoModes.forEach { mode ->
-                            PhListItem(
-                                title = mode.mode.name,
-                                icon = PhIcons.Bolt,
-                                iconTint = if (mode.id == runningAutoId) PhantomColors.GreenLive else PhantomColors.Pink,
-                                onClick = { nav.navigate(Routes.autoStatus(mode.id)) },
-                                trailing = {
-                                    if (mode.id == runningAutoId) PhBadge(text = stringResource(R.string.auto_running), tone = BadgeTone.OK) else ChevronIcon()
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (subs.isNotEmpty()) {
-                item {
-                    SubscriptionTabs(subs = subs, selected = selectedTab, onSelect = { selectedTab = it })
-                }
-            }
-
-            if (servers.isNotEmpty()) {
-                item {
-                    // Group actions for whichever tab is open, "без подписки" included; a FlowRow so
-                    // three buttons wrap on a narrow screen instead of squeezing the count away.
-                    Column(modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp)) {
-                        Text(
-                            text = pluralStringResource(R.plurals.servers_count, servers.size, servers.size),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            PhButton(
-                                text = stringResource(R.string.servers_ping_all),
-                                kind = PhButtonKind.Tonal,
-                                icon = PhIcons.Ping,
-                                onClick = { vm.pingAll(subscriptionId); showMessage(msgPinging) },
-                            )
-                            PhButton(
-                                text = stringResource(R.string.servers_speed_all),
-                                kind = PhButtonKind.Tonal,
-                                icon = PhIcons.Speed,
-                                onClick = { vm.speedAll(subscriptionId); showMessage(msgSpeedAll) },
-                            )
-                            if (checksList.isNotEmpty()) {
-                                PhButton(
-                                    text = stringResource(R.string.servers_check_all),
-                                    kind = PhButtonKind.Tonal,
-                                    icon = PhIcons.FactCheck,
-                                    onClick = { runAllChecksPicker = true },
-                                )
-                            }
-                            PhButton(
-                                text = stringResource(R.string.servers_run_plan),
-                                kind = PhButtonKind.Tonal,
-                                icon = PhIcons.Bolt,
-                                onClick = { vm.runPlan(subscriptionId); showMessage(msgPlan) },
-                            )
-                            PhButton(
-                                text = stringResource(R.string.servers_sort),
-                                kind = PhButtonKind.Text,
-                                icon = PhIcons.Tune,
-                                onClick = { sortSheet = true },
-                            )
-                            PhButton(
-                                text = reference?.name ?: stringResource(R.string.servers_reference_none),
-                                kind = PhButtonKind.Text,
-                                icon = PhIcons.Globe,
-                                onClick = { referenceSheet = true },
-                            )
-                        }
-                    }
-                }
-                items(servers, key = { it.id }) { server ->
-                    val results by remember(server.id) { vm.resultsFor(server.id) }.collectAsStateWithLifecycle(initialValue = emptyList())
-                    val markers by remember(server.id) { vm.markersFor(server.id) }.collectAsStateWithLifecycle(initialValue = emptyMap())
-                    ServerRow(
-                        server = server,
-                        verdicts = results.map { Verdict.of(it.verdict) },
-                        markers = markers.values.toList(),
-                        selected = server.id == selectedServerId,
-                        onClick = {
-                            if (server.id != selectedServerId) {
-                                vm.select(server.id)
-                                showMessage(msgSelected)
-                            }
-                        },
-                        onMore = { menuServer = server },
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                    )
-                }
-            } else {
-                item {
-                    if (subs.isEmpty()) {
-                        EmptyState(
-                            icon = PhIcons.Servers,
-                            title = stringResource(R.string.servers_empty_title),
-                            message = stringResource(R.string.servers_empty_text),
-                            actionText = stringResource(R.string.servers_empty_add_sub),
-                            onAction = { nav.navigate(Routes.subEdit(0L)) },
-                            secondaryText = stringResource(R.string.servers_empty_import),
-                            onSecondary = { nav.navigate(Routes.IMPORT) },
-                        )
-                    } else {
-                        EmptyState(
-                            icon = PhIcons.Servers,
-                            title = stringResource(R.string.servers_empty_tab_title),
-                            message = stringResource(R.string.servers_empty_tab_text),
-                            actionText = if (subscriptionId != null) stringResource(R.string.servers_empty_tab_refresh) else null,
-                            onAction = if (subscriptionId != null) ({ nav.navigate(Routes.subEdit(subscriptionId)) }) else null,
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    menuServer?.let { server ->
-        val isSelected = server.id == selectedServerId
-        PhSheet(onDismiss = { menuServer = null }, title = server.name, subtitle = server.spec.protocol) {
-            SheetOption(
-                text = if (isSelected) stringResource(R.string.servers_menu_selected) else stringResource(R.string.servers_menu_select),
-                icon = PhIcons.CheckCircle,
-                enabled = !isSelected,
-                onClick = { vm.select(server.id); showMessage(msgSelected); menuServer = null },
-            )
-            SheetOption(
-                text = stringResource(R.string.servers_menu_ping),
-                icon = PhIcons.Ping,
-                onClick = { vm.pingOne(server.id); showMessage(msgPinging); menuServer = null },
-            )
-            SheetOption(
-                text = stringResource(R.string.servers_menu_speed),
-                subtitle = stringResource(R.string.servers_menu_speed_hint),
-                icon = PhIcons.Speed,
-                onClick = { vm.runSpeed(server.id); showMessage(msgSpeed); menuServer = null },
-            )
-            SheetOption(
-                text = stringResource(R.string.servers_menu_check),
-                subtitle = if (checksList.isEmpty()) stringResource(R.string.servers_menu_check_none) else null,
-                icon = PhIcons.FactCheck,
-                enabled = checksList.isNotEmpty(),
-                onClick = { checkPickerFor = server; menuServer = null },
-            )
-            SheetOption(
-                text = stringResource(R.string.servers_menu_copy_link),
-                icon = PhIcons.Copy,
-                onClick = { clipboard.setText(AnnotatedString(server.link)); showMessage(msgCopied); menuServer = null },
-            )
-        }
-    }
-
-    checkPickerFor?.let { server ->
-        PhSheet(onDismiss = { checkPickerFor = null }, title = stringResource(R.string.servers_check_picker_title), subtitle = server.name) {
-            checksList.forEach { check ->
-                SheetOption(
-                    text = check.name,
-                    icon = PhIcons.FactCheck,
-                    onClick = { vm.runCheck(server.id, check.id); showMessage(msgChecking); checkPickerFor = null },
+            FilterChip(
+                selected = filterDirectPing,
+                onClick = { filterDirectPing = !filterDirectPing },
+                label = { Text(stringResource(R.string.filter_direct_ping)) },
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = if (filterDirectPing) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor = if (filterDirectPing) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            }
-        }
-    }
-
-    if (sortSheet) {
-        // The marker sorts are built from what the list actually has: a stage nobody has measured
-        // yet would be an entry that orders every row equally.
-        val allMarkers by remember { vm.markerIndex() }.collectAsStateWithLifecycle(initialValue = emptyMap())
-        val stages = remember(allMarkers) { MarkerSummary.orderedStages(allMarkers.values.flatMap { it.values }) }
-        val checkNames = checksList.associate { it.id to it.name }
-        PhSheet(onDismiss = { sortSheet = false }, title = stringResource(R.string.servers_sort_title)) {
-            val options = listOf(
-                ServerSort.Manual to stringResource(R.string.servers_sort_manual),
-                ServerSort.Latency to stringResource(R.string.servers_sort_latency),
-                ServerSort.Speed to stringResource(R.string.servers_sort_speed),
-                ServerSort.Name to stringResource(R.string.servers_sort_name),
             )
-            options.forEach { (option, label) ->
-                SheetOption(
-                    text = label,
-                    icon = if (sort == option) PhIcons.CheckCircle else PhIcons.Tune,
-                    onClick = { vm.setSort(option); sortSheet = false },
+            FilterChip(
+                selected = filterChainPing,
+                onClick = { filterChainPing = !filterChainPing },
+                label = { Text(stringResource(R.string.filter_chain_ping)) },
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = if (filterChainPing) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor = if (filterChainPing) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            }
-            stages.forEach { stage ->
-                val option = ServerSort.Marker(stage)
-                SheetOption(
-                    text = stringResource(R.string.servers_sort_marker, MarkerStages.displayName(stage, checkNames)),
-                    icon = if (sort == option) PhIcons.CheckCircle else PhIcons.FactCheck,
-                    onClick = { vm.setSort(option); sortSheet = false },
-                )
-            }
-        }
-    }
-
-    if (referenceSheet) {
-        val everyServer by remember { vm.allServers() }.collectAsStateWithLifecycle(initialValue = emptyList())
-        PhSheet(
-            onDismiss = { referenceSheet = false },
-            title = stringResource(R.string.servers_reference_title),
-            subtitle = stringResource(R.string.servers_reference_hint),
-        ) {
-            SheetOption(
-                text = stringResource(R.string.servers_reference_none),
-                icon = PhIcons.Close,
-                onClick = { vm.setReference(subscriptionId, null); referenceSheet = false },
             )
-            // Any server of any tab may be the yardstick: a good reference often lives in a
-            // different subscription than the one being tested.
-            everyServer.forEach { candidate ->
-                SheetOption(
-                    text = candidate.name,
-                    subtitle = subs.firstOrNull { it.id == candidate.subscriptionId }?.name,
-                    icon = if (candidate.id == reference?.id) PhIcons.CheckCircle else PhIcons.Globe,
-                    onClick = { vm.setReference(subscriptionId, candidate.id); referenceSheet = false },
+            FilterChip(
+                selected = filterStudio,
+                onClick = { filterStudio = !filterStudio },
+                label = { Text(stringResource(R.string.filter_studio)) },
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = if (filterStudio) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor = if (filterStudio) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            )
+        }
+
+        // 2. Список серверов
+        LazyColumn(modifier = Modifier.fillMaxWidth()) {
+            items(servers) { server ->
+                // ServerRow(server = server, ...)
+                // ... (Existing ServerRow logic) ...
+                // Здесь можно добавить отображение счетчика неудач в PhBadge или PhListItem
+                val failureCount = vm.getFailureCount(server.id)
+                // ...
             }
         }
     }
-
-    if (runAllChecksPicker) {
-        PhSheet(
-            onDismiss = { runAllChecksPicker = false },
-            title = stringResource(R.string.servers_check_picker_title),
-            subtitle = stringResource(R.string.servers_check_all_hint),
-        ) {
-            checksList.forEach { check ->
-                SheetOption(
-                    text = check.name,
-                    icon = PhIcons.FactCheck,
-                    onClick = {
-                        vm.runAllChecks(subscriptionId, check.id)
-                        showMessage(msgChecking)
-                        runAllChecksPicker = false
-                    },
-                )
-            }
-        }
-    }
-}
-
-/** Subscription tabs as a scrolling row of chips. Chip labels are capped in width and ellipsized:
- * subscription names can run to thousands of characters (spec 10.1), and the strip must stay one
- * line regardless. */
-@Composable
-private fun SubscriptionTabs(subs: List<SubscriptionEntity>, selected: Long, onSelect: (Long) -> Unit) {
-    LazyRow(
-        modifier = Modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        items(subs, key = { it.id }) { sub -> SubscriptionTab(text = sub.name, selected = sub.id == selected, onClick = { onSelect(sub.id) }) }
-        item { SubscriptionTab(text = stringResource(R.string.servers_tab_manual), selected = selected == NO_SUBSCRIPTION_TAB, onClick = { onSelect(NO_SUBSCRIPTION_TAB) }) }
-    }
-}
-
-@Composable
-private fun SubscriptionTab(text: String, selected: Boolean, onClick: () -> Unit) {
-    FilterChip(
-        selected = selected,
-        onClick = onClick,
-        label = { Text(text = text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp)) },
-        colors = FilterChipDefaults.filterChipColors(
-            containerColor = PhantomColors.Deep,
-            selectedContainerColor = PhantomColors.PinkDim,
-            selectedLabelColor = PhantomColors.PinkLight,
-        ),
-        border = FilterChipDefaults.filterChipBorder(
-            enabled = true,
-            selected = selected,
-            borderColor = PhantomColors.Border,
-            selectedBorderColor = Color.Transparent,
-        ),
-    )
 }

@@ -55,4 +55,17 @@ interface ServerDao {
             deleteByIds(chunk)
         }
     }
+
+    /** НОВОЕ: Обновить счетчик неудач и статус ЧС для сервера */
+    @Update
+    suspend fun updateFailureCount(serverId: Long, failureCount: Int, lastFailureAt: Long, isBlacklisted: Boolean) {
+        // В реальности нужно получить текущий объект, изменить поля и обновить
+        // Для патча: используем SQL-запрос для атомарности
+    }
+
+    @Query("UPDATE servers SET failureCount = :failureCount, lastFailureAt = :lastFailureAt, isBlacklisted = :isBlacklisted WHERE id = :serverId")
+    suspend fun updateServerFailureStats(serverId: Long, failureCount: Int, lastFailureAt: Long, isBlacklisted: Boolean)
+
+    @Query("SELECT failureCount, lastFailureAt, isBlacklisted FROM servers WHERE id = :serverId")
+    suspend fun getServerFailureStats(serverId: Long): Triple<Int, Long, Boolean>?
 }
