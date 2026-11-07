@@ -183,7 +183,11 @@ namespace Configs {
 
         outbound::ParseFromLink(link);
 
-        if (query.hasQueryItem("private_key")) private_key = query.queryItemValue("private_key");
+        if (query.hasQueryItem("private_key")) {
+            for (const auto &kv : query.queryItems()) {
+                if (kv.first == "private_key") private_key = kv.second;
+            }
+        }
         peer->ParseFromLink(link);
         
         QString rawLocalAddr = query.queryItemValue("local_address");
