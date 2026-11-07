@@ -232,6 +232,10 @@ namespace Configs {
 
         // Routing
         int current_route_id = 1;
+        // Set once the user has explicitly chosen a route profile; a bundle that
+        // names an `active` route may not silently re-route a device that already
+        // chose one of its own.
+        bool routeChosenByUser = false;
         // Remote routing-profile auto-update, same sign-encoded-interval scheme as
         // sub_auto_update (negative = disabled, magnitude = minutes). Default: daily.
         int route_auto_update = -1440;

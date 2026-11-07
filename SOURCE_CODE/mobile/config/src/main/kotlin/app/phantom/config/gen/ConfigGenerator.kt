@@ -25,7 +25,7 @@ data class GenerateInput(
     val ownPackage: String,
     val generation: Int = 1,
     val bridgePort: Int = 10808 + generation, // Xray socks inbound; CoreController picks a free port
-    val bridgeSecret: String = "phantom", // socks login/password; CoreController passes random 16 hex
+    val bridgeSecret: String, // socks login/password; CoreController passes random 16 hex
 )
 
 data class GeneratedConfig(val singbox: String, val xray: String?, val warnings: List<String>, val bridgePortsUsed: Int)

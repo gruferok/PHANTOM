@@ -6,6 +6,7 @@
 
 #include <QDateTime>
 #include <QHostAddress>
+#include <QNetworkInterface>
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QSysInfo>
@@ -256,8 +257,17 @@ namespace Sync {
         };
         // Deliberately no pairing code: a beacon is readable by anything on the
         // network, and the code is the one thing that must not be.
-        beacon_->writeDatagram(compactJson(beacon), QHostAddress::Broadcast,
-                               static_cast<quint16>(LanSync::kDefaultUdpPort));
+        // Beacon на каждый интерфейс отдельно: нет единого глобального
+        // широковещательного адреса, на который ориентируются все хосты в сети.
+        for (const QNetworkInterface &iface : QNetworkInterface::allInterfaces()) {
+            if (!(iface.flags() & QNetworkInterface::IsUp)) continue;
+            if (iface.flags() & QNetworkInterface::IsLoopBack) continue;
+            const QHostAddress bcast = iface.broadcastAddress();
+            if (bcast != QHostAddress() && bcast.protocol() == QAbstractSocket::IPv4Protocol) {
+                beacon_->writeDatagram(compactJson(beacon), bcast,
+                                       static_cast<quint16>(LanSync::kDefaultUdpPort));
+            }
+        }
     }
 
     void LanSyncService::onDatagrams() {

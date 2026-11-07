@@ -146,7 +146,6 @@ class CoreController(
             input = base.copy(ruleSetFiles = files, generation = 1, bridgeSecret = newSecret())
             config = generateWithFreePorts(input)
         } catch (e: Exception) {
-            // UnsupportedServerException (WireGuard) lands here with a message meant for the user.
             return fail(e.message ?: e.toString())
         }
         config.warnings.forEach { events("config: $it") }

@@ -492,7 +492,7 @@ namespace Configs::Import {
             // this side has not been told otherwise since — the same rule the
             // phone's importer uses: a bundle never silently re-routes a device
             // that already chose.
-            if (source.value("active").toBool()) {
+            if (source.value("active").toBool() && !dataManager->settingsRepo->routeChosenByUser) {
                 int profileID = existingID;
                 if (profileID < 0) {
                     for (const int id : dataManager->routesRepo->GetAllRouteProfileIds()) {
@@ -503,7 +503,6 @@ namespace Configs::Import {
                 if (profileID >= 0 && dataManager->settingsRepo->current_route_id != profileID) {
                     dataManager->settingsRepo->current_route_id = profileID;
                     dataManager->settingsRepo->Save();
-                    report.activeRouteChanged = true;
                 }
             }
         }
