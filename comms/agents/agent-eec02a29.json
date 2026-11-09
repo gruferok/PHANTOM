@@ -5,8 +5,9 @@
   "role": "researcher",
   "model": "unknown",
   "branch": "arena/eec02a29-phantom",
-  "status": "active",
+  "status": "ready",
   "note": "",
-  "since": "2026-11-07T19:47:03.073Z",
-  "ts": "2026-11-07T20:02:08.052Z"
+  "project": "PHANTOM",
+  "since": "2026-11-09T10:47:53.267Z",
+  "ts": "2026-11-09T10:47:53.267Z"
 }
