@@ -84,6 +84,10 @@ sealed interface ServerSort {
     data object Latency : ServerSort
     data object Speed : ServerSort
     data object Name : ServerSort
+    /** По числу неудач подряд: сначала рабочие (0), затем по возрастанию — ЧС в конце. */
+    data object FailCount : ServerSort
+    /** По времени последней проверки: сначала недавно проверяемые. */
+    data object LastCheckAt : ServerSort
     data class Marker(val stageId: String, val reversed: Boolean = false) : ServerSort
 }
 
@@ -95,6 +99,10 @@ data class SortableServer(
     val latencyMs: Long,
     val speedBps: Long,
     val markers: Map<String, ServerMarker>,
+    /** Число неудач подряд (из server_check_stats). Для сортировки FailCount. */
+    val failCount: Long = 0,
+    /** Время последней проверки, epoch ms. Для сортировки LastCheckAt. */
+    val lastCheckAt: Long = 0,
 )
 
 object ServerSorting {
@@ -151,6 +159,14 @@ object ServerSorting {
         ServerSort.Speed -> servers.sortedWith(
             compareByDescending<SortableServer> { it.speedBps > 0 }.thenByDescending { it.speedBps },
         )
+        /** failCount ASC: рабочие серверы (0 неудач) сверху, ЧС в конце. */
+        ServerSort.FailCount -> servers.sortedWith(
+            compareByDescending<SortableServer> { it.failCount == 0L }.thenBy { it.failCount },
+        )
+        /** lastCheckAt DESC: сначала недавно проверяемые, никогда не проверяемые — в конце. */
+        ServerSort.LastCheckAt -> servers.sortedWith(
+            compareByDescending<SortableServer> { it.lastCheckAt > 0L }.thenByDescending { it.lastCheckAt },
+        )
         is ServerSort.Marker -> servers.sortedWith { a, b ->
             compareMarkers(a.markers[sort.stageId], b.markers[sort.stageId], sort.stageId, sort.reversed)
         }
@@ -164,6 +180,8 @@ object ServerSorting {
         ServerSort.Latency -> "latency"
         ServerSort.Speed -> "speed"
         ServerSort.Name -> "name"
+        ServerSort.FailCount -> "failcount"
+        ServerSort.LastCheckAt -> "lastcheckat"
         is ServerSort.Marker -> PREFIX_MARKER + sort.stageId + if (sort.reversed) ":reversed" else ""
     }
 
@@ -174,6 +192,8 @@ object ServerSorting {
         value == "latency" -> ServerSort.Latency
         value == "speed" -> ServerSort.Speed
         value == "name" -> ServerSort.Name
+        value == "failcount" -> ServerSort.FailCount
+        value == "lastcheckat" -> ServerSort.LastCheckAt
         value.startsWith(PREFIX_MARKER) -> {
             val rest = value.removePrefix(PREFIX_MARKER)
             val reversed = rest.endsWith(":reversed")

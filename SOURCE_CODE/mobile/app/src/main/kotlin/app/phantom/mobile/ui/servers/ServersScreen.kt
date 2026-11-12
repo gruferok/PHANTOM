@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -36,8 +37,11 @@ import app.phantom.checks.MarkerStages
 import app.phantom.checks.MarkerSummary
 import app.phantom.checks.ServerSort
 import app.phantom.coreapi.Verdict
+import app.phantom.data.entity.ServerCheckStatsEntity
+import app.phantom.data.entity.FAIL_THRESHOLD_DEFAULT
 import app.phantom.data.entity.ServerEntity
 import app.phantom.data.entity.SubscriptionEntity
+import app.phantom.mobile.ui.servers.ServerFilter
 import app.phantom.mobile.AppDependencies
 import app.phantom.mobile.R
 import app.phantom.mobile.nav.Routes
@@ -48,6 +52,11 @@ import app.phantom.mobile.ui.common.TopBarAction
 import app.phantom.mobile.ui.theme.BadgeTone
 import app.phantom.mobile.ui.theme.ChevronIcon
 import app.phantom.mobile.ui.theme.EmptyState
+import app.phantom.mobile.ui.theme.PhButton
+import app.phantom.mobile.ui.theme.PhButtonKind
+import app.phantom.mobile.ui.theme.PhIcons
+import app.phantom.mobile.ui.theme.PhSheet
+import app.phantom.mobile.ui.theme.SheetOption
 import app.phantom.mobile.ui.theme.PhBadge
 import app.phantom.mobile.ui.theme.PhButton
 import app.phantom.mobile.ui.theme.PhButtonKind
@@ -107,6 +116,7 @@ fun ServersScreen(
     }
     val subscriptionId = selectedTab.takeIf { it != NO_SUBSCRIPTION_TAB && it != TAB_UNINITIALIZED }
     val sort by vm.sort.collectAsStateWithLifecycle()
+    val serverFilter by vm.serverFilter.collectAsStateWithLifecycle()
     val reference by remember(subscriptionId) { vm.referenceServer(subscriptionId) }.collectAsStateWithLifecycle(initialValue = null)
     val servers by remember(subscriptionId) { vm.serversFor(subscriptionId) }.collectAsStateWithLifecycle(initialValue = emptyList())
 
@@ -221,14 +231,26 @@ fun ServersScreen(
                         }
                     }
                 }
+                // Панель фильтров серверов: чипсы для включения/выключения критериев.
+                // Применяются все включённые фильтры одновременно (И-логика).
+                item {
+                    ServerFilterPanel(
+                        filter = serverFilter,
+                        onFilterChanged = { newFilter -> vm.setFilter { _ -> newFilter } },
+                        onClear = { vm.clearFilters() },
+                    )
+                }
+
                 items(servers, key = { it.id }) { server ->
                     val results by remember(server.id) { vm.resultsFor(server.id) }.collectAsStateWithLifecycle(initialValue = emptyList())
                     val markers by remember(server.id) { vm.markersFor(server.id) }.collectAsStateWithLifecycle(initialValue = emptyMap())
+                    val stats by vm.observeStatsFor(server.id).collectAsStateWithLifecycle(initialValue = null)
                     ServerRow(
                         server = server,
                         verdicts = results.map { Verdict.of(it.verdict) },
                         markers = markers.values.toList(),
                         selected = server.id == selectedServerId,
+                        stats = stats,
                         onClick = {
                             if (server.id != selectedServerId) {
                                 vm.select(server.id)
@@ -324,6 +346,8 @@ fun ServersScreen(
                 ServerSort.Latency to stringResource(R.string.servers_sort_latency),
                 ServerSort.Speed to stringResource(R.string.servers_sort_speed),
                 ServerSort.Name to stringResource(R.string.servers_sort_name),
+                ServerSort.FailCount to stringResource(R.string.servers_sort_failcount),
+                ServerSort.LastCheckAt to stringResource(R.string.servers_sort_lastcheckat),
             )
             options.forEach { (option, label) ->
                 SheetOption(
@@ -386,6 +410,153 @@ fun ServersScreen(
                 )
             }
         }
+    }
+}
+
+/**
+ * Панель фильтров серверов: чипсы-галочки для включения/выключения критериев.
+ * Применяются все включённые фильтры одновременно (И-логика).
+ */
+@Composable
+private fun ServerFilterPanel(
+    filter: ServerFilter,
+    onFilterChanged: (ServerFilter) -> Unit,
+    onClear: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, top = 8.dp, bottom = 8.dp)) {
+        Text(
+            text = stringResource(R.string.servers_filter_title),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FilterChip(
+                checked = filter.showOnlyDirectPingPassed,
+                onCheckedChange = { checked -> onFilterChanged(it.copy(showOnlyDirectPingPassed = checked)) },
+                label = {
+                    Text(
+                        text = stringResource(R.string.servers_filter_direct_ping),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = PhantomColors.Deep,
+                    selectedContainerColor = PhantomColors.PinkDim,
+                    selectedLabelColor = PhantomColors.PinkLight,
+                ),
+            )
+            FilterChip(
+                checked = filter.showOnlyChainPingPassed,
+                onCheckedChange = { checked -> onFilterChanged(it.copy(showOnlyChainPingPassed = checked)) },
+                label = {
+                    Text(
+                        text = stringResource(R.string.servers_filter_chain_ping),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = PhantomColors.Deep,
+                    selectedContainerColor = PhantomColors.PinkDim,
+                    selectedLabelColor = PhantomColors.PinkLight,
+                ),
+            )
+            FilterChip(
+                checked = filter.showOnlyStudioAccess,
+                onCheckedChange = { checked -> onFilterChanged(it.copy(showOnlyStudioAccess = checked)) },
+                label = {
+                    Text(
+                        text = stringResource(R.string.servers_filter_studio_access),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = PhantomColors.Deep,
+                    selectedContainerColor = PhantomColors.PinkDim,
+                    selectedLabelColor = PhantomColors.PinkLight,
+                ),
+            )
+            FilterChip(
+                checked = filter.showOnlyBlacklisted,
+                onCheckedChange = { checked -> onFilterChanged(it.copy(showOnlyBlacklisted = checked)) },
+                label = {
+                    Text(
+                        text = stringResource(R.string.servers_filter_blacklisted),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = PhantomColors.Deep,
+                    selectedContainerColor = PhantomColors.PinkDim,
+                    selectedLabelColor = PhantomColors.PinkLight,
+                ),
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            // minSpeedBps chip
+            val speedChipChecked = filter.minSpeedBps != null
+            FilterChip(
+                checked = speedChipChecked,
+                onCheckedChange = { checked ->
+                    val newMinSpeed = if (checked) 1000L else null // 1 Kb/s default placeholder
+                    onFilterChanged(it.copy(minSpeedBps = newMinSpeed))
+                },
+                label = {
+                    Text(
+                        text = stringResource(R.string.servers_filter_min_speed, filter.minSpeedBps ?: 0),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = PhantomColors.Deep,
+                    selectedContainerColor = PhantomColors.PinkDim,
+                    selectedLabelColor = PhantomColors.PinkLight,
+                ),
+            )
+            // minFailCount chip
+            val failChipChecked = filter.minFailCount != null
+            FilterChip(
+                checked = failChipChecked,
+                onCheckedChange = { checked ->
+                    val newMinFail = if (checked) FAIL_THRESHOLD_DEFAULT else null
+                    onFilterChanged(it.copy(minFailCount = newMinFail))
+                },
+                label = {
+                    Text(
+                        text = stringResource(R.string.servers_filter_min_failures, filter.minFailCount ?: FAIL_THRESHOLD_DEFAULT),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = PhantomColors.Deep,
+                    selectedContainerColor = PhantomColors.PinkDim,
+                    selectedLabelColor = PhantomColors.PinkLight,
+                ),
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        PhButton(
+            text = stringResource(R.string.servers_filter_clear),
+            kind = PhButtonKind.Text,
+            icon = PhIcons.Close,
+            onClick = onClear,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 

@@ -539,13 +539,16 @@ namespace Configs {
         }
 
         if (!toAdd.isEmpty()) {
-            dataManager->profilesRepo->AddProfileBatch(toAdd, pool->id);
-            for (const auto& profile : toAdd) {
-                if (profile == nullptr || profile->id < 0) continue;
-                const auto key = linkKey(profile);
-                resolved.insert(key, profile->id);
-                ownerRows.append({profile->id, claimedBy.value(key, -1)});
-                ++report.added;
+            if (!dataManager->profilesRepo->AddProfileBatch(toAdd, pool->id)) {
+                if (log) log(QObject::tr("[pool] Failed to save new servers; they are not added to the pool."));
+            } else {
+                for (const auto& profile : toAdd) {
+                    if (profile == nullptr || profile->id < 0) continue;
+                    const auto key = linkKey(profile);
+                    resolved.insert(key, profile->id);
+                    ownerRows.append({profile->id, claimedBy.value(key, -1)});
+                    ++report.added;
+                }
             }
         }
 

@@ -7,8 +7,10 @@ import app.phantom.data.repo.CheckRepo
 import app.phantom.data.repo.IdentityRepo
 import app.phantom.data.repo.RoomCheckRepo
 import app.phantom.data.repo.RoomIdentityRepo
+import app.phantom.data.repo.RoomServerCheckStatsRepo
 import app.phantom.data.repo.RoomSubscriptionRepo
 import app.phantom.data.repo.RoomTransactionRunner
+import app.phantom.data.repo.ServerCheckStatsRepo
 import app.phantom.data.repo.SubscriptionRepo
 import app.phantom.data.repo.TransactionRunner
 import app.phantom.service.PhantomRuntime
@@ -32,6 +34,7 @@ class AppDependencies(context: Context, val runtime: PhantomRuntime) {
     val identities: IdentityRepo = RoomIdentityRepo(runtime.database.identities())
     val checks: CheckRepo = RoomCheckRepo(runtime.database.serviceChecks(), runtime.database.checkResults())
     val ruleSetFiles: RuleSetFileDao = runtime.database.ruleSetFiles()
+    val serverCheckStats: ServerCheckStatsRepo = RoomServerCheckStatsRepo(runtime.database.serverCheckStats())
 
     /** See [SettingsAccess]'s doc: the interface every ViewModel depends on instead of [PhantomRuntime.settings]. */
     val settings: SettingsAccess = StoreSettingsAccess(runtime.settings)

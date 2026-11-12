@@ -829,7 +829,12 @@ namespace Subscription {
             for (const auto &payload: payloads) {
                 rawUpdater->update(payload.trimmed());
             }
-            Configs::dataManager->profilesRepo->AddProfileBatch(rawUpdater->updated_order, rawUpdater->gid_add_to);
+            if (!Configs::dataManager->profilesRepo->AddProfileBatch(rawUpdater->updated_order, rawUpdater->gid_add_to)) {
+                MW_show_log(QObject::tr("Failed to save imported profiles."));
+                MW_dialog_message(MwMessage::SubscriptionFinished, {});
+                if (finish != nullptr) finish();
+                return;
+            }
             MW_show_log(">>>>>>>> " + QObject::tr("Process complete, applying..."));
 
             Configs::dataManager->settingsRepo->imported_count = rawUpdater->updated_order.count();
@@ -1071,7 +1076,11 @@ namespace Subscription {
             }
         }
 
-        Configs::dataManager->profilesRepo->AddProfileBatch(rawUpdater->updated_order, rawUpdater->gid_add_to);
+        if (!Configs::dataManager->profilesRepo->AddProfileBatch(rawUpdater->updated_order, rawUpdater->gid_add_to)) {
+            MW_show_log(QObject::tr("DB Error when adding profiles, Please try again."));
+            MW_dialog_message(MwMessage::SubscriptionFinished, {});
+            return;
+        }
         MW_show_log(">>>>>>>> " + QObject::tr("Process complete, applying..."));
 
         if (group != nullptr) {

@@ -17,11 +17,13 @@ import app.phantom.coreapi.CoreApi
 import app.phantom.coreapi.Verdict
 import app.phantom.data.Selection
 import app.phantom.data.entity.CheckResultEntity
+import app.phantom.data.entity.ServerCheckStatsEntity
 import app.phantom.data.entity.ServerEntity
 import app.phantom.data.entity.ServiceCheckEntity
 import app.phantom.data.entity.SubscriptionEntity
 import app.phantom.data.repo.CheckRepo
 import app.phantom.data.repo.MarkerRepo
+import app.phantom.data.repo.ServerCheckStatsRepo
 import app.phantom.data.repo.ServerRepo
 import app.phantom.data.repo.SubscriptionRepo
 import app.phantom.mobile.AppDependencies
@@ -45,6 +47,26 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
 /**
+ * Состояние фильтров серверов: пользователь включает/выключает чипсы, и список фильтруется
+ * по всем включённым критериям одновременно (И-логика).
+ *
+ * [showOnlyDirectPingPassed] — только серверы с успешным прямым пингом (маркер direct_ping, passed=true).
+ * [showOnlyChainPingPassed] — только с успешным пингом через эталон (chain_ping).
+ * [showOnlyStudioAccess] — только с доступом к студии (маркер studio_access).
+ * [minSpeedBps] — только с скоростью_download_ >= заданного порога (в б/с).
+ * [showOnlyBlacklisted] — только серверы в ЧС (для перепроверки).
+ * [minFailCount] — только с числом неудач подряд >= заданного.
+ */
+data class ServerFilter(
+    val showOnlyDirectPingPassed: Boolean = false,
+    val showOnlyChainPingPassed: Boolean = false,
+    val showOnlyStudioAccess: Boolean = false,
+    val minSpeedBps: Long? = null,
+    val showOnlyBlacklisted: Boolean = false,
+    val minFailCount: Int? = null,
+)
+
+/**
  * Servers list + actions (spec 10 p.2): tabs by subscription, ping all, select, run a check,
  * speed test, all bounded to at most [MAX_CONCURRENT] calls in flight through the core.
  *
@@ -62,6 +84,7 @@ class ServersViewModel(
     private val controller: CoreController,
     private val checkRunner: CheckRunner,
     private val markers: MarkerRepo,
+    private val serverCheckStats: ServerCheckStatsRepo,
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) : ViewModel() {
 
@@ -80,6 +103,14 @@ class ServersViewModel(
      * a slow first read. */
     private var sortChosen = false
 
+    /** Активные фильтры списка серверов. Пользователь включает/выключает чипсы на экране. */
+    private val _serverFilter = MutableStateFlow(ServerFilter())
+    val serverFilter: StateFlow<ServerFilter> = _serverFilter.asStateFlow()
+
+    /** Серверы в ЧС, для отдельного экрана/секции «перепроверить». */
+    val blacklistedServers = serverCheckStats.observeBlacklisted()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     init {
         viewModelScope.launch {
             val saved = ServerSorting.parse(settings.serverSort.first())
@@ -93,16 +124,67 @@ class ServersViewModel(
         viewModelScope.launch { settings.setServerSort(ServerSorting.spell(sort)) }
     }
 
+    /** Установить/снять один чипс фильтра. Вызывается из UI при тапе на чипс. */
+    fun setFilter(update: (ServerFilter) -> ServerFilter) {
+        _serverFilter.value = update(_serverFilter.value)
+    }
+
+    /** Снять все фильтры (показать все серверы текущей вкладки). */
+    fun clearFilters() {
+        _serverFilter.value = ServerFilter()
+    }
+
     /** `null` means the "без подписки" tab: hand-added or rule-produced servers (spec 5.1 `Server`). */
     fun serversFor(subscriptionId: Long?): Flow<List<ServerEntity>> = combine(
         baseServers(subscriptionId),
         markers.observeAll(),
+        serverCheckStats.observeAll().map { list ->
+            list.associate { it.serverId to it }
+        },
         _sort,
-    ) { list, markersByServer, sort ->
-        // Sorted by id map, so the sort works on a light value object and the flow still hands
-        // Room's entities back to the UI untouched.
-        val byId = list.associateBy { it.id }
-        ServerSorting.sort(list.map { it.toSortable(markersByServer[it.id].orEmpty()) }, sort)
+        _serverFilter,
+    ) { list, markersByServer, statsByServer, sort, filter ->
+        // 1. Filters (AND logic: every enabled criterion must pass).
+        val filtered = list.filter { server ->
+            val stats = statsByServer[server.id]
+            if (filter.showOnlyDirectPingPassed) {
+                val m = markersByServer[server.id]?.get(MarkerStages.DIRECT_PING)
+                if (m == null || !m.passed) return@filter false
+            }
+            if (filter.showOnlyChainPingPassed) {
+                val m = markersByServer[server.id]?.get(MarkerStages.CHAIN_PING)
+                if (m == null || !m.passed) return@filter false
+            }
+            if (filter.showOnlyStudioAccess) {
+                val m = markersByServer[server.id]?.get("studio_access")
+                if (m == null || !m.passed) return@filter false
+            }
+            filter.minSpeedBps?.let { threshold ->
+                val speed = if (server.dlBps > 0) server.dlBps else server.ulBps
+                if (speed < threshold) return@filter false
+            }
+            if (filter.showOnlyBlacklisted) {
+                if (stats == null || !stats.isBlacklisted) return@filter false
+            }
+            filter.minFailCount?.let { threshold ->
+                if (stats == null || stats.failCount < threshold) return@filter false
+            }
+            true
+        }
+
+        // 2. Sort on the filtered set.
+        val byId = filtered.associateBy { it.id }
+        ServerSorting.sort(
+            filtered.map { server ->
+                val stats = statsByServer[server.id]
+                it.toSortable(
+                    markersByServer[it.id].orEmpty(),
+                    failCount = stats?.failCount ?: 0,
+                    lastCheckAt = stats?.lastCheckAt ?: 0,
+                )
+            },
+            sort,
+        )
             .mapNotNull { byId[it.id] }
     }
 
@@ -194,6 +276,7 @@ class ServersViewModel(
         servers.update(current.copy(latencyMs = latency ?: FAILED_LATENCY, latencyAt = clock()))
         val passed = latency != null && latency > 0
         mark(server.id, MarkerStages.DIRECT_PING, passed, if (passed) "" else "нет ответа на пинг", latency?.toLong() ?: -1)
+        serverCheckStats.recordCheck(server.id, passed, clock())
     }
 
     /** Sets the manual selection; hot-swaps the outbound if the VPN is already running (spec 10, service section). */
@@ -239,6 +322,7 @@ class ServersViewModel(
             ),
         )
         markCheck(server.id, check, outcome.verdict, outcome.matchedRule, "HTTP ${outcome.status}")
+        serverCheckStats.recordCheck(server.id, outcome.verdict == Verdict.OK, clock())
     }
 
     fun runSpeed(serverId: Long) {
@@ -272,6 +356,7 @@ class ServersViewModel(
             if (passed) "" else "скорость не измерена",
             dlBps = result?.dlBps ?: -1, ulBps = result?.ulBps ?: -1,
         )
+        serverCheckStats.recordCheck(server.id, passed, clock())
     }
 
     /**
@@ -367,6 +452,7 @@ class ServersViewModel(
         val latency = coreApi.urlTest(probe, testUrl, CHAIN_TIMEOUT_MS).getOrNull()
         val passed = latency != null && latency > 0
         mark(server.id, MarkerStages.CHAIN_PING, passed, if (passed) "" else "нет ответа через эталон", latency?.toLong() ?: -1)
+        serverCheckStats.recordCheck(server.id, passed, clock())
     }
 
     private suspend fun measureReferenceSpeed(server: ServerEntity, reference: ServerEntity, testUrl: String) {
@@ -378,6 +464,7 @@ class ServersViewModel(
             if (passed) "" else "через эталон данные не прошли",
             dlBps = result?.dlBps ?: -1, ulBps = result?.ulBps ?: -1,
         )
+        serverCheckStats.recordCheck(server.id, passed, clock())
     }
 
     private suspend fun mark(
@@ -412,18 +499,42 @@ class ServersViewModel(
         mark(serverId, MarkerStages.serviceCheck(check.id), verdict == Verdict.OK, reason)
     }
 
-    private fun ServerEntity.toSortable(markers: Map<String, ServerMarker>) = SortableServer(
+    private fun ServerEntity.toSortable(
+        markers: Map<String, ServerMarker>,
+        failCount: Long = 0,
+        lastCheckAt: Long = 0,
+    ) = SortableServer(
         id = id,
         name = name,
         latencyMs = latencyMs.toLong(),
         speedBps = if (dlBps > 0) dlBps else ulBps,
         markers = markers,
+        failCount = failCount,
+        lastCheckAt = lastCheckAt,
     )
 
     private fun ServiceCheckEntity.toSpec() = CheckSpec(
         name = name, url = url, method = method, headers = headers, body = body,
         rules = rules, defaultVerdict = defaultVerdict, timeoutMs = timeoutMs,
     )
+
+    /** Снять сервер с ЧС (после ручной перепроверки или пользовательского действия). */
+    suspend fun unblacklist(serverId: Long) {
+        serverCheckStats.unblacklist(serverId)
+    }
+
+    /** Сбросить статистику сервера (проверки, неудачи, ЧС). */
+    suspend fun resetStats(serverId: Long) {
+        serverCheckStats.resetStats(serverId)
+    }
+
+    /** Статистика одного сервера, для показа в строке/модалке. */
+    suspend fun statsFor(serverId: Long): ServerCheckStatsEntity? =
+        serverCheckStats.getForServer(serverId)
+
+    /** Поток статистики одного сервера, для отображения в строке. */
+    fun observeStatsFor(serverId: Long): Flow<ServerCheckStatsEntity?> =
+        serverCheckStats.observeForServer(serverId)
 
     companion object {
         const val MAX_CONCURRENT = 16
@@ -443,6 +554,7 @@ class ServersViewModel(
                     controller = deps.runtime.controller,
                     checkRunner = deps.checkRunner,
                     markers = deps.runtime.markers,
+                    serverCheckStats = deps.serverCheckStats,
                 )
             }
         }

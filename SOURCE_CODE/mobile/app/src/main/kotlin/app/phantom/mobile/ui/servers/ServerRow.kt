@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import app.phantom.checks.ServerMarker
 import app.phantom.config.model.CoreKind
 import app.phantom.coreapi.Verdict
+import app.phantom.data.entity.ServerCheckStatsEntity
 import app.phantom.data.entity.ServerEntity
 import app.phantom.mobile.R
 import app.phantom.mobile.ui.common.formatMbit
@@ -52,6 +53,8 @@ fun ServerRow(
     /** Per-stage verdicts; the row shows which tests this address passes, not just a verdict
      * count. Empty when nothing has been measured — which is not the same as failing. */
     markers: List<ServerMarker> = emptyList(),
+    /** Optional check-stats: used to show the failure counter and blacklist status. */
+    stats: ServerCheckStatsEntity? = null,
 ) {
     PhCard(onClick = onClick, selected = selected, modifier = modifier, contentPadding = PaddingValues(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -98,6 +101,24 @@ fun ServerRow(
                             PhBadge(
                                 text = stringResource(R.string.servers_markers_failed, failed),
                                 tone = BadgeTone.BLOCKED,
+                            )
+                        }
+                    }
+                }
+                // Blacklist / fail counter indicator.
+                val failCount = stats?.failCount ?: 0
+                if (stats?.isBlacklisted == true || failCount > 0) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (stats?.isBlacklisted == true) {
+                            PhBadge(
+                                text = stringResource(R.string.servers_blacklisted, stats.failCount),
+                                tone = BadgeTone.BLOCKED,
+                            )
+                        } else if (failCount > 0) {
+                            PhBadge(
+                                text = stringResource(R.string.servers_fail_count, failCount),
+                                tone = BadgeTone.ACCENT,
                             )
                         }
                     }

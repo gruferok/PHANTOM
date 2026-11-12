@@ -31,9 +31,9 @@ namespace {
     // Single binary search over the sorted ruleSetList — replaces the
     // ruleSetMap.contains + ruleSetMap.at lookups from the former std::map.
     std::string_view ruleSetUrl(std::string_view key) {
-        auto it = std::lower_bound(ruleSetList.begin(), ruleSetList.end(), key,
+        auto it = std::lower_bound(Configs::ruleSetList.begin(), Configs::ruleSetList.end(), key,
             [](const auto& e, std::string_view k) { return e.first < k; });
-        return (it != ruleSetList.end() && it->first == key) ? it->second : std::string_view{};
+        return (it != Configs::ruleSetList.end() && it->first == key) ? it->second : std::string_view{};
     }
 
 }

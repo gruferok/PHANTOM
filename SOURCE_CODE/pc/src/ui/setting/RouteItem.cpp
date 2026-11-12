@@ -108,7 +108,7 @@ RouteItem::RouteItem(QWidget *parent, const std::shared_ptr<Configs::RouteProfil
         outboundOptions << qMakePair(outbounds[i], outboundMap[static_cast<int>(i)]);
     }
 
-    for (const auto& item : ruleSetList) {
+    for (const auto& item : Configs::ruleSetList) {
         geo_items.append(QString::fromUtf8(item.first.data(), item.first.size()));
     }
 
@@ -138,7 +138,7 @@ RouteItem::RouteItem(QWidget *parent, const std::shared_ptr<Configs::RouteProfil
     ui->def_out->setCurrentText(Configs::outboundIDToString(chain->defaultOutboundID));
 
     QStringList ruleItems = {"domain:", "suffix:", "regex:", "keyword:", "ip:", "processName:", "processPath:", "ruleset:"};
-    for (const auto& item : ruleSetList) {
+    for (const auto& item : Configs::ruleSetList) {
         ruleItems.append("ruleset:" + QString::fromUtf8(item.first.data(), item.first.size()));
     }
     simpleDirect = new AutoCompleteTextEdit("", ruleItems, this);

@@ -25,6 +25,7 @@ import app.phantom.data.entity.SubscriptionEntity
 import app.phantom.data.model.ManualWatchdogConfig
 import app.phantom.data.repo.CheckRepo
 import app.phantom.data.repo.MarkerRepo
+import app.phantom.data.repo.ServerCheckStatsRepo
 import app.phantom.data.repo.ServerRepo
 import app.phantom.data.repo.SubscriptionRepo
 import app.phantom.mobile.SettingsAccess
@@ -76,7 +77,7 @@ class ServersViewModelTest {
         fake.latency[IdentityKey.of(s1.spec)] = 120
         fake.latency[IdentityKey.of(s2.spec)] = null
 
-        val vm = ServersViewModel(repo, FakeSubscriptionRepo(), FakeCheckRepo(), fake, FakeSettingsAccess(), noOpController(), CheckRunner(fake) { 0L }, FakeMarkerRepo())
+        val vm = ServersViewModel(repo, FakeSubscriptionRepo(), FakeCheckRepo(), fake, FakeSettingsAccess(), noOpController(), CheckRunner(fake) { 0L }, FakeMarkerRepo(), FakeServerCheckStatsRepo())
         vm.pingAll(SUB_ID)
         advanceUntilIdle()
 
@@ -89,7 +90,7 @@ class ServersViewModelTest {
         val repo = FakeServerRepo(servers)
         val tracking = ConcurrencyTrackingCoreApi()
 
-        val vm = ServersViewModel(repo, FakeSubscriptionRepo(), FakeCheckRepo(), tracking, FakeSettingsAccess(), noOpController(), CheckRunner(tracking) { 0L }, FakeMarkerRepo())
+        val vm = ServersViewModel(repo, FakeSubscriptionRepo(), FakeCheckRepo(), tracking, FakeSettingsAccess(), noOpController(), CheckRunner(tracking) { 0L }, FakeMarkerRepo(), FakeServerCheckStatsRepo())
         vm.pingAll(SUB_ID)
         advanceUntilIdle()
 
@@ -107,7 +108,7 @@ class ServersViewModelTest {
         fake.latency[IdentityKey.of(s2.spec)] = null
         val markers = FakeMarkerRepo()
 
-        val vm = ServersViewModel(repo, FakeSubscriptionRepo(), FakeCheckRepo(), fake, FakeSettingsAccess(), noOpController(), CheckRunner(fake) { 0L }, markers)
+        val vm = ServersViewModel(repo, FakeSubscriptionRepo(), FakeCheckRepo(), fake, FakeSettingsAccess(), noOpController(), CheckRunner(fake) { 0L }, markers, FakeServerCheckStatsRepo())
         vm.pingAll(SUB_ID)
         advanceUntilIdle()
 
@@ -128,7 +129,7 @@ class ServersViewModelTest {
         markers.save(ServerMarker(MarkerStages.REFERENCE_SPEED, true, 1L, dlBps = 5_000_000), slow.id)
         markers.save(ServerMarker(MarkerStages.REFERENCE_SPEED, true, 1L, dlBps = 50_000_000), fast.id)
         val fake = FakeCoreApi()
-        val vm = ServersViewModel(repo, FakeSubscriptionRepo(), FakeCheckRepo(), fake, FakeSettingsAccess(), noOpController(), CheckRunner(fake) { 0L }, markers)
+        val vm = ServersViewModel(repo, FakeSubscriptionRepo(), FakeCheckRepo(), fake, FakeSettingsAccess(), noOpController(), CheckRunner(fake) { 0L }, markers, FakeServerCheckStatsRepo())
 
         vm.setSort(ServerSort.Marker(MarkerStages.REFERENCE_SPEED))
         advanceUntilIdle()
@@ -152,7 +153,7 @@ class ServersViewModelTest {
         val markers = FakeMarkerRepo()
         val subs = FakeSubscriptionRepo(listOf(SubscriptionEntity(id = SUB_ID, name = "sub", url = "https://example.com/sub", referenceServerId = reference.id)))
 
-        val vm = ServersViewModel(repo, subs, FakeCheckRepo(), fake, FakeSettingsAccess(), noOpController(), CheckRunner(fake) { 0L }, markers)
+        val vm = ServersViewModel(repo, subs, FakeCheckRepo(), fake, FakeSettingsAccess(), noOpController(), CheckRunner(fake) { 0L }, markers, FakeServerCheckStatsRepo())
         vm.runPlan(SUB_ID)
         advanceUntilIdle()
 
@@ -176,7 +177,7 @@ class ServersViewModelTest {
         val markers = FakeMarkerRepo()
         val subs = FakeSubscriptionRepo(listOf(SubscriptionEntity(id = SUB_ID, name = "sub", url = "https://example.com/sub", referenceServerId = reference.id)))
 
-        val vm = ServersViewModel(repo, subs, FakeCheckRepo(), fake, FakeSettingsAccess(), noOpController(), CheckRunner(fake) { 0L }, markers)
+        val vm = ServersViewModel(repo, subs, FakeCheckRepo(), fake, FakeSettingsAccess(), noOpController(), CheckRunner(fake) { 0L }, markers, FakeServerCheckStatsRepo())
         vm.runPlan(SUB_ID)
         advanceUntilIdle()
 
@@ -190,7 +191,7 @@ class ServersViewModelTest {
         val repo = FakeServerRepo(listOf(server(1, "srv1")))
         val settings = FakeSettingsAccess(MutableStateFlow(ServerSorting.spell(ServerSort.Latency)))
         val fake = FakeCoreApi()
-        val vm = ServersViewModel(repo, FakeSubscriptionRepo(), FakeCheckRepo(), fake, settings, noOpController(), CheckRunner(fake) { 0L }, FakeMarkerRepo())
+        val vm = ServersViewModel(repo, FakeSubscriptionRepo(), FakeCheckRepo(), fake, settings, noOpController(), CheckRunner(fake) { 0L }, FakeMarkerRepo(), FakeServerCheckStatsRepo())
         advanceUntilIdle()
 
         assertEquals(ServerSort.Latency, vm.sort.value)
@@ -205,7 +206,7 @@ class ServersViewModelTest {
         }
         val settings = FakeSettingsAccess(late)
         val fake = FakeCoreApi()
-        val vm = ServersViewModel(repo, FakeSubscriptionRepo(), FakeCheckRepo(), fake, settings, noOpController(), CheckRunner(fake) { 0L }, FakeMarkerRepo())
+        val vm = ServersViewModel(repo, FakeSubscriptionRepo(), FakeCheckRepo(), fake, settings, noOpController(), CheckRunner(fake) { 0L }, FakeMarkerRepo(), FakeServerCheckStatsRepo())
 
         // Let the stored read start and park on its delay, so the choice below genuinely races it.
         runCurrent()
@@ -231,7 +232,7 @@ class ServersViewModelTest {
         fake.speed[IdentityKey.of(reference.spec)] = SpeedResult(dlBps = 70_000_000, ulBps = 10_000_000)
         fake.latency[IdentityKey.of(target.spec)] = 40
         val markers = FakeMarkerRepo()
-        val vm = ServersViewModel(repo, subs, FakeCheckRepo(), fake, FakeSettingsAccess(), noOpController(), CheckRunner(fake) { 0L }, markers)
+        val vm = ServersViewModel(repo, subs, FakeCheckRepo(), fake, FakeSettingsAccess(), noOpController(), CheckRunner(fake) { 0L }, markers, FakeServerCheckStatsRepo())
 
         // One-shot read only — nothing is collecting `subscriptionsList`.
         assertEquals(reference.id, vm.referenceServer(SUB_ID).first()?.id)
@@ -252,13 +253,210 @@ class ServersViewModelTest {
             ),
         )
         val fake = FakeCoreApi()
-        val vm = ServersViewModel(repo, subs, FakeCheckRepo(), fake, FakeSettingsAccess(), noOpController(), CheckRunner(fake) { 0L }, FakeMarkerRepo())
+        val vm = ServersViewModel(repo, subs, FakeCheckRepo(), fake, FakeSettingsAccess(), noOpController(), CheckRunner(fake) { 0L }, FakeMarkerRepo(), FakeServerCheckStatsRepo())
 
         vm.setReference(SUB_ID, foreign.id)
         advanceUntilIdle()
 
         assertEquals(foreign.id, subs.getById(SUB_ID)!!.referenceServerId)
         assertEquals(foreign.id, vm.referenceServer(SUB_ID).first()?.id)
+    }
+
+    @Test fun autoBlacklistAfterThreeFailuresThenSuccessClearsIt() = runTest(testDispatcher) {
+        val s1 = server(1, "srv1")
+        val repo = FakeServerRepo(listOf(s1))
+        val stats = FakeServerCheckStatsRepo()
+        val fake = FakeCoreApi()
+
+        val vm = ServersViewModel(repo, FakeSubscriptionRepo(), FakeCheckRepo(), fake, FakeSettingsAccess(), noOpController(), CheckRunner(fake) { 0L }, FakeMarkerRepo(), stats)
+
+        // 1st and 2nd failure — not yet blacklisted (threshold = 3).
+        vm.pingOne(s1.id)
+        advanceUntilIdle()
+        assertEquals(1, stats.getForServer(s1.id)!!.failCount)
+        assertEquals(false, stats.getForServer(s1.id)!!.isBlacklisted)
+
+        vm.pingOne(s1.id)
+        advanceUntilIdle()
+        assertEquals(2, stats.getForServer(s1.id)!!.failCount)
+        assertEquals(false, stats.getForServer(s1.id)!!.isBlacklisted)
+
+        // 3rd failure — blacklisted.
+        vm.pingOne(s1.id)
+        advanceUntilIdle()
+        val stats3 = stats.getForServer(s1.id)!!
+        assertEquals(3, stats3.failCount)
+        assertEquals(true, stats3.isBlacklisted)
+        assertEquals("fail_count_reached_3", stats3.blacklistReason)
+
+        // Success — failCount reset, blacklist cleared, reason cleared.
+        fake.latency[IdentityKey.of(s1.spec)] = 50
+        vm.pingOne(s1.id)
+        advanceUntilIdle()
+        val statsAfter = stats.getForServer(s1.id)!!
+        assertEquals(0, statsAfter.failCount)
+        assertEquals(false, statsAfter.isBlacklisted)
+        assertEquals(null, statsAfter.blacklistReason)
+    }
+
+    @Test fun filterBlacklistedOnlyShowsOnlyBlacklisted() = runTest(testDispatcher) {
+        val clean = server(1, "clean")
+        val dirty = server(2, "dirty")
+        val repo = FakeServerRepo(listOf(clean, dirty))
+        val stats = FakeServerCheckStatsRepo()
+        val fake = FakeCoreApi()
+        val markers = FakeMarkerRepo()
+
+        // Blacklist server 2 manually.
+        stats.state.value = stats.state.value + (
+            2L to ServerCheckStatsEntity(serverId = 2L, checkCount = 3, failCount = 3, lastCheckAt = 100, isBlacklisted = true, blacklistReason = "manual")
+        )
+
+        val vm = ServersViewModel(repo, FakeSubscriptionRepo(), FakeCheckRepo(), fake, FakeSettingsAccess(), noOpController(), CheckRunner(fake) { 0L }, markers, stats)
+
+        vm.setFilter { it.copy(showOnlyBlacklisted = true) }
+        advanceUntilIdle()
+
+        val filtered = vm.serversFor(SUB_ID).first()
+        assertEquals(listOf(2L), filtered.map { it.id })
+    }
+
+    @Test fun filterMinFailCountShowsOnlyServersWithEnoughFailures() = runTest(testDispatcher) {
+        val s1 = server(1, "srv1")
+        val s2 = server(2, "srv2")
+        val repo = FakeServerRepo(listOf(s1, s2))
+        val stats = FakeServerCheckStatsRepo()
+        val fake = FakeCoreApi()
+        val markers = FakeMarkerRepo()
+
+        stats.state.value = stats.state.value + (
+            1L to ServerCheckStatsEntity(serverId = 1L, checkCount = 1, failCount = 1, lastCheckAt = 100, isBlacklisted = false, blacklistReason = null)
+        )
+        stats.state.value = stats.state.value + (
+            2L to ServerCheckStatsEntity(serverId = 2L, checkCount = 5, failCount = 5, lastCheckAt = 200, isBlacklisted = true, blacklistReason = "fail_count_reached_3")
+        )
+
+        val vm = ServersViewModel(repo, FakeSubscriptionRepo(), FakeCheckRepo(), fake, FakeSettingsAccess(), noOpController(), CheckRunner(fake) { 0L }, markers, stats)
+
+        vm.setFilter { it.copy(minFailCount = 3) }
+        advanceUntilIdle()
+
+        val filtered = vm.serversFor(SUB_ID).first()
+        assertEquals(listOf(2L), filtered.map { it.id })
+    }
+
+    @Test fun filterCombinesCriteriaWithAndLogic() = runTest(testDispatcher) {
+        val s1 = server(1, "srv1")
+        val s2 = server(2, "srv2")
+        val repo = FakeServerRepo(listOf(s1, s2))
+        val stats = FakeServerCheckStatsRepo()
+        val fake = FakeCoreApi()
+        val markers = FakeMarkerRepo()
+
+        // s1: blacklisted + 5 failures; s2: not blacklisted + 1 failure
+        stats.state.value = stats.state.value + (
+            1L to ServerCheckStatsEntity(serverId = 1L, checkCount = 5, failCount = 5, lastCheckAt = 100, isBlacklisted = true, blacklistReason = "auto")
+        )
+        stats.state.value = stats.state.value + (
+            2L to ServerCheckStatsEntity(serverId = 2L, checkCount = 1, failCount = 1, lastCheckAt = 200, isBlacklisted = false, blacklistReason = null)
+        )
+
+        val vm = ServersViewModel(repo, FakeSubscriptionRepo(), FakeCheckRepo(), fake, FakeSettingsAccess(), noOpController(), CheckRunner(fake) { 0L }, markers, stats)
+
+        // Both filters enabled: blacklistedOnly AND minFailCount >= 3 → only s1 matches both.
+        vm.setFilter { it.copy(showOnlyBlacklisted = true, minFailCount = 3) }
+        advanceUntilIdle()
+
+        val filtered = vm.serversFor(SUB_ID).first()
+        assertEquals(listOf(1L), filtered.map { it.id })
+    }
+
+    @Test fun clearFiltersRemovesAllFilters() = runTest(testDispatcher) {
+        val s1 = server(1, "srv1")
+        val s2 = server(2, "srv2")
+        val repo = FakeServerRepo(listOf(s1, s2))
+        val stats = FakeServerCheckStatsRepo()
+        val fake = FakeCoreApi()
+        val markers = FakeMarkerRepo()
+
+        val vm = ServersViewModel(repo, FakeSubscriptionRepo(), FakeCheckRepo(), fake, FakeSettingsAccess(), noOpController(), CheckRunner(fake) { 0L }, markers, stats)
+
+        vm.setFilter { it.copy(showOnlyBlacklisted = true) }
+        advanceUntilIdle()
+        assertEquals(true, vm.serverFilter.value.showOnlyBlacklisted)
+
+        vm.clearFilters()
+        advanceUntilIdle()
+        assertEquals(ServerFilter(), vm.serverFilter.value)
+    }
+
+    @Test fun sortByFailCountPutsWorkingServersFirst() = runTest(testDispatcher) {
+        val working = server(1, "working")
+        val failing = server(2, "failing")
+        val repo = FakeServerRepo(listOf(working, failing))
+        val stats = FakeServerCheckStatsRepo()
+        val fake = FakeCoreApi()
+        val markers = FakeMarkerRepo()
+
+        stats.state.value = stats.state.value + (
+            1L to ServerCheckStatsEntity(serverId = 1L, checkCount = 1, failCount = 0, lastCheckAt = 100, isBlacklisted = false, blacklistReason = null)
+        )
+        stats.state.value = stats.state.value + (
+            2L to ServerCheckStatsEntity(serverId = 2L, checkCount = 5, failCount = 5, lastCheckAt = 200, isBlacklisted = true, blacklistReason = "auto")
+        )
+
+        val vm = ServersViewModel(repo, FakeSubscriptionRepo(), FakeCheckRepo(), fake, FakeSettingsAccess(), noOpController(), CheckRunner(fake) { 0L }, markers, stats)
+
+        vm.setSort(ServerSort.FailCount)
+        advanceUntilIdle()
+
+        val sorted = vm.serversFor(SUB_ID).first()
+        assertEquals(listOf(1L, 2L), sorted.map { it.id })
+    }
+
+    @Test fun sortByLastCheckAtPutsRecentlyCheckedFirst() = runTest(testDispatcher) {
+        val old = server(1, "old")
+        val recent = server(2, "recent")
+        val repo = FakeServerRepo(listOf(old, recent))
+        val stats = FakeServerCheckStatsRepo()
+        val fake = FakeCoreApi()
+        val markers = FakeMarkerRepo()
+
+        stats.state.value = stats.state.value + (
+            1L to ServerCheckStatsEntity(serverId = 1L, checkCount = 1, failCount = 0, lastCheckAt = 100, isBlacklisted = false, blacklistReason = null)
+        )
+        stats.state.value = stats.state.value + (
+            2L to ServerCheckStatsEntity(serverId = 2L, checkCount = 1, failCount = 0, lastCheckAt = 999999, isBlacklisted = false, blacklistReason = null)
+        )
+
+        val vm = ServersViewModel(repo, FakeSubscriptionRepo(), FakeCheckRepo(), fake, FakeSettingsAccess(), noOpController(), CheckRunner(fake) { 0L }, markers, stats)
+
+        vm.setSort(ServerSort.LastCheckAt)
+        advanceUntilIdle()
+
+        val sorted = vm.serversFor(SUB_ID).first()
+        assertEquals(listOf(2L, 1L), sorted.map { it.id })
+    }
+
+    @Test fun unblacklistRemovesBlacklistFlag() = runTest(testDispatcher) {
+        val s1 = server(1, "srv1")
+        val repo = FakeServerRepo(listOf(s1))
+        val stats = FakeServerCheckStatsRepo()
+        val fake = FakeCoreApi()
+        val markers = FakeMarkerRepo()
+
+        stats.state.value = stats.state.value + (
+            1L to ServerCheckStatsEntity(serverId = 1L, checkCount = 3, failCount = 3, lastCheckAt = 100, isBlacklisted = true, blacklistReason = "fail_count_reached_3")
+        )
+
+        val vm = ServersViewModel(repo, FakeSubscriptionRepo(), FakeCheckRepo(), fake, FakeSettingsAccess(), noOpController(), CheckRunner(fake) { 0L }, markers, stats)
+
+        vm.unblacklist(s1.id)
+        advanceUntilIdle()
+
+        val after = stats.getForServer(s1.id)!!
+        assertEquals(false, after.isBlacklisted)
+        assertEquals(null, after.blacklistReason)
     }
 
     private fun server(id: Long, address: String) = ServerEntity(
@@ -416,4 +614,58 @@ private class FakeSettingsAccess(
     override suspend fun setManualReferenceServerId(id: Long?) {}
     override suspend fun setServerSort(sort: String) { savedSort = sort }
     override suspend fun installHwid(): String = "0011223344556677"
+}
+
+/** In-memory check-stats repo for tests. */
+private class FakeServerCheckStatsRepo : ServerCheckStatsRepo {
+    private val state = MutableStateFlow<Map<Long, ServerCheckStatsEntity>>(emptyMap())
+
+    override suspend fun getForServer(serverId: Long): ServerCheckStatsEntity? =
+        state.value[serverId]
+
+    override fun observeForServer(serverId: Long): Flow<ServerCheckStatsEntity?> =
+        state.map { it[serverId] }
+
+    override fun observeBlacklisted(): Flow<List<ServerCheckStatsEntity>> =
+        state.map { it.values.filter { it.isBlacklisted }.toList() }
+
+    override fun observeWithFailCountAtLeast(threshold: Int): Flow<List<ServerCheckStatsEntity>> =
+        state.map { it.values.filter { it.failCount >= threshold }.toList() }
+
+    override fun observeAll(): Flow<List<ServerCheckStatsEntity>> =
+        state.map { it.values.toList() }
+
+    override suspend fun recordCheck(
+        serverId: Long,
+        passed: Boolean,
+        now: Long,
+        failThreshold: Int,
+    ) {
+        val existing = state.value[serverId]
+        val nextCheckCount = (existing?.checkCount ?: 0) + 1
+        val nextFailCount = if (passed) 0 else (existing?.failCount ?: 0) + 1
+        val nextBlacklisted = nextFailCount >= failThreshold
+        state.value = state.value + (serverId to ServerCheckStatsEntity(
+            serverId = serverId,
+            checkCount = nextCheckCount,
+            failCount = nextFailCount,
+            lastCheckAt = now,
+            isBlacklisted = nextBlacklisted,
+            blacklistReason = when {
+                passed -> null
+                !passed && nextBlacklisted -> "fail_count_reached_$failThreshold"
+                else -> existing?.blacklistReason
+            },
+        ))
+    }
+
+    override suspend fun unblacklist(serverId: Long) {
+        state.value[serverId]?.let { existing ->
+            state.value = state.value + (serverId to existing.copy(isBlacklisted = false, blacklistReason = null))
+        }
+    }
+
+    override suspend fun resetStats(serverId: Long) {
+        state.value = state.value - serverId
+    }
 }

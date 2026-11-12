@@ -50,7 +50,7 @@ class PhantomRuntime private constructor(context: Context) {
     private val app = context.applicationContext
 
     val database: PhantomDatabase = Room.databaseBuilder(app, PhantomDatabase::class.java, DATABASE_NAME)
-        .addMigrations(PhantomDatabase.MIGRATION_1_2)
+        .addMigrations(PhantomDatabase.MIGRATION_1_2, PhantomDatabase.MIGRATION_2_3)
         .build()
     val settings = SettingsStore(app)
     val servers: ServerRepo = RoomServerRepo(database.servers())
