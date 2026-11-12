@@ -1,0 +1,1 @@
+hy2://pass@a.example.com:443?sni=a.example.com&obfs=salamander&obfs-password=x#Name

@@ -1,0 +1,1 @@
+vless://00000000-0000-0000-0000-000000000003@a.example.com:443?type=xhttp&security=reality&sni=a.example.com&fp=chrome&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=0123abcd&path=%2Fup&mode=auto#Name

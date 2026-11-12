@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vpn_session">PHANTOM</string>
+    <string name="vpn_channel">VPN</string>
+    <string name="vpn_starting">Подключение…</string>
+    <string name="vpn_running_manual">Ручной выбор</string>
+    <string name="vpn_running_auto">Авторежим «%1$s»</string>
+    <string name="vpn_server_unknown">Сервер</string>
+    <string name="vpn_traffic">↑ %1$s  ↓ %2$s</string>
+    <string name="vpn_failed">Не удалось подключиться</string>
+    <string name="vpn_action_stop">Стоп</string>
+    <string name="vpn_action_next">Следующий сервер</string>
+    <string name="vpn_no_selection">Сервер не выбран</string>
+    <string name="auto_title">Авторежим</string>
+    <string name="auto_none_start">Авторежим «%1$s»: ни один сервер не прошёл отбор — причины на экране режима</string>
+    <string name="auto_none_running">Ни один сервер не прошёл отбор — текущий сервер оставлен</string>
+    <string name="auto_check_deleted">Авторежим «%1$s»: обязательная проверка удалена — режим не выбирает серверы</string>
+    <string name="auto_check_broken">Проверка «%1$s» не выносит вердиктов — вероятно, протухла сессия (обновите cookie)</string>
+    <string name="auto_check_recovered">Проверка «%1$s» снова работает</string>
+    <string name="auto_mode_missing">Авторежим не найден</string>
+    <string name="watchdog_title">Проверка сервера</string>
+    <string name="watchdog_failed">Сервер не проходит проверку %1$s</string>
+    <string name="vpn_speed_b">%1$d Б/с</string>
+    <string name="vpn_speed_kb">%1$.1f КБ/с</string>
+    <string name="vpn_speed_mb">%1$.1f МБ/с</string>
+    <string name="tile_label">PHANTOM</string>
+</resources>

@@ -1,0 +1,35 @@
+<RCC>
+    <qresource prefix="/">
+        <file>qss/phantom.css</file>
+        <file>qss/phantom/arrow_down.png</file>
+        <file>qss/phantom/arrow_down@2x.png</file>
+        <file>qss/phantom/arrow_down_active.png</file>
+        <file>qss/phantom/arrow_down_active@2x.png</file>
+        <file>qss/phantom/arrow_down_disabled.png</file>
+        <file>qss/phantom/arrow_down_disabled@2x.png</file>
+        <file>qss/phantom/arrow_left.png</file>
+        <file>qss/phantom/arrow_left@2x.png</file>
+        <file>qss/phantom/arrow_left_active.png</file>
+        <file>qss/phantom/arrow_left_active@2x.png</file>
+        <file>qss/phantom/arrow_left_disabled.png</file>
+        <file>qss/phantom/arrow_left_disabled@2x.png</file>
+        <file>qss/phantom/arrow_right.png</file>
+        <file>qss/phantom/arrow_right@2x.png</file>
+        <file>qss/phantom/arrow_right_active.png</file>
+        <file>qss/phantom/arrow_right_active@2x.png</file>
+        <file>qss/phantom/arrow_right_disabled.png</file>
+        <file>qss/phantom/arrow_right_disabled@2x.png</file>
+        <file>qss/phantom/arrow_up.png</file>
+        <file>qss/phantom/arrow_up@2x.png</file>
+        <file>qss/phantom/arrow_up_active.png</file>
+        <file>qss/phantom/arrow_up_active@2x.png</file>
+        <file>qss/phantom/arrow_up_disabled.png</file>
+        <file>qss/phantom/arrow_up_disabled@2x.png</file>
+        <file>qss/phantom/check.png</file>
+        <file>qss/phantom/check@2x.png</file>
+        <file>qss/phantom/check_disabled.png</file>
+        <file>qss/phantom/check_disabled@2x.png</file>
+        <file>qss/phantom/dash.png</file>
+        <file>qss/phantom/dash@2x.png</file>
+    </qresource>
+</RCC>

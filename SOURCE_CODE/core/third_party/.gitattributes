@@ -1,0 +1,5 @@
+# The vendored sing-box fork is stored and checked out byte for byte. Go tolerates
+# CRLF, but common/certificate embeds its *.pem files with //go:embed and the tree
+# has to keep matching the module zip it was copied from, so no end-of-line
+# conversion here - the repository is otherwise checked out with core.autocrlf.
+* -text

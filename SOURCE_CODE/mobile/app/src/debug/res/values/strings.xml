@@ -1,0 +1,49 @@
+<resources>
+    <!-- app.phantom.mobile.ui.theme.ThemeGallery — витрина компонентов темы, только debug -->
+    <string name="gallery_section_colors">Палитра</string>
+    <string name="gallery_section_typography">Типографика</string>
+    <string name="gallery_typography_headline">Подключено</string>
+    <string name="gallery_typography_title">Заголовок карточки</string>
+    <string name="gallery_typography_body">Основной текст интерфейса читается с первого взгляда.</string>
+    <string name="gallery_typography_caption">Пояснение под полем или пунктом списка</string>
+    <string name="gallery_section_buttons">Кнопки</string>
+    <string name="gallery_section_cards">Карточки</string>
+    <string name="gallery_section_list">Списки</string>
+    <string name="gallery_section_fields">Поля ввода</string>
+    <string name="gallery_section_choice">Выбор</string>
+    <string name="gallery_section_badges">Метки</string>
+    <string name="gallery_section_banners">Подсказки</string>
+    <string name="gallery_section_connect">Кнопка подключения</string>
+    <string name="gallery_section_sheet">Нижний лист</string>
+    <string name="gallery_section_empty">Пустое состояние</string>
+
+    <string name="gallery_button_primary">Сохранить</string>
+    <string name="gallery_button_tonal">Запустить</string>
+    <string name="gallery_button_outlined">Проверить</string>
+    <string name="gallery_button_text">Подробнее</string>
+    <string name="gallery_button_danger">Удалить</string>
+    <string name="gallery_button_disabled">Недоступно</string>
+
+    <string name="gallery_card_short_name">NL-03 · reality · 84 мс</string>
+
+    <string name="gallery_list_title">Подписки</string>
+    <string name="gallery_list_subtitle">Ссылки от провайдера, из которых загружаются серверы</string>
+    <string name="gallery_list_switch">IPv6 в туннеле</string>
+    <string name="gallery_list_check">Моя подписка</string>
+
+    <string name="gallery_field_label">Название</string>
+    <string name="gallery_field_placeholder">Например, «Дом»</string>
+    <string name="gallery_field_hint">Подсказка под полем</string>
+    <string name="gallery_field_secret_label">SAPISID</string>
+    <string name="gallery_field_error">Недопустимое значение</string>
+
+    <string name="gallery_banner_text">Плашка с пояснением прямо в потоке экрана.</string>
+
+    <string name="gallery_sheet_open">Открыть лист</string>
+    <string name="gallery_sheet_title">Действия с сервером</string>
+    <string name="gallery_sheet_body">Лист выезжает снизу, закрывается свайпом.</string>
+    <string name="gallery_sheet_close">Закрыть</string>
+
+    <string name="gallery_empty_title">Серверов пока нет</string>
+    <string name="gallery_empty_text">Добавьте подписку — серверы загрузятся автоматически.</string>
+</resources>

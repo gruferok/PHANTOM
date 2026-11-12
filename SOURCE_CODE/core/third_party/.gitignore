@@ -1,0 +1,11 @@
+# The vendored sing-box fork under sing-box/ is tracked whole: see
+# sing-box/PHANTOM-FORK.md. core/.gitignore drops *.json, *.pem and friends and
+# the repository root drops build/, and the fork has all of them - it embeds
+# common/certificate/*.pem with //go:embed, so a clone missing those does not
+# even compile. A .gitignore deeper in the tree wins, so these negations put the
+# fork back.
+!*.json
+!*.pem
+!*.dat
+!*.log
+!build/

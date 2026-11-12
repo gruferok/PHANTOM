@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>EditChain</class>
+ <widget class="QWidget" name="EditChain">
+  <property name="geometry">
+   <rect>
+    <x>0</x>
+    <y>0</y>
+    <width>400</width>
+    <height>400</height>
+   </rect>
+  </property>
+  <property name="windowTitle">
+   <string notr="true">EditChain</string>
+  </property>
+  <layout class="QVBoxLayout" name="verticalLayout">
+   <item>
+    <widget class="QLabel" name="label">
+     <property name="text">
+      <string>Traffic flows from the top of the list to the bottom: the top entry is the first hop from this PC, the bottom entry is the exit server that reaches the destination</string>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <widget class="QListWidget" name="listWidget">
+     <property name="minimumSize">
+      <size>
+       <width>0</width>
+       <height>300</height>
+      </size>
+     </property>
+     <property name="contextMenuPolicy">
+      <enum>Qt::ActionsContextMenu</enum>
+     </property>
+     <property name="dragDropMode">
+      <enum>QAbstractItemView::InternalMove</enum>
+     </property>
+     <property name="defaultDropAction">
+      <enum>Qt::MoveAction</enum>
+     </property>
+     <property name="movement">
+      <enum>QListView::Free</enum>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <widget class="QPushButton" name="select_profile">
+     <property name="text">
+      <string>Add hop</string>
+     </property>
+     <property name="toolTip">
+      <string>Pick a server in the main window and add it to the end of the list, i.e. as the exit server. The &quot;+&quot; on a row inserts below that row instead.</string>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <layout class="QHBoxLayout" name="checkRow">
+     <item>
+      <widget class="QPushButton" name="check_connection">
+       <property name="text">
+        <string>Check</string>
+       </property>
+       <property name="toolTip">
+        <string>Build this chain exactly as it is listed and make one request through it. Nothing is saved: the answer says whether the chain as assembled works, and how fast it answered.</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="auto_pick">
+       <property name="text">
+        <string>Auto-pick</string>
+       </property>
+       <property name="toolTip">
+        <string>Fill the selected row (or add the exit hop when no row is selected) with a server from a group of your choice. Servers the tests already measured are tried first, a hop is never repeated, and each candidate is checked by one request through the whole chain — the group itself is not tested again.</string>
+       </property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <widget class="QLabel" name="check_status">
+     <property name="text">
+      <string/>
+     </property>
+     <property name="wordWrap">
+      <bool>true</bool>
+     </property>
+    </widget>
+   </item>
+  </layout>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>

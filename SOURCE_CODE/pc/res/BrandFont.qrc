@@ -1,0 +1,6 @@
+<RCC>
+    <qresource prefix="/font">
+        <file alias="IBMPlexMono-Regular">font/IBMPlexMono-Regular.ttf</file>
+        <file alias="IBMPlexMono-Medium">font/IBMPlexMono-Medium.ttf</file>
+    </qresource>
+</RCC>
