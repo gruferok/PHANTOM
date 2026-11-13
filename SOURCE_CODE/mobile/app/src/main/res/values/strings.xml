@@ -132,6 +132,10 @@
     <string name="servers_menu_check">Проверить доступность сервиса</string>
     <string name="servers_menu_check_none">Сначала создайте проверку в разделе «Ещё»</string>
     <string name="servers_menu_copy_link">Скопировать ссылку</string>
+    <string name="servers_menu_unblacklist">Снять с ЧС</string>
+    <string name="servers_menu_unblacklist_done">Снято с ЧС</string>
+    <string name="servers_menu_reset_stats">Сбросить статистику</string>
+    <string name="servers_menu_reset_stats_done">Статистика сброшена</string>
     <string name="servers_check_picker_title">Какой проверкой?</string>
     <string name="servers_msg_selected">Сервер выбран</string>
     <string name="servers_msg_pinging">Измеряем пинг…</string>
@@ -162,6 +166,16 @@
     <string name="servers_filter_min_speed">Мин. скорость %d</string>
     <string name="servers_filter_min_failures">Неудач ≥ %d</string>
     <string name="servers_filter_clear">Сбросить фильтры</string>
+    <string name="servers_filter_min_speed_off">Выкл</string>
+    <string name="servers_filter_min_speed_1mbit">≥ 1 Мбит/с</string>
+    <string name="servers_filter_min_speed_5mbit">≥ 5 Мбит/с</string>
+    <string name="servers_filter_min_speed_10mbit">≥ 10 Мбит/с</string>
+    <string name="servers_filter_min_speed_50mbit">≥ 50 Мбит/с</string>
+    <string name="servers_filter_min_failures_off">Выкл</string>
+    <string name="servers_filter_min_failures_1">≥ 1</string>
+    <string name="servers_filter_min_failures_2">≥ 2</string>
+    <string name="servers_filter_min_failures_3">≥ 3</string>
+    <string name="servers_filter_min_failures_5">≥ 5</string>
     <string name="servers_blacklisted">ЧС (%d неудач)</string>
     <string name="servers_fail_count">%d неудач</string>
 

@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
@@ -38,7 +40,6 @@ import app.phantom.checks.MarkerSummary
 import app.phantom.checks.ServerSort
 import app.phantom.coreapi.Verdict
 import app.phantom.data.entity.ServerCheckStatsEntity
-import app.phantom.data.entity.FAIL_THRESHOLD_DEFAULT
 import app.phantom.data.entity.ServerEntity
 import app.phantom.data.entity.SubscriptionEntity
 import app.phantom.mobile.ui.servers.ServerFilter
@@ -102,6 +103,8 @@ fun ServersScreen(
     // with anything in `subs`. Only reset when the previously selected id truly disappears
     // (that subscription got deleted) or on the very first load.
     var selectedTab by rememberSaveable { mutableStateOf(TAB_UNINITIALIZED) }
+    var speedMenuOpen by remember { mutableStateOf(false) }
+    var failMenuOpen by remember { mutableStateOf(false) }
     LaunchedEffect(subs) {
         when {
             // Still uninitialized: `subscriptionsList`'s StateFlow starts at emptyList() before
@@ -133,6 +136,8 @@ fun ServersScreen(
     val msgSpeed = stringResource(R.string.servers_msg_speed)
     val msgSpeedAll = stringResource(R.string.servers_msg_speed_all)
     val msgCopied = stringResource(R.string.servers_msg_link_copied)
+    val msgUnblacklisted = stringResource(R.string.servers_menu_unblacklist_done)
+    val msgStatsReset = stringResource(R.string.servers_menu_reset_stats_done)
     val msgPlan = stringResource(R.string.servers_msg_plan)
 
     PhScreen(
@@ -289,6 +294,7 @@ fun ServersScreen(
 
     menuServer?.let { server ->
         val isSelected = server.id == selectedServerId
+        val stats by vm.observeStatsFor(server.id).collectAsStateWithLifecycle(initialValue = null)
         PhSheet(onDismiss = { menuServer = null }, title = server.name, subtitle = server.spec.protocol) {
             SheetOption(
                 text = if (isSelected) stringResource(R.string.servers_menu_selected) else stringResource(R.string.servers_menu_select),
@@ -319,6 +325,20 @@ fun ServersScreen(
                 icon = PhIcons.Copy,
                 onClick = { clipboard.setText(AnnotatedString(server.link)); showMessage(msgCopied); menuServer = null },
             )
+            if (stats?.isBlacklisted == true) {
+                SheetOption(
+                    text = stringResource(R.string.servers_menu_unblacklist),
+                    icon = PhIcons.Close,
+                    onClick = { vm.unblacklist(server.id); showMessage(msgUnblacklisted); menuServer = null },
+                )
+            }
+            if ((stats?.checkCount ?: 0) > 0 || (stats?.failCount ?: 0) > 0 || stats?.isBlacklisted == true) {
+                SheetOption(
+                    text = stringResource(R.string.servers_menu_reset_stats),
+                    icon = PhIcons.FactCheck,
+                    onClick = { vm.resetStats(server.id); showMessage(msgStatsReset); menuServer = null },
+                )
+            }
         }
     }
 
@@ -506,17 +526,25 @@ private fun ServerFilterPanel(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // minSpeedBps chip
+            // minSpeedBps chip с DropdownMenu для выбора порога (единицы: байт/с, как в formatMbit)
             val speedChipChecked = filter.minSpeedBps != null
+            val speedLabel = when (filter.minSpeedBps) {
+                null -> stringResource(R.string.servers_filter_min_speed, 0)
+                125_000L -> stringResource(R.string.servers_filter_min_speed_1mbit)
+                625_000L -> stringResource(R.string.servers_filter_min_speed_5mbit)
+                1_250_000L -> stringResource(R.string.servers_filter_min_speed_10mbit)
+                6_250_000L -> stringResource(R.string.servers_filter_min_speed_50mbit)
+                else -> stringResource(R.string.servers_filter_min_speed, filter.minSpeedBps)
+            }
             FilterChip(
                 checked = speedChipChecked,
                 onCheckedChange = { checked ->
-                    val newMinSpeed = if (checked) 1000L else null // 1 Kb/s default placeholder
-                    onFilterChanged(it.copy(minSpeedBps = newMinSpeed))
+                    speedMenuOpen = checked
+                    if (!checked) onFilterChanged(it.copy(minSpeedBps = null))
                 },
                 label = {
                     Text(
-                        text = stringResource(R.string.servers_filter_min_speed, filter.minSpeedBps ?: 0),
+                        text = if (speedChipChecked) speedLabel else stringResource(R.string.servers_filter_min_speed, 0),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -527,17 +555,71 @@ private fun ServerFilterPanel(
                     selectedLabelColor = PhantomColors.PinkLight,
                 ),
             )
-            // minFailCount chip
+            DropdownMenu(
+                expanded = speedMenuOpen,
+                onDismissRequest = { speedMenuOpen = false },
+                containerColor = PhantomColors.Surface,
+            ) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.servers_filter_min_speed_off)) },
+                    leadingIcon = { Icon(PhIcons.Close, null) },
+                    onClick = {
+                        speedMenuOpen = false
+                        onFilterChanged(it.copy(minSpeedBps = null))
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.servers_filter_min_speed_1mbit)) },
+                    leadingIcon = { Icon(PhIcons.Speed, null) },
+                    onClick = {
+                        speedMenuOpen = false
+                        onFilterChanged(it.copy(minSpeedBps = 125_000L))
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.servers_filter_min_speed_5mbit)) },
+                    leadingIcon = { Icon(PhIcons.Speed, null) },
+                    onClick = {
+                        speedMenuOpen = false
+                        onFilterChanged(it.copy(minSpeedBps = 625_000L))
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.servers_filter_min_speed_10mbit)) },
+                    leadingIcon = { Icon(PhIcons.Speed, null) },
+                    onClick = {
+                        speedMenuOpen = false
+                        onFilterChanged(it.copy(minSpeedBps = 1_250_000L))
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.servers_filter_min_speed_50mbit)) },
+                    leadingIcon = { Icon(PhIcons.Speed, null) },
+                    onClick = {
+                        speedMenuOpen = false
+                        onFilterChanged(it.copy(minSpeedBps = 6_250_000L))
+                    },
+                )
+            }
+            // minFailCount chip с DropdownMenu для выбора порога неудач
             val failChipChecked = filter.minFailCount != null
+            val failLabel = when (filter.minFailCount) {
+                null -> stringResource(R.string.servers_filter_min_failures, 0)
+                1 -> stringResource(R.string.servers_filter_min_failures_1)
+                2 -> stringResource(R.string.servers_filter_min_failures_2)
+                3 -> stringResource(R.string.servers_filter_min_failures_3)
+                5 -> stringResource(R.string.servers_filter_min_failures_5)
+                else -> stringResource(R.string.servers_filter_min_failures, filter.minFailCount)
+            }
             FilterChip(
                 checked = failChipChecked,
                 onCheckedChange = { checked ->
-                    val newMinFail = if (checked) FAIL_THRESHOLD_DEFAULT else null
-                    onFilterChanged(it.copy(minFailCount = newMinFail))
+                    failMenuOpen = checked
+                    if (!checked) onFilterChanged(it.copy(minFailCount = null))
                 },
                 label = {
                     Text(
-                        text = stringResource(R.string.servers_filter_min_failures, filter.minFailCount ?: FAIL_THRESHOLD_DEFAULT),
+                        text = if (failChipChecked) failLabel else stringResource(R.string.servers_filter_min_failures, 0),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -548,6 +630,52 @@ private fun ServerFilterPanel(
                     selectedLabelColor = PhantomColors.PinkLight,
                 ),
             )
+            DropdownMenu(
+                expanded = failMenuOpen,
+                onDismissRequest = { failMenuOpen = false },
+                containerColor = PhantomColors.Surface,
+            ) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.servers_filter_min_failures_off)) },
+                    leadingIcon = { Icon(PhIcons.Close, null) },
+                    onClick = {
+                        failMenuOpen = false
+                        onFilterChanged(it.copy(minFailCount = null))
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.servers_filter_min_failures_1)) },
+                    leadingIcon = { Icon(PhIcons.FactCheck, null) },
+                    onClick = {
+                        failMenuOpen = false
+                        onFilterChanged(it.copy(minFailCount = 1))
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.servers_filter_min_failures_2)) },
+                    leadingIcon = { Icon(PhIcons.FactCheck, null) },
+                    onClick = {
+                        failMenuOpen = false
+                        onFilterChanged(it.copy(minFailCount = 2))
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.servers_filter_min_failures_3)) },
+                    leadingIcon = { Icon(PhIcons.FactCheck, null) },
+                    onClick = {
+                        failMenuOpen = false
+                        onFilterChanged(it.copy(minFailCount = 3))
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.servers_filter_min_failures_5)) },
+                    leadingIcon = { Icon(PhIcons.FactCheck, null) },
+                    onClick = {
+                        failMenuOpen = false
+                        onFilterChanged(it.copy(minFailCount = 5))
+                    },
+                )
+            }
         }
         Spacer(modifier = Modifier.height(8.dp))
         PhButton(

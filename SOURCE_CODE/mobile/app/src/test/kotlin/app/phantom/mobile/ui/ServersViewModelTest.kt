@@ -459,6 +459,51 @@ class ServersViewModelTest {
         assertEquals(null, after.blacklistReason)
     }
 
+    @Test fun wireGuardPingDoesNotRecordCheck() = runTest(testDispatcher) {
+        // WireGuard не поддерживается ConfigGenerator.probeFor — probe == null,
+        // recordCheck вызываться не должен, сервер не улетает в ЧС.
+        val wgSpec = ServerSpec(
+            protocol = "wireguard", name = "wg1", address = "10.0.0.1", port = 51820, core = CoreKind.SINGBOX,
+            uuid = "00000000-0000-0000-0000-000000000002",
+            tls = Tls(security = "tls", sni = "example.com"),
+        )
+        val wgSrv = ServerEntity(
+            id = 1L, subscriptionId = SUB_ID, name = "wg1",
+            link = "wireguard://10.0.0.1", spec = wgSpec,
+            identityKey = IdentityKey.of(wgSpec),
+        )
+        val repo = FakeServerRepo(listOf(wgSrv))
+        val stats = FakeServerCheckStatsRepo()
+        val fake = FakeCoreApi()
+        val markers = FakeMarkerRepo()
+
+        val vm = ServersViewModel(repo, FakeSubscriptionRepo(), FakeCheckRepo(), fake, FakeSettingsAccess(), noOpController(), CheckRunner(fake) { 0L }, markers, stats)
+        vm.pingOne(wgSrv.id)
+        advanceUntilIdle()
+
+        // recordCheck не вызывался — статистики нет вообще.
+        assertEquals(null, stats.getForServer(wgSrv.id))
+    }
+
+    @Test fun resetStatsClearsEverything() = runTest(testDispatcher) {
+        val s1 = server(1, "srv1")
+        val repo = FakeServerRepo(listOf(s1))
+        val stats = FakeServerCheckStatsRepo()
+        val fake = FakeCoreApi()
+        val markers = FakeMarkerRepo()
+
+        stats.state.value = stats.state.value + (
+            1L to ServerCheckStatsEntity(serverId = 1L, checkCount = 5, failCount = 3, lastCheckAt = 100, isBlacklisted = true, blacklistReason = "fail_count_reached_3")
+        )
+
+        val vm = ServersViewModel(repo, FakeSubscriptionRepo(), FakeCheckRepo(), fake, FakeSettingsAccess(), noOpController(), CheckRunner(fake) { 0L }, markers, stats)
+        vm.resetStats(s1.id)
+        advanceUntilIdle()
+
+        // Статистика полностью удалена, ЧС снята.
+        assertEquals(null, stats.getForServer(s1.id))
+    }
+
     private fun server(id: Long, address: String) = ServerEntity(
         id = id,
         subscriptionId = SUB_ID,
