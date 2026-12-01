@@ -114,6 +114,10 @@ namespace Configs {
         int pool_quarantine_hours = 24;
         // Run the pool's test plan as soon as a refresh finishes.
         bool pool_run_plan_after_update = false;
+        // Pool auto-update schedule: daily at HH:mm or every N minutes (0 = off).
+        int pool_auto_update_minutes = 0;
+        QString pool_auto_update_at = "";
+        qint64 pool_auto_update_last = 0;
         // v2: subscription blacklist. Whether "Remove unavailable" also bans what
         // it removes in the subscription it removed it from. Remembered from the
         // confirmation dialog's checkbox, off to begin with: removing a server

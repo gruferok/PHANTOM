@@ -100,7 +100,9 @@ namespace Configs {
         QStringList perCheck;
         // Checks the plan names that no longer exist.
         int missing = 0;
-        for (const int checkID : checkIDs) {
+        for (int checkIdx = 0; checkIdx < checkIDs.size(); ++checkIdx) {
+            const int checkID = checkIDs[checkIdx];
+            const bool isLastCheck = (checkIdx + 1 == checkIDs.size());
             if (surviving.isEmpty()) break;
             while (ctx.pauseRequested && ctx.pauseRequested() && (!ctx.stopRequested || !ctx.stopRequested())) {
                 QThread::msleep(100);
@@ -171,20 +173,31 @@ namespace Configs {
             // still built from the loop below, so the report and the counters are
             // the same whichever timing the plan uses.
             std::function<void(int, const ServiceTestDriver::Outcome&)> immediate;
-            if (ctx.onRejected) {
-                immediate = [onRejected = ctx.onRejected, check, rejectUnreachable](
+            if (ctx.onRejected || ctx.onItemVerdict) {
+                immediate = [onRejected = ctx.onRejected, onItemVerdict = ctx.onItemVerdict,
+                             check, rejectUnreachable, isLastCheck](
                                 const int profileID, const ServiceTestDriver::Outcome& outcome) {
                     if (outcome.verdict == Verdict::RegionBlocked) {
-                        onRejected(profileID, QObject::tr("%1: region not supported").arg(check->name));
+                        const QString reason = QObject::tr("%1: region not supported").arg(check->name);
+                        if (onRejected) onRejected(profileID, reason);
+                        if (onItemVerdict) onItemVerdict(profileID, false, reason);
                         return;
                     }
                     if (rejectUnreachable && outcome.verdict == Verdict::Unreachable) {
-                        onRejected(profileID, QObject::tr("%1: could not be reached").arg(check->name));
+                        const QString reason = QObject::tr("%1: could not be reached").arg(check->name);
+                        if (onRejected) onRejected(profileID, reason);
+                        if (onItemVerdict) onItemVerdict(profileID, false, reason);
+                        return;
+                    }
+                    if (isLastCheck && onItemVerdict &&
+                        decideServiceOutcome(outcome.verdict.toStdString(), rejectUnreachable) ==
+                            ServiceOutcomeDecision::KeepPassed) {
+                        onItemVerdict(profileID, true, {});
                     }
                 };
             }
             const auto outcomes = ServiceTestDriver::Run(surviving, *check, concurrency, ctx.stopRequested,
-                                                         ctx.progress, immediate);
+                                                         ctx.progress, immediate, ctx.pauseRequested);
 
             // Per check, because the stage runs several in sequence and one
             // summed row cannot answer the only question worth asking of it:

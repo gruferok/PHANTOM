@@ -8,6 +8,7 @@
 
 #include "include/global/Configs.hpp"
 #include "include/configs/generate.h"
+#include "include/testing/SchedulePolicy.h"
 #include "include/stats/connections/connectionLister.hpp"
 #include "3rdparty/qv2ray/v2/ui/widgets/speedchart/SpeedWidget.hpp"
 #include "include/database/entities/Profile.h"
@@ -403,6 +404,8 @@ private:
     // On the status row and always visible; enabled exactly while a URL/IP
     // sweep, a pipeline run or a pool refresh is in flight.
     QPushButton *stop_testing_button = nullptr;
+    QPushButton *pause_testing_button = nullptr;
+    Configs::ScheduledTaskQueue scheduled_queue_;
     QMutex mu_starting;
     QMutex mu_stopping;
     QMutex mu_exit;
@@ -524,6 +527,9 @@ private:
     // never while anything else is moving profiles about. Implemented in
     // src/ui/mainWindow/mainwindow_schedule.cpp.
     void check_group_auto_updates();
+    void check_pool_auto_updates();
+    void drain_scheduled_queue();
+    void resume_interrupted_tests();
 
     // v2: subscription blacklist. Bans the given profiles in the group that owns
     // them, if that group is a subscription. Returns how many rows were added;
@@ -548,8 +554,8 @@ private:
     bool pipeline_request_stop();
     static bool pool_request_stop();
 
-    static bool pipeline_request_pause();
-    static bool pipeline_request_resume();
+    bool pipeline_request_pause();
+    bool pipeline_request_resume();
     static bool pool_request_pause();
     static bool pool_request_resume();
 

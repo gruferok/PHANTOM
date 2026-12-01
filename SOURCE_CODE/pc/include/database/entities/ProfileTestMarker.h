@@ -31,6 +31,9 @@ namespace Configs {
         constexpr const char* ReferenceSpeed = "reference_speed";
         constexpr const char* ReferencePreflight = "reference_preflight";
         constexpr const char* ServiceWatchdog = "service_watchdog";
+        // Pseudo-marker ID for overall compliance ranking across all recorded
+        // stage markers, latency, and throughput.
+        constexpr const char* Compliance = "__compliance__";
     }
 
     QString ProfileTestMarkerDisplayName(const QString& stageID);

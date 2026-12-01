@@ -178,6 +178,9 @@ func remapInbounds(config string) (string, []gateAddrPair, error) {
 		}
 		probes = append(probes, probe)
 		moved := probe.Addr().(*net.TCPAddr).Port
+		if moved <= 0 {
+			return "", nil, fmt.Errorf("xray gate: probed invalid port %d on %s", moved, host)
+		}
 		inbound["port"] = moved
 		pairs = append(pairs, gateAddrPair{
 			gate:   net.JoinHostPort(host, strconv.Itoa(int(port))),

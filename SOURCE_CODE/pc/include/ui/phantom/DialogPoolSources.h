@@ -12,6 +12,7 @@ class QListWidget;
 class QPlainTextEdit;
 class QSpinBox;
 class QStackedWidget;
+class QTimeEdit;
 class QWidget;
 
 namespace Configs {
@@ -62,6 +63,9 @@ private:
     QLabel* status_ = nullptr;
     QCheckBox* runPlanAfter_ = nullptr;
     QSpinBox* quarantineHours_ = nullptr;
+    QComboBox* autoUpdateMode_ = nullptr;
+    QSpinBox* autoUpdateMinutes_ = nullptr;
+    QTimeEdit* autoUpdateAt_ = nullptr;
 
     std::shared_ptr<Configs::PoolSource> current_;
     bool refreshRequested_ = false;

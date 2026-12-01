@@ -44,6 +44,7 @@ namespace Configs {
                                        // Fires on the thread that ran the batch; every profile that
                                        // appears in the returned hash appears here exactly once.
                                        const std::function<void(int profileID, const Outcome& outcome)>&
-                                           onResult = {});
+                                           onResult = {},
+                                       const std::function<bool()>& pauseRequested = {});
     };
 } // namespace Configs

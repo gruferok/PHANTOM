@@ -6,6 +6,7 @@
 #include "include/database/RoutesRepo.h"
 #include "include/database/ServiceChecksRepo.h"
 #include "include/database/SubIdentitiesRepo.h"
+#include "include/database/TestCheckpointsRepo.h"
 #include "include/database/TrafficStatsRepo.h"
 
 #include "include/global/Configs.hpp"
@@ -104,5 +105,6 @@ namespace Configs {
         // outlive the profiles on purpose, that being the whole point - so it
         // only needs entity_ids, created before this runs.
         blacklistRepo = std::make_unique<BlacklistRepo>(db);
+        testCheckpointsRepo = std::make_unique<TestCheckpointsRepo>(db);
     }
 }

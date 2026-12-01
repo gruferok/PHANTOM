@@ -1,5 +1,6 @@
 #include "include/ui/utils/ProfilesFilterProxyModel.h"
 #include "include/ui/utils/ProfilesTableModel.h"
+#include "include/testing/MarkerFilter.h"
 
 namespace {
     const QString portPrefix = QStringLiteral("port=");
@@ -69,6 +70,15 @@ bool ProfilesFilterProxyModel::filterAcceptsRow(int sourceRow, const QModelIndex
     }
     if (!m_name.isEmpty() && !key->name.contains(m_name, Qt::CaseInsensitive)) return false;
     if (!m_type.isEmpty() && !key->type.contains(m_type, Qt::CaseInsensitive)) return false;
-    if (!m_country.isEmpty() && !key->country.contains(m_country, Qt::CaseInsensitive)) return false;
+    if (!m_country.isEmpty()) {
+        Configs::MarkerFilterInput input;
+        input.latencyMs = key->latency;
+        input.dlBps = key->dlBps;
+        input.ulBps = key->ulBps;
+        input.country = key->country.toStdString();
+        input.displayTestResult = key->displayTestResult.toStdString();
+        input.markers = key->markers;
+        if (!Configs::MatchesMarkerFilter(input, m_country.toStdString())) return false;
+    }
     return true;
 }

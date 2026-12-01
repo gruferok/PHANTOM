@@ -39,8 +39,14 @@ public:
             emit nameFilterChanged(text);
         });
 
-        test_filter = new QLineEdit(this->viewport()); 
-        test_filter->setPlaceholderText(tr("Filter by country..."));
+        test_filter = new QLineEdit(this->viewport());
+        test_filter->setPlaceholderText(tr("pass, latency<250, dl>=5, stage:pass, DE..."));
+        test_filter->setToolTip(tr(
+            "Filter by test criteria and DB markers:\n"
+            "• pass / fail / allpass / untested\n"
+            "• latency<250, ping<=150, dl>=10, ul>=2\n"
+            "• markers>=2, direct_ping:pass, service_check:fail\n"
+            "• Country code or marker text (AND across space/comma tokens)"));
         test_filter->setClearButtonEnabled(true);
         connect(test_filter, &QLineEdit::textChanged, [this](const QString &text) {
             emit testFilterChanged(text);

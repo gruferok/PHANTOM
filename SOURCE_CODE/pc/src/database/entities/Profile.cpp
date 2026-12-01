@@ -65,11 +65,15 @@ namespace Configs
 
     QString Profile::DisplayTestMarkers() const {
         const auto markers = TestMarkers();
+        if (markers.isEmpty()) return {};
         auto stages = markers.keys();
         std::sort(stages.begin(), stages.end());
+        int passedCount = 0;
         QStringList parts;
+        parts.reserve(stages.size());
         for (const auto& stage : stages) {
             const auto& marker = markers[stage];
+            if (marker.passed) ++passedCount;
             QString part = QString(marker.passed ? QStringLiteral("✓ ") : QStringLiteral("✗ ")) +
                            ProfileTestMarkerDisplayName(stage);
             if (marker.latency_ms >= 0) part += QStringLiteral(" %1 ms").arg(marker.latency_ms);
@@ -77,7 +81,7 @@ namespace Configs
             if (marker.ul_bps >= 0) part += QStringLiteral(" ↑%1/s").arg(ReadableSize(marker.ul_bps));
             parts.append(part);
         }
-        return parts.join(QStringLiteral(" · "));
+        return QStringLiteral("[%1/%2] %3").arg(passedCount).arg(stages.size()).arg(parts.join(QStringLiteral(" · ")));
     }
 
     void Profile::SetLatency(int ms) {

@@ -2,6 +2,7 @@
 
 #include "include/database/ProfilesRepo.h"
 #include "include/global/Configs.hpp"
+#include "include/testing/MarkerFilter.h"
 
 #include <mutex>
 
@@ -45,6 +46,42 @@ namespace Configs
                 QHash<int, std::shared_ptr<Profile>> byID;
                 for (const auto& profile : allProfs) {
                     if (profile != nullptr) byID.insert(profile->id, profile);
+                }
+                if (sortAction.marker_id == QLatin1String(TestMarkerIDs::Compliance)) {
+                    auto buildSnapshots = [](const std::shared_ptr<Profile>& p) {
+                        std::vector<MarkerSnapshot> out;
+                        if (p == nullptr) return out;
+                        const auto markers = p->TestMarkers();
+                        out.reserve(static_cast<std::size_t>(markers.size()));
+                        for (auto it = markers.constBegin(); it != markers.constEnd(); ++it) {
+                            MarkerSnapshot snap;
+                            snap.stageId = it.key().toStdString();
+                            snap.displayName = ProfileTestMarkerDisplayName(it.key()).toStdString();
+                            snap.passed = it.value().passed;
+                            snap.reason = it.value().reason.toStdString();
+                            out.push_back(std::move(snap));
+                        }
+                        return out;
+                    };
+                    QHash<int, std::vector<MarkerSnapshot>> snapshotsByID;
+                    snapshotsByID.reserve(byID.size());
+                    for (auto it = byID.constBegin(); it != byID.constEnd(); ++it) {
+                        snapshotsByID.insert(it.key(), buildSnapshots(it.value()));
+                    }
+                    const std::vector<MarkerSnapshot> emptyMarkers;
+                    std::ranges::stable_sort(profiles, [&](const int a, const int b) {
+                        const auto profA = byID.value(a);
+                        const auto profB = byID.value(b);
+                        const auto itA = snapshotsByID.constFind(a);
+                        const auto itB = snapshotsByID.constFind(b);
+                        const auto& markersA = itA != snapshotsByID.constEnd() ? itA.value() : emptyMarkers;
+                        const auto& markersB = itB != snapshotsByID.constEnd() ? itB.value() : emptyMarkers;
+                        return CompareCompliance(
+                                   profA ? profA->latency : 0, profA ? profA->dl_bps : 0, markersA,
+                                   profB ? profB->latency : 0, profB ? profB->dl_bps : 0, markersB,
+                                   sortAction.descending) < 0;
+                    });
+                    break;
                 }
                 std::ranges::stable_sort(profiles, [&](const int a, const int b) {
                     const auto profA = byID.value(a);

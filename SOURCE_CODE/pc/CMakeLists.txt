@@ -526,6 +526,16 @@ set(PROJECT_SOURCES
         src/configs/sub/warp.cpp
         include/global/Common.h
         src/global/Common.cpp
+        include/global/PortAllocator.h
+        src/global/PortAllocator.cpp
+        include/testing/MarkerFilter.h
+        src/testing/MarkerFilter.cpp
+        include/testing/SchedulePolicy.h
+        src/testing/SchedulePolicy.cpp
+        include/testing/pipeline/TestCheckpoint.h
+        src/testing/pipeline/TestCheckpoint.cpp
+        include/database/TestCheckpointsRepo.h
+        src/database/TestCheckpointsRepo.cpp
 )
 
 if (NOT APPLE AND Qt6_VERSION VERSION_GREATER_EQUAL 6.9.0)

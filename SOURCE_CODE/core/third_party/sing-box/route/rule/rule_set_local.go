@@ -82,7 +82,10 @@ func (s *LocalRuleSet) Name() string {
 }
 
 func (s *LocalRuleSet) String() string {
-	return strings.Join(F.MapToString(s.rules), " ")
+	s.access.RLock()
+	rules := s.rules
+	s.access.RUnlock()
+	return strings.Join(F.MapToString(rules), " ")
 }
 
 func (s *LocalRuleSet) StartContext(ctx context.Context, startContext *adapter.HTTPStartContext) error {
@@ -176,9 +179,9 @@ func (s *LocalRuleSet) DecRef() {
 }
 
 func (s *LocalRuleSet) Cleanup() {
-	if s.refs.Load() == 0 {
-		s.rules = nil
-	}
+	// Keep parsed rules in memory even when refs temporarily drop to 0 (e.g.
+	// during ReplaceRules hot-swaps or on-demand rule transitions), otherwise a
+	// periodic cleanup wipes live rule-sets out from under subsequent matches.
 }
 
 func (s *LocalRuleSet) RegisterCallback(callback adapter.RuleSetUpdateCallback) *list.Element[adapter.RuleSetUpdateCallback] {
@@ -194,14 +197,22 @@ func (s *LocalRuleSet) UnregisterCallback(element *list.Element[adapter.RuleSetU
 }
 
 func (s *LocalRuleSet) Close() error {
+	s.access.Lock()
 	s.rules = nil
+	s.access.Unlock()
 	return common.Close(common.PtrOrNil(s.watcher))
 }
 
 func (s *LocalRuleSet) Match(metadata *adapter.InboundContext) bool {
-	return matchAnyHeadlessRule(s.rules, metadata)
+	s.access.RLock()
+	rules := s.rules
+	s.access.RUnlock()
+	return matchAnyHeadlessRule(rules, metadata)
 }
 
 func (s *LocalRuleSet) mergeableRule() *DefaultHeadlessRule {
-	return mergeableRuleIn(s.rules)
+	s.access.RLock()
+	rules := s.rules
+	s.access.RUnlock()
+	return mergeableRuleIn(rules)
 }

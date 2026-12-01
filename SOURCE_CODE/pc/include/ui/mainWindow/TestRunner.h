@@ -7,6 +7,7 @@
 #include <QPair>
 #include <QString>
 #include <QStringList>
+#include <QWaitCondition>
 
 #include <atomic>
 #include <functional>
@@ -41,6 +42,8 @@ public:
         // runSpeedTests can be a wrapper over this one rather than a second copy
         // of the same sweep.
         bool testCurrent = false;
+        int checkpointGroupId = -1;
+        bool resumeCheckpoint = false;
     };
 
     // `onFinished` fires on every exit path, so a caller may block on it.
@@ -52,7 +55,8 @@ public:
     // two into one call. It fires on whichever thread applied the result - a poller
     // thread or a probe worker - so a consumer still has to be thread-safe.
     void runUrlTests(const QList<int>& profileIDs, const std::function<void()>& onFinished = {},
-                     const std::function<void(int profileID)>& onResult = {});
+                     const std::function<void(int profileID)>& onResult = {},
+                     int checkpointGroupId = -1, bool resumeCheckpoint = false);
 
     void runIpTests(const QList<int>& profileIDs);
 
@@ -82,6 +86,12 @@ public:
 
     void stop();
 
+    bool requestPause();
+
+    bool requestResume();
+
+    bool isPaused() const { return pauseRequested_.load(); }
+
     bool isRunning();
 
     // A profile stop has to cancel the test before tearing the instance down.
@@ -105,7 +115,10 @@ private:
 
     void runLatencyGroup(LatencyKind kind, const QList<int>& requestedIDs,
                          const std::function<void()>& onFinished,
-                         const std::function<void(int profileID)>& onResult = {});
+                         const std::function<void(int profileID)>& onResult = {},
+                         int checkpointGroupId = -1, bool resumeCheckpoint = false);
+
+    void waitIfPaused();
 
     void runUrlProbe(const Target& target, const std::function<void(int profileID)>& onResult);
 
@@ -139,6 +152,9 @@ private:
     // A poll thread is not joined, so a late tick must not drain the next sweep.
     std::atomic<quint64> sessionGen_ = 0;
     std::atomic<bool> stopRequested_ = false;
+    std::atomic<bool> pauseRequested_ = false;
+    QMutex pauseMu_;
+    QWaitCondition pauseCond_;
     std::atomic<bool> testingCurrent_ = false;
     // The dialog's busy latch, separate from session_: session_ says "the core is
     // busy", this says "a chain probe is what is using it".

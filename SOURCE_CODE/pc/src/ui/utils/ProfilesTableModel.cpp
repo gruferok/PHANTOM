@@ -132,11 +132,22 @@ QVariant ProfilesTableModel::data(const QModelIndex &index, int role) const {
             auto stages = markers.keys();
             std::sort(stages.begin(), stages.end());
             QStringList lines;
+            if (profile->latency > 0 || profile->dl_bps > 0 || profile->ul_bps > 0) {
+                QString summary = profile->latency > 0
+                                      ? tr("Latency: %1 ms").arg(profile->latency)
+                                      : tr("Latency: —");
+                if (profile->dl_bps > 0) summary += QStringLiteral(" · ↓%1/s").arg(ReadableSize(profile->dl_bps));
+                if (profile->ul_bps > 0) summary += QStringLiteral(" · ↑%1/s").arg(ReadableSize(profile->ul_bps));
+                lines.append(summary);
+            }
             for (const auto& stage : stages) {
                 const auto& marker = markers[stage];
                 QString line = QStringLiteral("%1 %2")
                                    .arg(marker.passed ? QStringLiteral("✓") : QStringLiteral("✗"),
                                         Configs::ProfileTestMarkerDisplayName(stage));
+                if (marker.latency_ms >= 0) line += QStringLiteral(" (%1 ms)").arg(marker.latency_ms);
+                if (marker.dl_bps >= 0) line += QStringLiteral(" ↓%1/s").arg(ReadableSize(marker.dl_bps));
+                if (marker.ul_bps >= 0) line += QStringLiteral(" ↑%1/s").arg(ReadableSize(marker.ul_bps));
                 if (!marker.reason.isEmpty()) line += QStringLiteral(" — %1").arg(marker.reason);
                 if (marker.measured_at > 0) {
                     line += QStringLiteral("\n%1")
@@ -237,6 +248,20 @@ namespace {
         ProfilesTableModel::FilterKey key;
         key.type = profile->type;
         key.country = profile->test_country;
+        key.displayTestResult = profile->DisplayTestResult();
+        key.latency = profile->latency;
+        key.dlBps = profile->dl_bps;
+        key.ulBps = profile->ul_bps;
+        const auto markers = profile->TestMarkers();
+        key.markers.reserve(static_cast<std::size_t>(markers.size()));
+        for (auto it = markers.constBegin(); it != markers.constEnd(); ++it) {
+            Configs::MarkerSnapshot snap;
+            snap.stageId = it.key().toStdString();
+            snap.displayName = Configs::ProfileTestMarkerDisplayName(it.key()).toStdString();
+            snap.passed = it.value().passed;
+            snap.reason = it.value().reason.toStdString();
+            key.markers.push_back(std::move(snap));
+        }
         if (profile->outbound) {
             key.address = profile->outbound->server;
             key.name = profile->outbound->name;

@@ -161,10 +161,11 @@ namespace Configs {
 
         const auto progress = ctx.progress;
         const auto onRejected = ctx.onRejected;
+        const auto onItemVerdict = ctx.onItemVerdict;
         QSemaphore finished;
         ctx.testRunner->runSpeedTests(
             candidates, opts, [&finished] { finished.release(); },
-            [sweep, progress, onRejected, verdictFor, total](const int profileID) {
+            [sweep, progress, onRejected, onItemVerdict, verdictFor, total](const int profileID) {
                 int reported = 0;
                 {
                     QMutexLocker lock(&sweep->mutex);
@@ -173,9 +174,13 @@ namespace Configs {
                     reported = ++sweep->done;
                 }
                 if (progress) progress(reported, total);
-                if (!onRejected) return;
-                if (const auto reason = verdictFor(profileID); !reason.isEmpty()) {
-                    onRejected(profileID, reason);
+                if (!onRejected && !onItemVerdict) return;
+                const auto reason = verdictFor(profileID);
+                if (reason.isEmpty()) {
+                    if (onItemVerdict) onItemVerdict(profileID, true, {});
+                } else {
+                    if (onRejected) onRejected(profileID, reason);
+                    if (onItemVerdict) onItemVerdict(profileID, false, reason);
                 }
             });
         // The sweep runs on threads of its own; waiting here is what keeps the

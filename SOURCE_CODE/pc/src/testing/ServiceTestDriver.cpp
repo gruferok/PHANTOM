@@ -9,6 +9,8 @@
 #include "include/global/Configs.hpp"
 #include "include/global/Utils.hpp"
 
+#include <QThread>
+
 using namespace API;
 
 namespace Configs {
@@ -79,8 +81,16 @@ namespace Configs {
         // have had to be trusted not to answer twice.
         using Record = std::function<void(int profileID, const Outcome& outcome)>;
 
+        void waitIfPaused(const std::function<bool()>& pauseRequested,
+                          const std::function<bool()>& stopRequested) {
+            while (pauseRequested && pauseRequested() && (!stopRequested || !stopRequested())) {
+                QThread::msleep(100);
+            }
+        }
+
         void runSlice(const QList<int>& sliceIDs, const ServiceCheck& check, int concurrency,
-                      const std::function<bool()>& stopRequested, const Record& record) {
+                      const std::function<bool()>& stopRequested,
+                      const std::function<bool()>& pauseRequested, const Record& record) {
             if (sliceIDs.isEmpty()) return;
             if (stopRequested && stopRequested()) return;
 
@@ -89,8 +99,8 @@ namespace Configs {
             if (!build->error.isEmpty()) {
                 if (sliceIDs.size() > 1) {
                     const int half = sliceIDs.size() / 2;
-                    runSlice(sliceIDs.mid(0, half), check, concurrency, stopRequested, record);
-                    runSlice(sliceIDs.mid(half), check, concurrency, stopRequested, record);
+                    runSlice(sliceIDs.mid(0, half), check, concurrency, stopRequested, pauseRequested, record);
+                    runSlice(sliceIDs.mid(half), check, concurrency, stopRequested, pauseRequested, record);
                     return;
                 }
                 // Down to a single profile and still failing. Whether the fault
@@ -105,6 +115,7 @@ namespace Configs {
 
             // Profiles that need a core instance of their own, one request each.
             for (auto it = build->fullConfigs.constBegin(); it != build->fullConfigs.constEnd(); ++it) {
+                waitIfPaused(pauseRequested, stopRequested);
                 if (stopRequested && stopRequested()) break;
                 libcore::ServiceTestRequest req;
                 fillRequestFromCheck(req, check);
@@ -158,7 +169,8 @@ namespace Configs {
                                                                   const std::function<bool()>& stopRequested,
                                                                   const std::function<void(int, int)>& onProgress,
                                                                   const std::function<void(int, const Outcome&)>&
-                                                                      onResult) {
+                                                                      onResult,
+                                                                  const std::function<bool()>& pauseRequested) {
         QHash<int, Outcome> results;
         if (profileIDs.isEmpty()) return results;
 
@@ -184,9 +196,10 @@ namespace Configs {
         // a sweep of thousands outlives the cookies it started with.
         ServiceCheck working = check;
         for (int offset = 0; offset < profileIDs.size(); offset += kBatchSize) {
+            waitIfPaused(pauseRequested, stopRequested);
             if (stopRequested && stopRequested()) break;
             if (offset > 0) BrowserSession::RefreshCookies(working);
-            runSlice(profileIDs.mid(offset, kBatchSize), working, concurrency, stopRequested, record);
+            runSlice(profileIDs.mid(offset, kBatchSize), working, concurrency, stopRequested, pauseRequested, record);
             // After the slice rather than inside it: one core instance answers for
             // the whole batch, so there is no finer moment to report.
             if (onProgress) onProgress(qMin(offset + kBatchSize, profileIDs.size()), profileIDs.size());
