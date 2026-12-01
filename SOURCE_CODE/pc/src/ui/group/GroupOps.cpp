@@ -4,6 +4,7 @@
 #include "include/configs/outbounds/chain.h"
 #include "include/database/GroupRoles.h"
 #include "include/database/GroupsRepo.h"
+#include "include/database/PoolSourcesRepo.h"
 #include "include/database/ProfilesRepo.h"
 #include "include/database/BlacklistRepo.h"
 #include "include/database/entities/Group.h"
@@ -234,6 +235,21 @@ namespace UI::GroupOps {
         }
 
         remapInternalReferences(cloneIDs, old2new, copy->id);
+
+        // Preserve pool source ownership on cloned profiles so the Source column
+        // stays populated in duplicated groups as well.
+        if (dataManager->poolSourcesRepo != nullptr && !old2new.isEmpty()) {
+            const auto owners = dataManager->poolSourcesRepo->Owners();
+            QList<QPair<int, int>> clonedOwners;
+            clonedOwners.reserve(old2new.size());
+            for (auto it = old2new.constBegin(); it != old2new.constEnd(); ++it) {
+                const int sourceId = owners.value(it.key(), -1);
+                if (sourceId >= 0) clonedOwners.append({it.value(), sourceId});
+            }
+            if (!clonedOwners.isEmpty()) {
+                dataManager->poolSourcesRepo->SetOwnerBatch(clonedOwners);
+            }
+        }
 
         // A reference that was one of the copied servers becomes the copy of it;
         // one borrowed from another group (which is how the pool is meant to be

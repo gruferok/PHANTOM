@@ -567,6 +567,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
                                        ? QLatin1String(Configs::TestMarkerIDs::Compliance)
                                        : group->marker_sort_by;
             }
+        } else if (logicalIndex == ProfilesTableModel::ColSource) {
+            action.method = GroupSortMethod::BySource;
         } else if (logicalIndex == ProfilesTableModel::ColTraffic) {
             action.method = GroupSortMethod::ByTraffic;
         } else {
@@ -648,6 +650,32 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
             });
             return;
         }
+        if (columnIndex == ProfilesTableModel::ColSource) {
+            QMenu menu(this);
+            auto* sortAsc = menu.addAction(tr("Sort By Source (A → Z)"));
+            auto* sortDesc = menu.addAction(tr("Sort By Source (Z → A)"));
+            auto* chosen = menu.exec(header->mapToGlobal(pos));
+            if (chosen == nullptr) return;
+            GroupSortAction action;
+            action.method = GroupSortMethod::BySource;
+            action.descending = (chosen == sortDesc);
+            runOnNewThread([=, this] {
+                auto currGroup = Configs::dataManager->groupsRepo->CurrentGroup();
+                if (currGroup == nullptr) return;
+                currGroup->marker_sort_by.clear();
+                if (!currGroup->SortProfiles(action)) {
+                    runOnUiThread([=] {
+                        MessageBoxWarning("Action already in progress", "A sort action is already in progress");
+                    });
+                    return;
+                }
+                Configs::dataManager->groupsRepo->Save(currGroup);
+                runOnUiThread([=, this] {
+                    refresh_proxy_list({}, true);
+                });
+            });
+            return;
+        }
         if (columnIndex == ProfilesTableModel::ColTestResult) {
             QMenu menu(this);
             auto* includeLabel = menu.addAction(tr("Include:"));
@@ -706,7 +734,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
             Configs::dataManager->groupsRepo->Save(group);
             GroupSortAction action;
             action.method = GroupSortMethod::ByTestResult;
-            action.descending = true;
+            action.descending = (group->test_sort_by == Configs::testBy::dlSpeed ||
+                                 group->test_sort_by == Configs::testBy::ulSpeed);
             runOnNewThread([=, this] {
                 auto currGroup = Configs::dataManager->groupsRepo->CurrentGroup();
                 if (currGroup == nullptr) return;
@@ -876,8 +905,65 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
     });
     connect(filterHeader, &ProfilesTableFilterHeader::testFilterChanged, this, [this](const QString& currentText)
     {
-       countryFilterString = currentText;
+       testFilterString = currentText;
        m_filterRefreshDebounce->start();
+    });
+    connect(filterHeader, &ProfilesTableFilterHeader::sourceFilterChanged, this, [this](const QString& currentText)
+    {
+       sourceFilterString = currentText;
+       m_filterRefreshDebounce->start();
+    });
+    connect(filterHeader, &ProfilesTableFilterHeader::markersFilterChanged, this, [this](const QString& currentText)
+    {
+       markersFilterString = currentText;
+       m_filterRefreshDebounce->start();
+    });
+    filterHeader->setCountryProvider([this] {
+        return profilesTableModel ? profilesTableModel->availableCountries() : QStringList{};
+    });
+    filterHeader->setSourceProvider([this] {
+        return profilesTableModel ? profilesTableModel->availableSources() : QList<QPair<QString, int>>{};
+    });
+    filterHeader->setStageProvider([this] {
+        return profilesTableModel ? profilesTableModel->availableMarkerStages() : QList<QPair<QString, QString>>{};
+    });
+    connect(filterHeader, &ProfilesTableFilterHeader::sortRequested, this, [this](int column, int sortOption) {
+        auto group = Configs::dataManager->groupsRepo->CurrentGroup();
+        if (group == nullptr) return;
+        GroupSortAction action;
+        if (column == ProfilesTableModel::ColTestResult) {
+            group->test_sort_by = static_cast<Configs::testBy>(sortOption);
+            Configs::dataManager->groupsRepo->Save(group);
+            action.method = GroupSortMethod::ByTestResult;
+            action.descending = (group->test_sort_by == Configs::testBy::dlSpeed ||
+                                 group->test_sort_by == Configs::testBy::ulSpeed);
+        } else if (column == ProfilesTableModel::ColSource) {
+            action.method = GroupSortMethod::BySource;
+            action.descending = (sortOption != 0);
+        } else if (column == ProfilesTableModel::ColTestMarkers) {
+            action.method = GroupSortMethod::ByTestMarker;
+            action.marker_id = QLatin1String(Configs::TestMarkerIDs::Compliance);
+            action.descending = (sortOption != 0);
+        } else {
+            return;
+        }
+        const int groupID = group->id;
+        runOnNewThread([=, this] {
+            auto currGroup = Configs::dataManager->groupsRepo->GetGroup(groupID);
+            if (currGroup == nullptr) return;
+            if (action.method == GroupSortMethod::ByTestMarker) currGroup->marker_sort_by = action.marker_id;
+            else currGroup->marker_sort_by.clear();
+            if (!currGroup->SortProfiles(action)) {
+                runOnUiThread([=] {
+                    MessageBoxWarning("Action already in progress", "A sort action is already in progress");
+                });
+                return;
+            }
+            Configs::dataManager->groupsRepo->Save(currGroup);
+            runOnUiThread([=, this] {
+                refresh_proxy_list({}, true);
+            });
+        });
     });
     connect(filterHeader, &ProfilesTableFilterHeader::focusTableRequested, this,
             [this](bool selectFirst) { focusProfilesTable(selectFirst); });

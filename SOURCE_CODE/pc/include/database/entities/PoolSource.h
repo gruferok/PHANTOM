@@ -31,6 +31,7 @@ namespace Configs {
     QString SourceKindToString(SourceKind kind);
     SourceKind SourceKindFromString(const QString& raw);
     class PoolSource;
+    [[nodiscard]] QString FormatSourceUrlLabel(const QString& url);
     [[nodiscard]] QString FormatDefaultSourceName(const PoolSource& source);
 
     class PoolSource {

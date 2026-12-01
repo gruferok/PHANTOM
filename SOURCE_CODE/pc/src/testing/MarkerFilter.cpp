@@ -106,16 +106,21 @@ bool matchesSingleToken(const MarkerFilterInput& input, const std::string& token
     const int passed = passedCount(input.markers);
     const int failed = failedCount(input.markers);
 
+    const bool isUntested =
+        input.latencyMs == 0 && input.dlBps <= 0 && input.ulBps <= 0 && input.markers.empty();
     if (lower == "pass" || lower == "ok" || lower == "alive") {
         if (!input.markers.empty()) return passed > 0 && failed == 0;
-        return input.latencyMs > 0;
+        return input.latencyMs > 0 || input.dlBps > 0 || input.ulBps > 0;
     }
     if (lower == "fail" || lower == "dead") {
         if (!input.markers.empty()) return failed > 0;
-        return input.latencyMs < 0;
+        return input.latencyMs < 0 || input.dlBps < 0 || input.ulBps < 0;
     }
     if (lower == "untested") {
-        return input.latencyMs == 0 && input.markers.empty();
+        return isUntested;
+    }
+    if (lower == "tested") {
+        return !isUntested;
     }
     if (lower == "allpass" || lower == "compliant") {
         return !input.markers.empty() && failed == 0 && passed == static_cast<int>(input.markers.size());
@@ -153,6 +158,13 @@ bool matchesSingleToken(const MarkerFilterInput& input, const std::string& token
             for (const auto& m : input.markers) {
                 if ((containsCI(m.stageId, key) || containsCI(m.displayName, key)) && m.passed == wantPass) {
                     return true;
+                }
+            }
+            if (input.markers.empty()) {
+                if (key == "ping") return wantPass ? (input.latencyMs > 0) : (input.latencyMs < 0);
+                if (key == "speed") {
+                    return wantPass ? (input.dlBps > 0 || input.ulBps > 0)
+                                    : (input.dlBps < 0 || input.ulBps < 0);
                 }
             }
             return false;

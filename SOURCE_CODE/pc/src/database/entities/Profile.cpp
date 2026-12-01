@@ -104,8 +104,8 @@ namespace Configs
         }
         bool showSpeed = group->test_items_to_show == testShowItems::all || group->test_items_to_show == testShowItems::speedOnly;
         bool showIP = group->test_items_to_show == testShowItems::all || group->test_items_to_show == testShowItems::ipOnly;
-        if (!dl_speed.isEmpty() && dl_speed != "N/A" && showSpeed) result += " ↓" + dl_speed;
-        if (!ul_speed.isEmpty() && ul_speed != "N/A" && showSpeed) result += " ↑" + ul_speed;
+        if (!dl_speed.isEmpty() && dl_speed != "N/A" && !dl_speed.startsWith('-') && showSpeed) result += " ↓" + dl_speed;
+        if (!ul_speed.isEmpty() && ul_speed != "N/A" && !ul_speed.startsWith('-') && showSpeed) result += " ↑" + ul_speed;
         if (!ip_out.isEmpty() && showIP) result += " 🌐" + ip_out;
         return result;
     }

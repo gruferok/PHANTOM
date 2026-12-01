@@ -1,6 +1,9 @@
 #include <include/database/entities/Group.h>
 
+#include "include/database/GroupsRepo.h"
+#include "include/database/PoolSourcesRepo.h"
 #include "include/database/ProfilesRepo.h"
+#include "include/database/entities/PoolSource.h"
 #include "include/global/Configs.hpp"
 #include "include/testing/MarkerFilter.h"
 
@@ -14,6 +17,7 @@ namespace Configs
 
     double bitrateToBps(const QString& str)
     {
+        if (str.startsWith('-')) return 0.0;
         if (str.endsWith("Gbps", Qt::CaseInsensitive)) {
             double val = str.left(str.size() - 4).toDouble();
             return val * 1e9;
@@ -39,6 +43,53 @@ namespace Configs
                 break;
             }
             case GroupSortMethod::ById: {
+                break;
+            }
+            case GroupSortMethod::BySource: {
+                QHash<int, std::shared_ptr<Profile>> byID;
+                byID.reserve(allProfs.size());
+                for (const auto& profile : allProfs) {
+                    if (profile != nullptr) byID.insert(profile->id, profile);
+                }
+                const auto owners = dataManager->poolSourcesRepo != nullptr
+                                        ? dataManager->poolSourcesRepo->Owners()
+                                        : QHash<int, int>{};
+                QHash<int, QString> sourceNames;
+                if (dataManager->poolSourcesRepo != nullptr) {
+                    for (const int sid : dataManager->poolSourcesRepo->GetAllSourceIds()) {
+                        const auto src = dataManager->poolSourcesRepo->GetSource(sid);
+                        if (src == nullptr) continue;
+                        QString name = src->name.trimmed();
+                        if (name.isEmpty() || name == QLatin1String("New source")) {
+                            name = FormatDefaultSourceName(*src);
+                        } else if (src->kind != SourceKind::Raw) {
+                            const QString urlLabel = FormatDefaultSourceName(*src);
+                            if (!urlLabel.isEmpty() && !name.contains(urlLabel, Qt::CaseInsensitive)) {
+                                name += QStringLiteral(" · ") + urlLabel;
+                            }
+                        }
+                        sourceNames.insert(sid, name);
+                    }
+                }
+                const QString groupFallback = FormatSourceUrlLabel(url);
+                QHash<int, QString> resolvedByProfile;
+                resolvedByProfile.reserve(byID.size());
+                for (auto it = byID.constBegin(); it != byID.constEnd(); ++it) {
+                    const int sid = owners.value(it.key(), -1);
+                    QString label = sid >= 0 ? sourceNames.value(sid) : QString();
+                    if (label.isEmpty()) label = groupFallback;
+                    resolvedByProfile.insert(it.key(), label);
+                }
+                std::ranges::stable_sort(profiles, [&](const int a, const int b) {
+                    const QString& sa = resolvedByProfile[a];
+                    const QString& sb = resolvedByProfile[b];
+                    const bool aEmpty = sa.isEmpty();
+                    const bool bEmpty = sb.isEmpty();
+                    if (aEmpty != bEmpty) return !aEmpty;
+                    const int cmp = sa.localeAwareCompare(sb);
+                    if (cmp == 0) return false;
+                    return sortAction.descending ? cmp > 0 : cmp < 0;
+                });
                 break;
             }
             case GroupSortMethod::ByTestMarker: {
@@ -143,11 +194,27 @@ namespace Configs
                                           if (test_sort_by == testBy::latency) {
                                               return sortAction.descending ? get_latency_for_sort(profA) > get_latency_for_sort(profB) : get_latency_for_sort(profA) < get_latency_for_sort(profB);
                                           }
+                                          auto dlScore = [](const std::shared_ptr<Profile>& p) -> double {
+                                              if (p == nullptr) return 0.0;
+                                              if (p->dl_speed == QLatin1String("N/A")) return -1.0;
+                                              if (!p->dl_speed.isEmpty() && !p->dl_speed.startsWith('-')) {
+                                                  return bitrateToBps(p->dl_speed);
+                                              }
+                                              return p->dl_bps > 0 ? static_cast<double>(p->dl_bps) * 8.0 : 0.0;
+                                          };
+                                          auto ulScore = [](const std::shared_ptr<Profile>& p) -> double {
+                                              if (p == nullptr) return 0.0;
+                                              if (p->ul_speed == QLatin1String("N/A")) return -1.0;
+                                              if (!p->ul_speed.isEmpty() && !p->ul_speed.startsWith('-')) {
+                                                  return bitrateToBps(p->ul_speed);
+                                              }
+                                              return p->ul_bps > 0 ? static_cast<double>(p->ul_bps) * 8.0 : 0.0;
+                                          };
                                           if (test_sort_by == testBy::dlSpeed) {
-                                              return sortAction.descending ? bitrateToBps(profA->dl_speed) > bitrateToBps(profB->dl_speed) : bitrateToBps(profA->dl_speed) < bitrateToBps(profB->dl_speed);
+                                              return sortAction.descending ? dlScore(profA) > dlScore(profB) : dlScore(profA) < dlScore(profB);
                                           }
                                           if (test_sort_by == testBy::ulSpeed) {
-                                              return sortAction.descending ? bitrateToBps(profA->ul_speed) > bitrateToBps(profB->ul_speed) : bitrateToBps(profA->ul_speed) < bitrateToBps(profB->ul_speed);
+                                              return sortAction.descending ? ulScore(profA) > ulScore(profB) : ulScore(profA) < ulScore(profB);
                                           }
                                           if (test_sort_by == testBy::ipOut) {
                                               return sortAction.descending ? profA->ip_out > profB->ip_out : profA->ip_out < profB->ip_out;

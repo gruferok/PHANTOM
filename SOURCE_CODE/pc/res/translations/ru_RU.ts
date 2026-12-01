@@ -4787,6 +4787,14 @@ https://matsuridayo.github.io/n-configuration/#vpn-tun</translation>
 <context>
     <name>MainWindow</name>
     <message>
+        <source>Sort By Source (A → Z)</source>
+        <translation>Сортировать по источнику (А → Я)</translation>
+    </message>
+    <message>
+        <source>Sort By Source (Z → A)</source>
+        <translation>Сортировать по источнику (Я → А)</translation>
+    </message>
+    <message>
         <source>[sub] Blacklisted %1 server(s) in &quot;%2&quot;.</source>
         <translation>[sub] Занесено в чёрный список &quot;%2&quot; серверов: %1.</translation>
     </message>
@@ -6026,8 +6034,186 @@ Route profiles added: %2</source>
         <translation>Фильтр...</translation>
     </message>
     <message>
-        <source>Filter by country...</source>
-        <translation>Фильтр по странам...</translation>
+        <source>Host/IP or port=443 or port=8000:9000</source>
+        <translation>Хост/IP или port=443 или port=8000:9000</translation>
+    </message>
+    <message>
+        <source>Ping&lt;250, dl&gt;=5, NL...</source>
+        <translation>ping&lt;250, dl&gt;=5, NL...</translation>
+    </message>
+    <message>
+        <source>Filter by latency, speed, status, country, or click ▾ for presets &amp; sorting:
+• ping&lt;250, ping&lt;=150, dl&gt;=10, ul&gt;=2
+• pass / fail / tested / untested / allpass
+• Country code (NL, DE, US) or stage:pass</source>
+        <translation>Фильтр по пингу, скорости, статусу, стране или нажмите ▾ для пресетов и сортировки:
+• ping&lt;250, ping&lt;=150, dl&gt;=10, ul&gt;=2
+• pass / fail / tested / untested / allpass
+• Код страны (NL, DE, US) или этап:pass</translation>
+    </message>
+    <message>
+        <source>Filter presets &amp; sort</source>
+        <translation>Пресеты фильтра и сортировка</translation>
+    </message>
+    <message>
+        <source>Source / repo...</source>
+        <translation>Источник / репо...</translation>
+    </message>
+    <message>
+        <source>Filter by pool source name, GitHub repository (owner/repo), or subscription link</source>
+        <translation>Фильтр по названию источника, GitHub-репозиторию (owner/repo) или ссылке подписки</translation>
+    </message>
+    <message>
+        <source>Pick source or sort</source>
+        <translation>Выбрать источник или сортировку</translation>
+    </message>
+    <message>
+        <source>pass, fail, tested...</source>
+        <translation>pass, fail, tested...</translation>
+    </message>
+    <message>
+        <source>Filter by test status and DB stage markers, or click ▾ for presets &amp; compliance sort:
+• pass / allpass / tested / fail / untested
+• markers&gt;=2, direct_ping:pass, service_check:fail</source>
+        <translation>Фильтр по статусу тестов и меткам БД или нажмите ▾ для пресетов и сортировки:
+• pass / allpass / tested / fail / untested
+• markers&gt;=2, direct_ping:pass, service_check:fail</translation>
+    </message>
+    <message>
+        <source>Status presets &amp; sort</source>
+        <translation>Статусы и сортировка</translation>
+    </message>
+    <message>
+        <source>Filter by Ping:</source>
+        <translation>Фильтр по пингу:</translation>
+    </message>
+    <message>
+        <source>Ping &lt; 100 ms</source>
+        <translation>Пинг &lt; 100 мс</translation>
+    </message>
+    <message>
+        <source>Ping &lt; 200 ms</source>
+        <translation>Пинг &lt; 200 мс</translation>
+    </message>
+    <message>
+        <source>Ping &lt; 500 ms</source>
+        <translation>Пинг &lt; 500 мс</translation>
+    </message>
+    <message>
+        <source>Filter by Speed:</source>
+        <translation>Фильтр по скорости:</translation>
+    </message>
+    <message>
+        <source>Download &gt;= 5 Mbps</source>
+        <translation>Скачивание &gt;= 5 Мбит/с</translation>
+    </message>
+    <message>
+        <source>Download &gt;= 20 Mbps</source>
+        <translation>Скачивание &gt;= 20 Мбит/с</translation>
+    </message>
+    <message>
+        <source>Download &gt;= 50 Mbps</source>
+        <translation>Скачивание &gt;= 50 Мбит/с</translation>
+    </message>
+    <message>
+        <source>Upload &gt;= 2 Mbps</source>
+        <translation>Отдача &gt;= 2 Мбит/с</translation>
+    </message>
+    <message>
+        <source>Upload &gt;= 10 Mbps</source>
+        <translation>Отдача &gt;= 10 Мбит/с</translation>
+    </message>
+    <message>
+        <source>Filter by Status:</source>
+        <translation>Фильтр по статусу:</translation>
+    </message>
+    <message>
+        <source>Alive / Passed (pass)</source>
+        <translation>Рабочие / Прошли (pass)</translation>
+    </message>
+    <message>
+        <source>Tested only (tested)</source>
+        <translation>Только проверенные (tested)</translation>
+    </message>
+    <message>
+        <source>Failed (fail)</source>
+        <translation>С ошибкой (fail)</translation>
+    </message>
+    <message>
+        <source>Not tested (untested)</source>
+        <translation>Не тестировались (untested)</translation>
+    </message>
+    <message>
+        <source>Country</source>
+        <translation>Страна</translation>
+    </message>
+    <message>
+        <source>Sort By:</source>
+        <translation>Сортировать по:</translation>
+    </message>
+    <message>
+        <source>Latency (Ping)</source>
+        <translation>Задержке (пинг)</translation>
+    </message>
+    <message>
+        <source>Download Speed</source>
+        <translation>Скорости скачивания</translation>
+    </message>
+    <message>
+        <source>Upload Speed</source>
+        <translation>Скорости отдачи</translation>
+    </message>
+    <message>
+        <source>Out IP</source>
+        <translation>Внешнему IP</translation>
+    </message>
+    <message>
+        <source>Clear filter</source>
+        <translation>Сбросить фильтр</translation>
+    </message>
+    <message>
+        <source>Sort By Source:</source>
+        <translation>Сортировка по источнику:</translation>
+    </message>
+    <message>
+        <source>Source (A → Z)</source>
+        <translation>Источник (А → Я)</translation>
+    </message>
+    <message>
+        <source>Source (Z → A)</source>
+        <translation>Источник (Я → А)</translation>
+    </message>
+    <message>
+        <source>Filter by Subscription / Repo:</source>
+        <translation>Фильтр по подписке / репо:</translation>
+    </message>
+    <message>
+        <source>Filter by Test Status:</source>
+        <translation>Фильтр по статусу теста:</translation>
+    </message>
+    <message>
+        <source>Passed (pass)</source>
+        <translation>Прошли (pass)</translation>
+    </message>
+    <message>
+        <source>All stages passed (allpass)</source>
+        <translation>Все этапы пройдены (allpass)</translation>
+    </message>
+    <message>
+        <source>Filter by Stage</source>
+        <translation>Фильтр по этапу</translation>
+    </message>
+    <message>
+        <source>Sort By Compliance:</source>
+        <translation>Сортировка по проверкам:</translation>
+    </message>
+    <message>
+        <source>Best compliance first</source>
+        <translation>Сначала прошедшие</translation>
+    </message>
+    <message>
+        <source>Worst compliance first</source>
+        <translation>Сначала непрошедшие</translation>
     </message>
     <message>
         <source>Disable Filter</source>
@@ -6063,6 +6249,58 @@ Route profiles added: %2</source>
     <message>
         <source>Traffic</source>
         <translation>Трафик</translation>
+    </message>
+    <message>
+        <source>Source</source>
+        <translation>Источник</translation>
+    </message>
+    <message>
+        <source>Test markers</source>
+        <translation>Статус / тесты</translation>
+    </message>
+    <message>
+        <source>✓ Ping %1 ms · ✓ Speed</source>
+        <translation>✓ Пинг %1 мс · ✓ Скорость</translation>
+    </message>
+    <message>
+        <source>✓ Ping %1 ms · ✗ Speed</source>
+        <translation>✓ Пинг %1 мс · ✗ Скорость</translation>
+    </message>
+    <message>
+        <source>✓ Ping %1 ms · — Speed</source>
+        <translation>✓ Пинг %1 мс · — Скорость</translation>
+    </message>
+    <message>
+        <source>✗ Failed</source>
+        <translation>✗ Не работает</translation>
+    </message>
+    <message>
+        <source>✓ Speed</source>
+        <translation>✓ Скорость</translation>
+    </message>
+    <message>
+        <source>✗ Speed</source>
+        <translation>✗ Скорость</translation>
+    </message>
+    <message>
+        <source>Not tested</source>
+        <translation>Не тестировался</translation>
+    </message>
+    <message>
+        <source>Latency: %1 ms</source>
+        <translation>Пинг: %1 мс</translation>
+    </message>
+    <message>
+        <source>Latency: failed</source>
+        <translation>Пинг: ошибка</translation>
+    </message>
+    <message>
+        <source>Latency: —</source>
+        <translation>Пинг: —</translation>
+    </message>
+    <message>
+        <source>Not tested yet. Run a URL, Speed, or Pipeline test to record outcomes.</source>
+        <translation>Ещё не тестировался. Запустите URL-, тест скорости или пайплайн.</translation>
     </message>
 </context>
 <context>

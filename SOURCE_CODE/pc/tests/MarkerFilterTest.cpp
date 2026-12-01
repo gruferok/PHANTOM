@@ -36,7 +36,20 @@ int main() {
     assert(MatchesMarkerFilter(partial, "403"));
     assert(!MatchesMarkerFilter(partial, "dl>=10"));
     assert(MatchesMarkerFilter(untested, "untested"));
+    assert(!MatchesMarkerFilter(untested, "tested"));
     assert(!MatchesMarkerFilter(good, "untested"));
+    assert(MatchesMarkerFilter(good, "tested ul>=4"));
+    assert(MatchesMarkerFilter(partial, "tested"));
+
+    MarkerFilterInput standalonePingOk;
+    standalonePingOk.latencyMs = 77;
+    assert(MatchesMarkerFilter(standalonePingOk, "pass tested ping<100 ping:pass"));
+    assert(!MatchesMarkerFilter(standalonePingOk, "fail untested"));
+
+    MarkerFilterInput standaloneFail;
+    standaloneFail.latencyMs = -1;
+    assert(MatchesMarkerFilter(standaloneFail, "fail tested ping:fail"));
+    assert(!MatchesMarkerFilter(standaloneFail, "pass"));
 
     // Compliance ordering: full 3/3 precedes partial 1/2 which precedes untested
     assert(CompareCompliance(good.latencyMs, good.dlBps, good.markers,
