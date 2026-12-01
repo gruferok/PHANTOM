@@ -11,6 +11,7 @@
 #include <QMutexLocker>
 #include <QSemaphore>
 #include <QSet>
+#include <QThread>
 
 #include <memory>
 
@@ -97,6 +98,9 @@ namespace Configs {
         QHash<int, int> chainToCandidate;
         QSet<int> visited;
         for (const int candidateID : candidates) {
+            while (ctx.pauseRequested && ctx.pauseRequested() && (!ctx.stopRequested || !ctx.stopRequested())) {
+                QThread::msleep(100);
+            }
             if (ctx.stopRequested && ctx.stopRequested()) break;
             visited.insert(candidateID);
             const auto candidate = dataManager->profilesRepo->GetProfile(candidateID);
@@ -141,11 +145,24 @@ namespace Configs {
         auto reportedMutex = std::make_shared<QMutex>();
         auto reported = std::make_shared<QSet<int>>();
         QSemaphore finished;
+        const auto onItemVerdict = ctx.onItemVerdict;
         ctx.testRunner->runUrlTests(
             chainIDs, [&finished] { finished.release(); },
-            [reportedMutex, reported](const int chainID) {
-                QMutexLocker lock(reportedMutex.get());
-                reported->insert(chainID);
+            [reportedMutex, reported, chainToCandidate, onItemVerdict](const int chainID) {
+                {
+                    QMutexLocker lock(reportedMutex.get());
+                    reported->insert(chainID);
+                }
+                if (onItemVerdict) {
+                    const int candidateID = chainToCandidate.value(chainID, -1);
+                    if (candidateID >= 0) {
+                        const auto chainProfile = dataManager->profilesRepo->GetProfile(chainID);
+                        const bool answered = chainProfile != nullptr && chainProfile->latency > 0;
+                        onItemVerdict(candidateID, answered,
+                                      answered ? QString()
+                                               : QObject::tr("no response through the reference server"));
+                    }
+                }
             });
         finished.acquire();
         QSet<int> reportedSnapshot;

@@ -56,16 +56,22 @@ namespace Configs {
         auto measuredMutex = std::make_shared<QMutex>();
         auto measured = std::make_shared<QSet<int>>();
         const auto onRejected = ctx.onRejected;
+        const auto onItemVerdict = ctx.onItemVerdict;
         QSemaphore finished;
         ctx.testRunner->runUrlTests(
             candidates, [&finished] { finished.release(); },
-            [measuredMutex, measured, onRejected](const int profileID) {
+            [measuredMutex, measured, onRejected, onItemVerdict](const int profileID) {
                 {
                     QMutexLocker lock(measuredMutex.get());
                     measured->insert(profileID);
                 }
-                if (onRejected && latencyOf(profileID) < 0) {
-                    onRejected(profileID, QObject::tr("no response on a direct probe"));
+                const int lat = latencyOf(profileID);
+                if (lat < 0) {
+                    const QString reason = QObject::tr("no response on a direct probe");
+                    if (onRejected) onRejected(profileID, reason);
+                    if (onItemVerdict) onItemVerdict(profileID, false, reason);
+                } else if (lat > 0 && onItemVerdict) {
+                    onItemVerdict(profileID, true, {});
                 }
             });
         finished.acquire();
@@ -115,13 +121,19 @@ namespace Configs {
             // Unmeasured profiles pass the filter, but are not marked as having
             // passed this test. Reachability was the previous stage's job.
             if (latency <= 0 || latency <= ceiling) {
-                if (latency <= 0) result.undecided.insert(profileID);
+                if (latency <= 0) {
+                    result.undecided.insert(profileID);
+                } else if (ctx.onItemVerdict) {
+                    ctx.onItemVerdict(profileID, true, {});
+                }
                 result.keep.append(profileID);
                 continue;
             }
-            result.Reject(profileID, QObject::tr("latency %1 ms above the %2 ms ceiling")
-                                         .arg(latency)
-                                         .arg(ceiling));
+            const QString reason = QObject::tr("latency %1 ms above the %2 ms ceiling")
+                                       .arg(latency)
+                                       .arg(ceiling);
+            result.Reject(profileID, reason);
+            if (ctx.onItemVerdict) ctx.onItemVerdict(profileID, false, reason);
         }
         return result;
     }

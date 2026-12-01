@@ -2,6 +2,7 @@
 
 #include "include/configs/pool/RepoScanner.h"
 #include "include/database/PoolSourcesRepo.h"
+#include "include/database/SettingsRepo.h"
 #include "include/database/SubIdentitiesRepo.h"
 #include "include/database/entities/PoolSource.h"
 #include "include/database/entities/SubIdentity.h"
@@ -21,6 +22,8 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QTime>
+#include <QTimeEdit>
 #include <QVBoxLayout>
 
 using namespace Configs;
@@ -187,6 +190,24 @@ void DialogPoolSources::buildUi() {
     refreshForm->addRow(tr("Quarantine lasts"), quarantineHours_);
     runPlanAfter_ = new QCheckBox(tr("Run the test plan when the refresh finishes"), this);
     refreshForm->addRow(QString(), runPlanAfter_);
+
+    auto* autoRowWidget = new QWidget(this);
+    auto* autoRow = new QHBoxLayout(autoRowWidget);
+    autoRow->setContentsMargins(0, 0, 0, 0);
+    autoUpdateMode_ = new QComboBox(autoRowWidget);
+    autoUpdateMode_->addItem(tr("Disabled"), 0);
+    autoUpdateMode_->addItem(tr("Every N min"), 1);
+    autoUpdateMode_->addItem(tr("Daily at"), 2);
+    autoUpdateMinutes_ = new QSpinBox(autoRowWidget);
+    autoUpdateMinutes_->setRange(15, 24 * 60 * 30);
+    autoUpdateMinutes_->setSuffix(tr(" min"));
+    autoUpdateAt_ = new QTimeEdit(autoRowWidget);
+    autoUpdateAt_->setDisplayFormat(QStringLiteral("HH:mm"));
+    autoRow->addWidget(autoUpdateMode_);
+    autoRow->addWidget(autoUpdateMinutes_);
+    autoRow->addWidget(autoUpdateAt_);
+    autoRow->addStretch(1);
+    refreshForm->addRow(tr("Auto update"), autoRowWidget);
     rightColumn->addWidget(refreshBox);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
@@ -212,6 +233,28 @@ void DialogPoolSources::buildUi() {
 
     quarantineHours_->setValue(dataManager->settingsRepo->pool_quarantine_hours);
     runPlanAfter_->setChecked(dataManager->settingsRepo->pool_run_plan_after_update);
+
+    const auto syncAutoUpdateUi = [this] {
+        const int mode = autoUpdateMode_->currentData().toInt();
+        autoUpdateMinutes_->setVisible(mode == 1);
+        autoUpdateAt_->setVisible(mode == 2);
+    };
+    const QTime at = QTime::fromString(dataManager->settingsRepo->pool_auto_update_at, QStringLiteral("HH:mm"));
+    if (!dataManager->settingsRepo->pool_auto_update_at.isEmpty() && at.isValid()) {
+        autoUpdateMode_->setCurrentIndex(autoUpdateMode_->findData(2));
+        autoUpdateAt_->setTime(at);
+        autoUpdateMinutes_->setValue(60);
+    } else if (dataManager->settingsRepo->pool_auto_update_minutes > 0) {
+        autoUpdateMode_->setCurrentIndex(autoUpdateMode_->findData(1));
+        autoUpdateMinutes_->setValue(qMax(15, dataManager->settingsRepo->pool_auto_update_minutes));
+        autoUpdateAt_->setTime(QTime(3, 0));
+    } else {
+        autoUpdateMode_->setCurrentIndex(autoUpdateMode_->findData(0));
+        autoUpdateMinutes_->setValue(60);
+        autoUpdateAt_->setTime(QTime(3, 0));
+    }
+    syncAutoUpdateUi();
+    connect(autoUpdateMode_, &QComboBox::currentIndexChanged, this, syncAutoUpdateUi);
 
     connect(addButton, &QPushButton::clicked, this, &DialogPoolSources::addSource);
     connect(removeButton, &QPushButton::clicked, this, &DialogPoolSources::removeSource);
@@ -345,6 +388,17 @@ void DialogPoolSources::loadInto(const std::shared_ptr<PoolSource>& source) {
 void DialogPoolSources::commitCurrent() {
     dataManager->settingsRepo->pool_quarantine_hours = quarantineHours_->value();
     dataManager->settingsRepo->pool_run_plan_after_update = runPlanAfter_->isChecked();
+    const int autoMode = autoUpdateMode_->currentData().toInt();
+    if (autoMode == 1) {
+        dataManager->settingsRepo->pool_auto_update_minutes = autoUpdateMinutes_->value();
+        dataManager->settingsRepo->pool_auto_update_at.clear();
+    } else if (autoMode == 2) {
+        dataManager->settingsRepo->pool_auto_update_minutes = 0;
+        dataManager->settingsRepo->pool_auto_update_at = autoUpdateAt_->time().toString(QStringLiteral("HH:mm"));
+    } else {
+        dataManager->settingsRepo->pool_auto_update_minutes = 0;
+        dataManager->settingsRepo->pool_auto_update_at.clear();
+    }
     dataManager->settingsRepo->Save();
 
     if (current_ == nullptr) return;

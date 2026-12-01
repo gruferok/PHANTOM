@@ -182,8 +182,17 @@ void MainWindow::refresh_status(const QString &traffic_update) {
     // Enabled exactly while there is something to stop. Driven from here rather
     // than from each starting point: this runs on the status tick, so a run that
     // ends on its own turns the button off too.
+    const bool anyTesting = (testRunner != nullptr && testRunner->isRunning()) ||
+                            pipeline_is_running() || pool_is_running();
+    const bool anyPaused = (testRunner != nullptr && testRunner->isPaused()) ||
+                           pipeline_is_paused() || pool_is_paused();
     if (stop_testing_button != nullptr) {
-        stop_testing_button->setEnabled(testRunner->isRunning() || pipeline_is_running() || pool_is_running());
+        stop_testing_button->setEnabled(anyTesting);
+    }
+    if (pause_testing_button != nullptr) {
+        pause_testing_button->setEnabled(anyTesting);
+        pause_testing_button->setText(anyPaused ? ui->menu_resume_testing->text()
+                                                : ui->menu_pause_testing->text());
     }
     if (select_mode) {
         ui->label_running->setText(tr("Select") + " *");

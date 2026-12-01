@@ -5,6 +5,9 @@
 #include "include/database/entities/Group.h"
 #include "include/database/PipelinePlansRepo.h"
 #include "include/database/ProfilesRepo.h"
+#include "include/database/SettingsRepo.h"
+#include "include/database/TestCheckpointsRepo.h"
+#include "include/testing/SchedulePolicy.h"
 #include "include/global/Configs.hpp"
 #include "include/testing/ServiceWatchdog.h"
 #include "include/testing/pipeline/PipelineRunner.h"
@@ -13,6 +16,8 @@
 #include "include/ui/phantom/DialogServiceChecks.h"
 #include "include/ui/phantom/DialogSubIdentities.h"
 #include "include/ui/phantom/DialogTestPlans.h"
+
+#include <QDateTime>
 
 namespace {
     // Guards against a second run being started while one is in flight. A
@@ -44,12 +49,14 @@ bool MainWindow::pipeline_request_stop() {
 bool MainWindow::pipeline_request_pause() {
     if (!pipelineRunning.load()) return false;
     pipelinePaused.store(true);
+    if (testRunner != nullptr) testRunner->requestPause();
     return true;
 }
 
 bool MainWindow::pipeline_request_resume() {
     if (!pipelineRunning.load()) return false;
     pipelinePaused.store(false);
+    if (testRunner != nullptr) testRunner->requestResume();
     return true;
 }
 
@@ -165,6 +172,7 @@ void MainWindow::run_pipeline_for(const std::shared_ptr<Configs::Group> &group) 
         // thread, because it is a handful of queries over the listing table and
         // the UI thread has a report to draw.
         Configs::PoolUpdater::RefreshSourceStats();
+        pipelineRunning.store(false);
 
         runOnUiThread([this, report] {
             refresh_groups();
@@ -172,34 +180,72 @@ void MainWindow::run_pipeline_for(const std::shared_ptr<Configs::Group> &group) 
             auto* dialog = new DialogPipelineReport(report, this);
             dialog->setAttribute(Qt::WA_DeleteOnClose);
             dialog->show();
+            drain_scheduled_queue();
         });
     });
 }
 
 void MainWindow::check_group_rechecks() {
-    // Anything already using the core is reason enough to wait a minute. A
-    // scheduled re-check that interrupts a test the user started by hand, or
-    // that collides with a pool refresh moving the very profiles it is about to
-    // judge, is worse than one that runs late.
-    if (pipeline_is_running() || pool_is_running() || testRunner->isRunning()) return;
+    const auto nowDt = QDateTime::currentDateTime();
+    const qint64 now = nowDt.toSecsSinceEpoch();
+    const bool busy = pipeline_is_running() || pool_is_running() || testRunner->isRunning() ||
+                      Configs::dataManager->settingsRepo->prepare_exit;
 
-    const qint64 now = QDateTime::currentSecsSinceEpoch();
     for (const int gid : Configs::dataManager->groupsRepo->GetAllGroupIds()) {
         auto group = Configs::dataManager->groupsRepo->GetGroup(gid);
         if (group == nullptr || group->recheck_minutes <= 0) continue;
-        if (group->recheck_last != 0 &&
-            now - group->recheck_last < static_cast<qint64>(group->recheck_minutes) * 60) {
+        const auto lastDt = QDateTime::fromSecsSinceEpoch(group->recheck_last);
+        if (!Configs::IsScheduleDue(group->recheck_minutes, "", group->recheck_last, now,
+                                    nowDt.time().hour(), nowDt.time().minute(),
+                                    lastDt.date().year(), lastDt.date().month(), lastDt.date().day(),
+                                    nowDt.date().year(), nowDt.date().month(), nowDt.date().day())) {
             continue;
         }
 
-        // Stamped before the run rather than after it. A run that crashes or is
-        // killed halfway would otherwise be retried on every tick for as long as
-        // it kept failing.
+        if (busy) {
+            scheduled_queue_.MarkRecheckPending(gid);
+            continue;
+        }
+
+        // Stamped when actually launched so a busy window does not drop the run.
         group->recheck_last = now;
         Configs::dataManager->groupsRepo->Save(group);
         MW_show_log(tr("[pipeline] Scheduled re-check of \"%1\".").arg(group->name));
         run_pipeline_for(group);
         return;
+    }
+}
+
+void MainWindow::resume_interrupted_tests() {
+    if (Configs::dataManager->testCheckpointsRepo == nullptr) return;
+    if (pipeline_is_running() || pool_is_running() || testRunner->isRunning()) return;
+
+    const auto checkpoints = Configs::dataManager->testCheckpointsRepo->ListAll();
+    for (const auto& cp : checkpoints) {
+        auto group = Configs::dataManager->groupsRepo->GetGroup(cp.groupId);
+        if (group == nullptr || group->Profiles().isEmpty()) {
+            Configs::dataManager->testCheckpointsRepo->Clear(cp.groupId);
+            continue;
+        }
+        if (cp.mode == "pipeline") {
+            MW_show_log(tr("[pipeline] Resuming interrupted test plan on \"%1\".").arg(group->name));
+            run_pipeline_for(group);
+            return;
+        }
+        if (cp.mode == "url") {
+            MW_show_log(tr("[test] Resuming interrupted URL test on \"%1\".").arg(group->name));
+            testRunner->runUrlTests(group->Profiles(), {}, {}, group->id, true);
+            return;
+        }
+        if (cp.mode == "speed") {
+            TestRunner::SpeedTestOptions opts;
+            opts.checkpointGroupId = group->id;
+            opts.resumeCheckpoint = true;
+            MW_show_log(tr("[test] Resuming interrupted speed test on \"%1\".").arg(group->name));
+            testRunner->runSpeedTests(group->Profiles(), opts, {}, {});
+            return;
+        }
+        Configs::dataManager->testCheckpointsRepo->Clear(cp.groupId);
     }
 }
 

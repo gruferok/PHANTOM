@@ -12,6 +12,7 @@ namespace Configs {
         if (stageID == QLatin1String(TestMarkerIDs::ReferenceSpeed)) return QObject::tr("Reference speed");
         if (stageID == QLatin1String(TestMarkerIDs::ReferencePreflight)) return QObject::tr("Reference preflight");
         if (stageID == QLatin1String(TestMarkerIDs::ServiceWatchdog)) return QObject::tr("Service watchdog");
+        if (stageID == QLatin1String(TestMarkerIDs::Compliance)) return QObject::tr("Overall compliance");
         return stageID;
     }
 

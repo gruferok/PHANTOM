@@ -1,4 +1,5 @@
 #include "include/global/Utils.hpp"
+#include "include/global/PortAllocator.h"
 
 #include "3rdparty/QThreadCreateThread.hpp"
 
@@ -195,40 +196,65 @@ QString ReadFileText(const QString &path) {
     return stream.readAll();
 }
 
-static bool listenWithRetry(QTcpServer *server, const QString &address) {
+static bool listenWithRetry(QTcpServer *server, const QString &address, QString *lastError = nullptr) {
     QHostAddress bindAddress;
     const bool anyInterface = address.isEmpty() || !bindAddress.setAddress(address);
-    for (int attempt = 0; attempt < 3; attempt++) {
+    for (int attempt = 0; attempt < 2; attempt++) {
         if (!anyInterface && server->listen(bindAddress)) return true;
-        if (anyInterface && (server->listen(QHostAddress::Any) || server->listen(QHostAddress::AnyIPv4))) return true;
+        if (anyInterface && (server->listen(QHostAddress::AnyIPv4) || server->listen(QHostAddress::Any))) return true;
     }
-    MW_show_log("[Ports] could not reserve a local port on " + (anyInterface ? "any interface" : address) +
-                ": " + server->errorString());
+    if (lastError != nullptr) *lastError = server->errorString();
     return false;
 }
 
 int MkPort(const QString &address) {
-    QTcpServer s;
-    if (!listenWithRetry(&s, address)) return 0;
-    auto port = s.serverPort();
-    s.close();
-    return port;
+    const auto ports = MkManyPorts(1, address);
+    return ports.isEmpty() ? 0 : ports.first();
 }
 
 QList<int> MkManyPorts(int num, const QString &address) {
     QList<int> res;
-    QList<QTcpServer*> servers;
-    for (int i=0;i<num;i++) {
-        auto server = new QTcpServer();
-        listenWithRetry(server, address);
-        servers.append(server);
-        res.append(server->serverPort());
-    }
-    for (const auto s: servers) {
+    if (num <= 0) return res;
+
+    QList<QTcpServer*> heldServers;
+    heldServers.reserve(num);
+    QString lastError;
+
+    const auto reserved = Configs::PortReservationTracker::Global().AllocateMany(
+        num,
+        [&]() -> int {
+            auto *server = new QTcpServer();
+            if (!listenWithRetry(server, address, &lastError)) {
+                delete server;
+                return 0;
+            }
+            const int port = server->serverPort();
+            if (port <= 0) {
+                server->close();
+                delete server;
+                return 0;
+            }
+            // Keep the socket open until the entire batch has been chosen so the
+            // OS cannot re-hand the same ephemeral port during the burst.
+            heldServers.append(server);
+            return port;
+        });
+
+    for (auto *s : heldServers) {
         s->close();
         delete s;
     }
-    servers.clear();
+
+    for (const int p : reserved) res.append(p);
+    while (res.size() < num) res.append(0);
+
+    if (static_cast<int>(reserved.size()) < num) {
+        MW_show_log(QString("[Ports] reserved %1 of %2 local ports on %3%4")
+                        .arg(reserved.size())
+                        .arg(num)
+                        .arg(address.isEmpty() ? QStringLiteral("any interface") : address)
+                        .arg(lastError.isEmpty() ? QString() : QStringLiteral(": ") + lastError));
+    }
     return res;
 }
 

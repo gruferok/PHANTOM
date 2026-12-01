@@ -6,8 +6,12 @@
 #include "include/configs/generate.h"
 #include "include/database/GroupsRepo.h"
 #include "include/database/ProfilesRepo.h"
+#include "include/database/SettingsRepo.h"
+#include "include/database/TestCheckpointsRepo.h"
+#include "include/testing/pipeline/TestCheckpoint.h"
 #include "include/stats/traffic/TrafficStatsManager.hpp"
 
+#include <QDateTime>
 #include <QSemaphore>
 #include <QThread>
 #include <QThreadPool>
@@ -125,8 +129,37 @@ bool TestRunner::isRunning() {
     return false;
 }
 
+bool TestRunner::requestPause() {
+    if (!isRunning()) return false;
+    pauseRequested_.store(true);
+    return true;
+}
+
+bool TestRunner::requestResume() {
+    if (!isRunning()) return false;
+    {
+        QMutexLocker lock(&pauseMu_);
+        pauseRequested_.store(false);
+    }
+    pauseCond_.wakeAll();
+    return true;
+}
+
+void TestRunner::waitIfPaused() {
+    if (!pauseRequested_.load()) return;
+    QMutexLocker lock(&pauseMu_);
+    while (pauseRequested_.load() && !stopRequested_.load()) {
+        pauseCond_.wait(&pauseMu_, 100);
+    }
+}
+
 void TestRunner::stop() {
-    stopRequested_.store(true);
+    {
+        QMutexLocker lock(&pauseMu_);
+        stopRequested_.store(true);
+        pauseRequested_.store(false);
+    }
+    pauseCond_.wakeAll();
     bool ok;
     defaultClient->StopTests(&ok);
 
@@ -171,6 +204,7 @@ void TestRunner::applyIpResult(const std::shared_ptr<Configs::Profile>& ent, con
 }
 
 void TestRunner::runUrlProbe(const Target& target, const std::function<void(int)>& onResult) {
+    waitIfPaused();
     if (stopRequested_.load()) {
         MW_show_log(MainWindow::tr("Profile test aborted"));
         return;
@@ -240,6 +274,7 @@ void TestRunner::runUrlProbe(const Target& target, const std::function<void(int)
 }
 
 void TestRunner::runIpProbe(const Target& target) {
+    waitIfPaused();
     if (stopRequested_.load()) {
         MW_show_log(MainWindow::tr("Profile test aborted"));
         return;
@@ -301,8 +336,9 @@ void TestRunner::runIpProbe(const Target& target) {
 }
 
 void TestRunner::runUrlTests(const QList<int>& profileIDs, const std::function<void()>& onFinished,
-                             const std::function<void(int)>& onResult) {
-    runLatencyGroup(LatencyKind::Url, profileIDs, onFinished, onResult);
+                             const std::function<void(int)>& onResult,
+                             int checkpointGroupId, bool resumeCheckpoint) {
+    runLatencyGroup(LatencyKind::Url, profileIDs, onFinished, onResult, checkpointGroupId, resumeCheckpoint);
 }
 
 void TestRunner::runIpTests(const QList<int>& profileIDs) {
@@ -450,7 +486,8 @@ void TestRunner::runChainProbe(const QList<int>& hopIDs,
 
 void TestRunner::runLatencyGroup(LatencyKind kind, const QList<int>& requestedIDs,
                                  const std::function<void()>& onFinished,
-                                 const std::function<void(int)>& onResult) {
+                                 const std::function<void(int)>& onResult,
+                                 int checkpointGroupId, bool resumeCheckpoint) {
     const bool isUrl = kind == LatencyKind::Url;
     const auto panelKind = isUrl ? DataViewHtmlGenerator::LatencyTestPanelState::Kind::Url
                                  : DataViewHtmlGenerator::LatencyTestPanelState::Kind::Ip;
@@ -475,9 +512,39 @@ void TestRunner::runLatencyGroup(LatencyKind kind, const QList<int>& requestedID
     // many batches and pollers touch it.
     const auto sink = makeSink(onResult);
 
-    runOnNewThread([this, profileIDs, panelKind, isUrl, finish, sink]() {
+    runOnNewThread([this, profileIDs, panelKind, isUrl, finish, sink, checkpointGroupId, resumeCheckpoint]() {
         stopRequested_.store(false);
-        mw_->dataViewHtmlGenerator_.seedLatencyTest(panelKind, profileIDs.size());
+        pauseRequested_.store(false);
+
+        QList<int> effectiveIDs = profileIDs;
+        Configs::TestCheckpointRecord checkpoint;
+        const bool persistCheckpoint = isUrl && checkpointGroupId >= 0 &&
+                                       Configs::dataManager->testCheckpointsRepo != nullptr;
+        if (persistCheckpoint) {
+            std::vector<int> targets;
+            targets.reserve(profileIDs.size());
+            for (const int id : profileIDs) targets.push_back(id);
+            checkpoint.groupId = checkpointGroupId;
+            checkpoint.mode = "url";
+            checkpoint.targetIds = targets;
+            if (resumeCheckpoint) {
+                const auto saved = Configs::dataManager->testCheckpointsRepo->Load(checkpointGroupId);
+                if (saved.has_value() && saved->mode == "url") {
+                    checkpoint.completedIds = saved->completedIds;
+                    const auto remaining = Configs::ComputeRemainingIds(targets, checkpoint.completedIds);
+                    effectiveIDs.clear();
+                    effectiveIDs.reserve(static_cast<int>(remaining.size()));
+                    for (const int id : remaining) effectiveIDs.append(id);
+                    if (effectiveIDs.size() < profileIDs.size()) {
+                        MW_show_log(MainWindow::tr("Resuming URL test: %1 of %2 profiles remaining.")
+                                        .arg(effectiveIDs.size())
+                                        .arg(profileIDs.size()));
+                    }
+                }
+            }
+        }
+
+        mw_->dataViewHtmlGenerator_.seedLatencyTest(panelKind, effectiveIDs.size());
         mw_->UpdateDataView(true);
 
         auto runBatch = [this, isUrl, sink](const QList<std::shared_ptr<Configs::Profile>>& profileSlice, const QList<int>& ids) {
@@ -527,14 +594,27 @@ void TestRunner::runLatencyGroup(LatencyKind kind, const QList<int>& requestedID
         };
 
         std::shared_ptr<Configs::Group> currentGroup;
-        for (int i = 0; i < profileIDs.length(); i += kTestBatchSize) {
+        for (int i = 0; i < effectiveIDs.length(); i += kTestBatchSize) {
+            waitIfPaused();
             if (stopRequested_.load()) break;
-            const auto profileIDsSlice = profileIDs.mid(i, kTestBatchSize);
+            const auto profileIDsSlice = effectiveIDs.mid(i, kTestBatchSize);
             auto profiles = Configs::dataManager->profilesRepo->GetProfileBatch(profileIDsSlice);
             if (isUrl && !currentGroup && !profiles.isEmpty()) {
                 currentGroup = Configs::dataManager->groupsRepo->GetGroup(profiles[0]->gid);
             }
             runBatch(profiles, profileIDsSlice);
+            if (persistCheckpoint && !stopRequested_.load()) {
+                std::vector<int> doneSlice;
+                doneSlice.reserve(profileIDsSlice.size());
+                for (const int id : profileIDsSlice) doneSlice.push_back(id);
+                Configs::AppendUniqueCompletedIds(checkpoint.completedIds, doneSlice);
+                checkpoint.updatedAt = QDateTime::currentSecsSinceEpoch();
+                Configs::dataManager->testCheckpointsRepo->Save(checkpoint);
+            }
+        }
+
+        if (persistCheckpoint && !Configs::dataManager->settingsRepo->prepare_exit) {
+            Configs::dataManager->testCheckpointsRepo->Clear(checkpointGroupId);
         }
 
         mw_->dataViewHtmlGenerator_.clearTestSections();
@@ -542,6 +622,9 @@ void TestRunner::runLatencyGroup(LatencyKind kind, const QList<int>& requestedID
         session_.unlock();
         // Signalled with the session free so a waiter can start work of its own.
         finish();
+        if (mw_ != nullptr) {
+            runOnUiThread([this] { mw_->drain_scheduled_queue(); });
+        }
 
         // Auto-clear prunes on latency, so it is a URL-test notion only.
         if (currentGroup != nullptr && currentGroup->auto_clear_unavailable) {
@@ -600,11 +683,41 @@ void TestRunner::runSpeedTests(const QList<int>& requestedIDs, const SpeedTestOp
 
     runOnNewThread([this, profileIDs, testCurrent, opts, finish, sink]() {
         stopRequested_.store(false);
+        pauseRequested_.store(false);
         // Fresh per-tag byte baselines for this speed-test session.
         { QMutexLocker lk(&creditMu_); credited_.clear(); }
+
+        QList<int> effectiveIDs = profileIDs;
+        Configs::TestCheckpointRecord checkpoint;
+        const bool persistCheckpoint = !testCurrent && opts.checkpointGroupId >= 0 &&
+                                       Configs::dataManager->testCheckpointsRepo != nullptr;
+        if (persistCheckpoint) {
+            std::vector<int> targets;
+            targets.reserve(profileIDs.size());
+            for (const int id : profileIDs) targets.push_back(id);
+            checkpoint.groupId = opts.checkpointGroupId;
+            checkpoint.mode = "speed";
+            checkpoint.targetIds = targets;
+            if (opts.resumeCheckpoint) {
+                const auto saved = Configs::dataManager->testCheckpointsRepo->Load(opts.checkpointGroupId);
+                if (saved.has_value() && saved->mode == "speed") {
+                    checkpoint.completedIds = saved->completedIds;
+                    const auto remaining = Configs::ComputeRemainingIds(targets, checkpoint.completedIds);
+                    effectiveIDs.clear();
+                    effectiveIDs.reserve(static_cast<int>(remaining.size()));
+                    for (const int id : remaining) effectiveIDs.append(id);
+                    if (effectiveIDs.size() < profileIDs.size()) {
+                        MW_show_log(MainWindow::tr("Resuming speed test: %1 of %2 profiles remaining.")
+                                        .arg(effectiveIDs.size())
+                                        .arg(profileIDs.size()));
+                    }
+                }
+            }
+        }
+
         if (!testCurrent)
         {
-            mw_->dataViewHtmlGenerator_.seedSpeedTest(profileIDs.size());
+            mw_->dataViewHtmlGenerator_.seedSpeedTest(effectiveIDs.size());
             mw_->UpdateDataView(true);
             auto runBatch = [this, opts, sink](const QList<std::shared_ptr<Configs::Profile>>& profileSlice) {
                 auto buildObject = Configs::BuildTestConfig(profileSlice);
@@ -633,11 +746,23 @@ void TestRunner::runSpeedTests(const QList<int>& requestedIDs, const SpeedTestOp
             };
             // A speed test saturates the link, so only country probes batch.
             const int stepSize = opts.mode == Configs::TestConfig::COUNTRY ? kTestBatchSize : 1;
-            for (int i = 0; i < profileIDs.length(); i += stepSize) {
+            for (int i = 0; i < effectiveIDs.length(); i += stepSize) {
+                waitIfPaused();
                 if (stopRequested_.load()) break;
-                const auto profileIDsSlice = profileIDs.mid(i, stepSize);
+                const auto profileIDsSlice = effectiveIDs.mid(i, stepSize);
                 auto profiles = Configs::dataManager->profilesRepo->GetProfileBatch(profileIDsSlice);
                 runBatch(profiles);
+                if (persistCheckpoint && !stopRequested_.load()) {
+                    std::vector<int> doneSlice;
+                    doneSlice.reserve(profileIDsSlice.size());
+                    for (const int id : profileIDsSlice) doneSlice.push_back(id);
+                    Configs::AppendUniqueCompletedIds(checkpoint.completedIds, doneSlice);
+                    checkpoint.updatedAt = QDateTime::currentSecsSinceEpoch();
+                    Configs::dataManager->testCheckpointsRepo->Save(checkpoint);
+                }
+            }
+            if (persistCheckpoint && !Configs::dataManager->settingsRepo->prepare_exit) {
+                Configs::dataManager->testCheckpointsRepo->Clear(opts.checkpointGroupId);
             }
         } else
         {
@@ -655,6 +780,7 @@ void TestRunner::runSpeedTests(const QList<int>& requestedIDs, const SpeedTestOp
         finish();
         runOnUiThread([=,this]{
             mw_->refresh_proxy_list(profileIDs);
+            mw_->drain_scheduled_queue();
             MW_show_log(MainWindow::tr("Speedtest finished!"));
         });
     });
@@ -749,6 +875,7 @@ void TestRunner::pollCountryTest(const QMap<QString, int>& tag2entID, bool testC
 void TestRunner::runSpeedProbe(const Target& target, const SpeedTestOptions& opts,
                                const std::function<void(int)>& onResult)
 {
+    waitIfPaused();
     if (stopRequested_.load()) {
         MW_show_log(MainWindow::tr("Profile speed test aborted"));
         return;

@@ -170,6 +170,10 @@ namespace {
         }
         fp.insert(QStringLiteral("xray_full"), fulls);
         fp.insert(QStringLiteral("direct_domains"), QJsonArray::fromStringList(build->directDomains));
+        fp.insert(QStringLiteral("xray_dns_strategy"), build->xrayOutboundDnsStrategy);
+        fp.insert(QStringLiteral("xray_lazy_start"), build->xrayLazyStart);
+        fp.insert(QStringLiteral("xray_idle_seconds"), build->xrayIdleSeconds);
+        fp.insert(QStringLiteral("xray_full_idle_seconds"), build->xrayFullIdleSeconds);
         return QString::fromUtf8(QJsonDocument(fp).toJson(QJsonDocument::Compact));
     }
 } // namespace
@@ -199,6 +203,11 @@ SwapPlan MainWindow::SwapEligibility(const std::shared_ptr<Configs::BuildConfigR
     // The Xray sidecar of a selector profile starts cold; the core decides that per
     // instance, so crossing between the two modes needs a fresh one.
     if (previous->autoSelectors.isEmpty() != next->autoSelectors.isEmpty()) return reject("xray_lazy_start");
+    if (previous->xrayLazyStart != next->xrayLazyStart ||
+        previous->xrayIdleSeconds != next->xrayIdleSeconds ||
+        previous->xrayFullIdleSeconds != next->xrayFullIdleSeconds) {
+        return reject("xray_idle");
+    }
     // The slots themselves are created by Start and never added or removed later.
     // This is what catches a warp toggle (warp-bypass appears or goes), a rule
     // outbound being added or removed (rslot-<k>) and an Xray bridge appearing in a
@@ -300,6 +309,9 @@ SwapOutcome MainWindow::profile_switch(const std::shared_ptr<Configs::Profile> &
     // Phase B first: the new generation's outbounds are named by the new rules, so
     // the rules have to be in place before the slots move. A core without phase B
     // answers with an error - then the fix is the full restart we were avoiding.
+    QElapsedTimer took;
+    took.start();
+
     bool rulesReplaced = false;
     if (plan.needsRuleReplacement()) {
         bool rpcOK = false;
@@ -324,6 +336,31 @@ SwapOutcome MainWindow::profile_switch(const std::shared_ptr<Configs::Profile> &
             return SwapOutcome::RestartNeeded;
         }
         rulesReplaced = true;
+    }
+
+    // Pure-rule fast path: only route/dns rules changed for the same running
+    // profile and outbounds/Xray bridges stayed identical. Keep the running
+    // generation and connections intact without allocating fresh ports or
+    // rebuilding Xray.
+    if (rulesReplaced && previous != nullptr && previous->id == ent->id &&
+        previousBuild != nullptr && build_unchanged(previousBuild, result) &&
+        !reason.startsWith(QStringLiteral("auto selector"))) {
+        previousBuild->coreConfig.insert(QStringLiteral("route"), result->coreConfig.value(QStringLiteral("route")));
+        previousBuild->coreConfig.insert(QStringLiteral("dns"), result->coreConfig.value(QStringLiteral("dns")));
+        previousBuild->directDomains = result->directDomains;
+        Configs::WriteDirectDomainsRuleSet(result->directDomains);
+
+        MW_show_log(">>>>>>>> " + tr("Rules updated in place for %1").arg(ent->outbound->DisplayTypeAndName()) +
+                    " [" + (reason.isEmpty() ? QStringLiteral("rules") : reason) + "] " +
+                    QString("(gen %1 kept, %2 ms)").arg(previousGeneration).arg(took.elapsed()));
+
+        runOnUiThread([] {
+            Configs_zapret::ZapretManager::WriteRuleHosts(
+                Configs::dataManager->routesRepo->GetRouteProfile(Configs::dataManager->settingsRepo->current_route_id));
+            Configs_zapret::ZapretManager::Instance()->SyncWithSettings();
+        });
+        runOnUiThread([this] { refresh_status(); });
+        return SwapOutcome::Applied;
     }
 
     libcore::SwapOutboundsReq req;
@@ -356,8 +393,6 @@ SwapOutcome MainWindow::profile_switch(const std::shared_ptr<Configs::Profile> &
         }
     }
 
-    QElapsedTimer took;
-    took.start();
     bool rpcOK = false;
     int appliedMs = 0;
     const QString error = defaultClient->SwapOutbounds(&rpcOK, req, &appliedMs);

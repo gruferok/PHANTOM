@@ -23,6 +23,7 @@ PROTOC_GEN_GRPC_WANT ?= 1.6.2
 PROTO_DIR := gen
 PROTO     := $(PROTO_DIR)/libcore.proto
 GENERATED := $(PROTO_DIR)/libcore.pb.go $(PROTO_DIR)/libcore_grpc.pb.go
+GO_TAGS   ?= phantom_fork_rules
 
 .PHONY: all proto check build fmt clean-proto versions
 
@@ -55,11 +56,11 @@ proto:
 check: proto
 	@git diff --exit-code --stat -- $(GENERATED) \
 		|| { echo "gen/*.pb.go is out of date: run 'make proto' and commit the result"; exit 1; }
-	go build ./...
-	go vet ./...
+	go build -tags "$(GO_TAGS)" ./...
+	go vet -tags "$(GO_TAGS)" ./...
 
 build:
-	go build -o PhantomCore .
+	go build -tags "$(GO_TAGS)" -o PhantomCore .
 
 fmt:
 	gofmt -l -w .

@@ -8,6 +8,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QMessageBox>
+#include <QThread>
 
 #include "3rdparty/qv2ray/v2/proxy/QvProxyConfigurator.hpp"
 #include "include/global/HTTPRequestHelper.hpp"
@@ -16,6 +17,7 @@
 #include "include/sys/Process.hpp"
 #include "include/sys/NetGuard.h"
 #include "include/ui/mainWindow/MainWindowInternal.h"
+#include "include/ui/mainWindow/TestRunner.h"
 
 #include "include/ui/group/dialog_manage_groups.h"
 #include "include/ui/setting/dialog_basic_settings.h"
@@ -114,6 +116,15 @@ void MainWindow::prepare_exit()
     }
     Configs::dataManager->settingsRepo->prepare_exit = true;
     LOG_INFO("prepare_exit started, tearing down proxy/tun/core");
+    if (testRunner != nullptr && testRunner->isRunning()) testRunner->stop();
+    pipeline_request_stop();
+    pool_request_stop();
+    for (int i = 0; i < 12; ++i) {
+        const bool stillBusy = (testRunner != nullptr && testRunner->isRunning()) ||
+                               pipeline_is_running() || pool_is_running();
+        if (!stillBusy) break;
+        QThread::msleep(50);
+    }
     // v2: hot swap (design 3.5) — PHANTOM is going away, and its dynamic WFP session
     // with it. Lift the hold explicitly so the sequence is in the log rather than
     // only implied by the process exiting.

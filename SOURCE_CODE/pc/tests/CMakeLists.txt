@@ -146,3 +146,35 @@ add_executable(UpdateVerifyTest
 )
 target_include_directories(UpdateVerifyTest PRIVATE ${CMAKE_SOURCE_DIR})
 add_test(NAME UpdateVerifyTest COMMAND UpdateVerifyTest)
+
+add_executable(PortAllocatorTest
+    PortAllocatorTest.cpp
+    ../src/global/PortAllocator.cpp
+)
+target_include_directories(PortAllocatorTest PRIVATE ${CMAKE_SOURCE_DIR})
+add_test(NAME PortAllocatorTest COMMAND PortAllocatorTest)
+
+add_executable(MarkerFilterTest
+    MarkerFilterTest.cpp
+    ../src/testing/MarkerFilter.cpp
+)
+target_include_directories(MarkerFilterTest PRIVATE ${CMAKE_SOURCE_DIR})
+add_test(NAME MarkerFilterTest COMMAND MarkerFilterTest)
+
+add_executable(TestCheckpointTest
+    TestCheckpointTest.cpp
+    ../src/testing/pipeline/TestCheckpoint.cpp
+    ../3rdparty/SQLiteCpp/src/sqlite3.c
+)
+target_include_directories(TestCheckpointTest PRIVATE
+    ${CMAKE_SOURCE_DIR}
+    ${CMAKE_SOURCE_DIR}/3rdparty/SQLiteCpp/include
+)
+add_test(NAME TestCheckpointTest COMMAND TestCheckpointTest)
+
+add_executable(SchedulePolicyTest
+    SchedulePolicyTest.cpp
+    ../src/testing/SchedulePolicy.cpp
+)
+target_include_directories(SchedulePolicyTest PRIVATE ${CMAKE_SOURCE_DIR})
+add_test(NAME SchedulePolicyTest COMMAND SchedulePolicyTest)

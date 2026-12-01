@@ -1787,6 +1787,12 @@ namespace Configs {
                 planned.append({member, hopIDs, bridges});
             }
             auto bridgePorts = MkManyPorts(bridgeCount);
+            for (const int bp : bridgePorts) {
+                if (bp <= 0) {
+                    ctx.error = "Could not reserve local ports for auto-selector Xray bridges";
+                    return {};
+                }
+            }
             int portIdx = 0;
             
             const auto builtAt = QDateTime::currentSecsSinceEpoch();
@@ -2565,6 +2571,15 @@ namespace Configs {
         buildXrayConfig(ctx);
         if (failed()) return ctx.result;
 
+        if (ctx.result->isXrayNeeded || !ctx.result->xrayConfig.isEmpty() || !ctx.result->xrayFullConfigs.isEmpty()) {
+            ctx.result->xrayOutboundDnsStrategy = getXrayOutboundDomainStrategy();
+            if (auto selector = ent->AutoSelector(); selector != nullptr) {
+                ctx.result->xrayLazyStart = true;
+                ctx.result->xrayIdleSeconds = std::max(120, selector->intervalSec * 2);
+                ctx.result->xrayFullIdleSeconds = 0;
+            }
+        }
+
         // v2: hot swap — what profile_switch will hand to SwapOutbounds.
         collectGeneration(ctx);
 
@@ -2725,7 +2740,14 @@ namespace Configs {
             if (proxy->outbound->IsXray()) xrayCount++;
             if (proxy->type == "chain") chainCount++;
         }
-        auto xrayPorts = MkManyPorts(xrayCount + 2*chainCount); // assume all chains transition twice and allocate port for them
+        const int neededXrayPorts = xrayCount + 2 * chainCount;
+        auto xrayPorts = MkManyPorts(neededXrayPorts); // assume all chains transition twice and allocate port for them
+        for (const int xp : xrayPorts) {
+            if (xp <= 0) {
+                res->error = "Could not reserve local bridge ports for test batch";
+                return res;
+            }
+        }
 
         for (const auto& item : profiles)
         {
@@ -2808,8 +2830,18 @@ namespace Configs {
             }
             int singToXrayPort = -1;
             int xrayToSingPort = -1;
-            if (item->outbound->IsXray()) singToXrayPort = xrayPorts[xrayPortIdx++];
+            if (item->outbound->IsXray()) {
+                if (xrayPortIdx >= xrayPorts.size()) {
+                    res->error = "Insufficient reserved bridge ports for Xray test outbound";
+                    return res;
+                }
+                singToXrayPort = xrayPorts[xrayPortIdx++];
+            }
             if (item->type == "chain") {
+                if (xrayPortIdx + 1 >= xrayPorts.size()) {
+                    res->error = "Insufficient reserved bridge ports for chain test outbound";
+                    return res;
+                }
                 singToXrayPort = xrayPorts[xrayPortIdx++];
                 xrayToSingPort = xrayPorts[xrayPortIdx++];
             }

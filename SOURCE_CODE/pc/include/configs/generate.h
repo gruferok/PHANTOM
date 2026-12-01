@@ -102,6 +102,11 @@ namespace Configs
         // and nowhere else; MainWindow needs to know which outbounds to overlook
         // when deciding that a rebuild changed nothing.
         QStringList volatileBridgeTags;
+        // Xray runtime fields forwarded via Start/SwapOutbounds rather than inside xrayConfig JSON.
+        QString xrayOutboundDnsStrategy;
+        bool xrayLazyStart = false;
+        int xrayIdleSeconds = 0;
+        int xrayFullIdleSeconds = 0;
     };
 
     class BuildTestConfigResult {

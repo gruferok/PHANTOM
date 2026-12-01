@@ -373,6 +373,17 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
         stop_testing_button->setEnabled(false);
         connect(stop_testing_button, &QPushButton::clicked, this, [this] { ui->menu_stop_testing->trigger(); });
         ui->horizontalLayout->addWidget(stop_testing_button);
+
+        pause_testing_button = new QPushButton(ui->menu_pause_testing->text(), this);
+        pause_testing_button->setToolTip(tr("Pauses or resumes URL/IP/speed tests, pipeline runs and pool refreshes."));
+        pause_testing_button->setEnabled(false);
+        connect(pause_testing_button, &QPushButton::clicked, this, [this] {
+            const bool paused = (testRunner != nullptr && testRunner->isPaused()) ||
+                                pipeline_is_paused() || pool_is_paused();
+            if (paused) ui->menu_resume_testing->trigger();
+            else ui->menu_pause_testing->trigger();
+        });
+        ui->horizontalLayout->addWidget(pause_testing_button);
     }
     //
     auto btnFilter = new QToolButton(this);
@@ -431,17 +442,17 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
     ui->toolButton_testing->setMenu(ui->menuTesting);
     ui->toolButton_testing->setPopupMode(QToolButton::InstantPopup);
 
-    connect(ui->menu_stop_testing, &QAction::triggered, this, [=, this]() {
-        if (pipeline_is_running()) pipeline_request_stop();
-        if (pool_is_running()) pool_request_stop();
-    });
     connect(ui->menu_pause_testing, &QAction::triggered, this, [=, this]() {
+        if (testRunner != nullptr && testRunner->isRunning()) testRunner->requestPause();
         if (pipeline_is_running()) pipeline_request_pause();
         if (pool_is_running()) pool_request_pause();
+        refresh_status();
     });
     connect(ui->menu_resume_testing, &QAction::triggered, this, [=, this]() {
+        if (testRunner != nullptr && testRunner->isRunning()) testRunner->requestResume();
         if (pipeline_is_running()) pipeline_request_resume();
         if (pool_is_running()) pool_request_resume();
+        refresh_status();
     });
     ui->toolButton_tools->setMenu(ui->menuTools);
     ui->toolButton_program->installEventFilter(this);
@@ -553,7 +564,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
             action.method = GroupSortMethod::ByTestMarker;
             if (const auto group = Configs::dataManager->groupsRepo->CurrentGroup()) {
                 action.marker_id = group->marker_sort_by.isEmpty()
-                                       ? QLatin1String(Configs::TestMarkerIDs::ReferenceSpeed)
+                                       ? QLatin1String(Configs::TestMarkerIDs::Compliance)
                                        : group->marker_sort_by;
             }
         } else if (logicalIndex == ProfilesTableModel::ColTraffic) {
@@ -724,6 +735,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
                 action->setCheckable(true);
                 action->setChecked(group->marker_sort_by == markerID);
             };
+            addMarkerAction(QLatin1String(Configs::TestMarkerIDs::Compliance), tr("Overall compliance"));
             addMarkerAction(QLatin1String(Configs::TestMarkerIDs::ReferenceSpeed), tr("Reference speed"));
 
             QSet<QString> stages;
@@ -733,6 +745,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
                 const auto markers = profile->TestMarkers();
                 for (auto it = markers.constBegin(); it != markers.constEnd(); ++it) stages.insert(it.key());
             }
+            stages.remove(QLatin1String(Configs::TestMarkerIDs::Compliance));
             stages.remove(QLatin1String(Configs::TestMarkerIDs::ReferenceSpeed));
             QStringList sortedStages(stages.begin(), stages.end());
             std::sort(sortedStages.begin(), sortedStages.end(), [](const QString& a, const QString& b) {
@@ -1010,7 +1023,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
         }
         if (testRunner->isRunning() || pipeline_is_running() || pool_is_running()) {
             ui->menu_server->addAction(ui->menu_stop_testing);
-            if (pipeline_is_paused() || pool_is_paused()) {
+            if (testRunner->isPaused() || pipeline_is_paused() || pool_is_paused()) {
                 ui->menu_server->addAction(ui->menu_resume_testing);
                 ui->menu_server->removeAction(ui->menu_pause_testing);
             } else {
@@ -1030,7 +1043,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
         ui->actionDelete_Group->setEnabled(Configs::dataManager->groupsRepo->GetAllGroupIds().size() > 1);
         if (testRunner->isRunning() || pipeline_is_running() || pool_is_running()) {
             ui->menuTesting->addAction(ui->menu_stop_testing);
-            if (pipeline_is_paused() || pool_is_paused()) {
+            if (testRunner->isPaused() || pipeline_is_paused() || pool_is_paused()) {
                 ui->menuTesting->addAction(ui->menu_resume_testing);
                 ui->menuTesting->removeAction(ui->menu_pause_testing);
             } else {
@@ -1185,7 +1198,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
         testRunner->runUrlTests(get_now_selected_list());
     });
     connect(ui->actionUrl_Test_Group, &QAction::triggered, this, [=,this]() {
-        testRunner->runUrlTests(Configs::dataManager->groupsRepo->CurrentGroup()->Profiles());
+        const auto group = Configs::dataManager->groupsRepo->CurrentGroup();
+        if (group == nullptr) return;
+        testRunner->runUrlTests(group->Profiles(), {}, {}, group->id);
     });
     connect(ui->actionSpeedtest_Current, &QAction::triggered, this, [=,this]()
     {
@@ -1200,13 +1215,19 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
     });
     connect(ui->actionSpeedtest_Group, &QAction::triggered, this, [=,this]()
     {
-        testRunner->runSpeedTests(Configs::dataManager->groupsRepo->CurrentGroup()->Profiles());
+        const auto group = Configs::dataManager->groupsRepo->CurrentGroup();
+        if (group == nullptr) return;
+        TestRunner::SpeedTestOptions opts;
+        opts.checkpointGroupId = group->id;
+        testRunner->runSpeedTests(group->Profiles(), opts, {}, {});
     });
     connect(ui->actionResolve_Selected_Out_IP, &QAction::triggered, this, [=,this]() {
         testRunner->runIpTests(get_now_selected_list());
     });
     connect(ui->actionResolve_Out_IP, &QAction::triggered, this, [=,this]() {
-        testRunner->runIpTests(Configs::dataManager->groupsRepo->CurrentGroup()->Profiles());
+        const auto group = Configs::dataManager->groupsRepo->CurrentGroup();
+        if (group == nullptr) return;
+        testRunner->runIpTests(group->Profiles());
     });
     // One "stop" for everything long-running: a pipeline run and a pool refresh are as much
     // "testing" from where the user sits as a URL sweep is, and a second menu item for each
@@ -1377,10 +1398,18 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
         // themselves whether anything may start - so whichever goes first, the
         // second one finds the machine busy and waits a minute.
         connect(recheckTimer, &QTimer::timeout, this, [this] {
+            check_pool_auto_updates();
             check_group_rechecks();
             check_group_auto_updates();
         });
         recheckTimer->start(60 * 1000);
+
+        QTimer::singleShot(1500, this, [this] {
+            resume_interrupted_tests();
+            check_pool_auto_updates();
+            check_group_rechecks();
+            check_group_auto_updates();
+        });
 
         auto* watchdogTimer = new QTimer(this);
         connect(watchdogTimer, &QTimer::timeout, this, [this] { service_watchdog_tick(); });

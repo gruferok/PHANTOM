@@ -16,6 +16,7 @@ namespace Configs {
     class PoolSourcesRepo;
     // v2: subscription blacklist
     class BlacklistRepo;
+    class TestCheckpointsRepo;
 
     void initDB(const std::string& dbPath);
 
@@ -45,6 +46,7 @@ namespace Configs {
         std::unique_ptr<PoolSourcesRepo> poolSourcesRepo;
         // v2: subscription blacklist
         std::unique_ptr<BlacklistRepo> blacklistRepo;
+        std::unique_ptr<TestCheckpointsRepo> testCheckpointsRepo;
 
         explicit DatabaseManager(const std::string& dbPath);
         ~DatabaseManager() = default;

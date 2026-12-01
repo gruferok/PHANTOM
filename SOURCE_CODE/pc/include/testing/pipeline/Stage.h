@@ -100,6 +100,10 @@ namespace Configs {
         // counters are the same either way. Called from whatever thread applied
         // the result, so the runner's end of it has to be thread-safe.
         std::function<void(int profileID, const QString& reason)> onRejected;
+
+        // Called from probe threads when a profile settles on an explicit pass
+        // or fail verdict within a stage, enabling durable mid-stage checkpoints.
+        std::function<void(int profileID, bool passed, const QString& reason)> onItemVerdict;
     };
 
     // One filtering step. Kept deliberately small: a new stage is a new class,

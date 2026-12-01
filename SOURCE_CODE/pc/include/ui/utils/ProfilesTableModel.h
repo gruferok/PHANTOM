@@ -5,6 +5,9 @@
 #include <QHash>
 #include <QColor>
 #include <memory>
+#include <vector>
+
+#include "include/testing/MarkerFilter.h"
 
 namespace Configs {
     class Profile;
@@ -43,7 +46,12 @@ public:
         QString address;
         QString name;
         QString country;
+        QString displayTestResult;
         int port = 0;
+        int latency = 0;
+        qint64 dlBps = 0;
+        qint64 ulBps = 0;
+        std::vector<Configs::MarkerSnapshot> markers;
     };
 
     explicit ProfilesTableModel(QObject *parent = nullptr);

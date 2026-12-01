@@ -4,6 +4,8 @@
 #include "include/database/GroupsRepo.h"
 #include "include/database/ProfilesRepo.h"
 #include "include/database/SettingsRepo.h"
+#include "include/database/TestCheckpointsRepo.h"
+#include "include/testing/pipeline/TestCheckpoint.h"
 #include "include/database/entities/Group.h"
 #include "include/database/entities/PipelinePlan.h"
 #include "include/global/Configs.hpp"
@@ -18,6 +20,7 @@
 #include <QSet>
 #include <QThread>
 
+#include <algorithm>
 #include <atomic>
 #include <memory>
 #include <utility>
@@ -198,6 +201,129 @@ namespace Configs {
             std::atomic<bool> stop_{false};
             QSemaphore exited_;
             std::atomic<bool> finished_{false};
+        };
+
+        class CheckpointTracker {
+        public:
+            CheckpointTracker(int groupId, int planId, int stageIndex, int totalStages,
+                              const std::string& stageId, bool rescue,
+                              const QList<int>& inputIds,
+                              const std::vector<int>& initialCompleted,
+                              const QList<int>& initialAlive,
+                              const QList<int>& initialRejected,
+                              const QHash<int, QString>& initialReasons,
+                              const QHash<int, int>& initialRescuedChains)
+                : rescue_(rescue) {
+                rec_.groupId = groupId;
+                rec_.planId = planId;
+                rec_.mode = "pipeline";
+                rec_.stageIndex = stageIndex;
+                rec_.totalStages = totalStages;
+                rec_.stageId = stageId;
+                rec_.targetIds.reserve(inputIds.size());
+                for (const int id : inputIds) rec_.targetIds.push_back(id);
+                rec_.completedIds = initialCompleted;
+                for (const int id : initialAlive) rec_.aliveIds.push_back(id);
+                for (const int id : initialRejected) rec_.rejectedIds.push_back(id);
+                for (auto it = initialReasons.constBegin(); it != initialReasons.constEnd(); ++it) {
+                    rec_.reasons[it.key()] = it.value().toStdString();
+                }
+                for (auto it = initialRescuedChains.constBegin(); it != initialRescuedChains.constEnd(); ++it) {
+                    rec_.rescuedChains[it.key()] = it.value();
+                }
+                timer_.start();
+            }
+
+            void RecordVerdict(int profileID, bool passed, const QString& reason) {
+                TestCheckpointRecord snapshot;
+                bool shouldFlush = false;
+                {
+                    QMutexLocker lock(&mu_);
+                    AppendUniqueCompletedIds(rec_.completedIds, {profileID});
+                    if (!rescue_) {
+                        if (passed) {
+                            if (std::find(rec_.aliveIds.begin(), rec_.aliveIds.end(), profileID) == rec_.aliveIds.end()) {
+                                rec_.aliveIds.push_back(profileID);
+                            }
+                            rec_.rejectedIds.erase(std::remove(rec_.rejectedIds.begin(), rec_.rejectedIds.end(), profileID),
+                                                   rec_.rejectedIds.end());
+                            rec_.reasons.erase(profileID);
+                        } else {
+                            rec_.aliveIds.erase(std::remove(rec_.aliveIds.begin(), rec_.aliveIds.end(), profileID),
+                                                rec_.aliveIds.end());
+                            if (std::find(rec_.rejectedIds.begin(), rec_.rejectedIds.end(), profileID) == rec_.rejectedIds.end()) {
+                                rec_.rejectedIds.push_back(profileID);
+                            }
+                            if (!reason.isEmpty()) rec_.reasons[profileID] = reason.toStdString();
+                        }
+                    } else {
+                        if (!passed && !reason.isEmpty()) rec_.reasons[profileID] = reason.toStdString();
+                    }
+                    ++pendingWrites_;
+                    if (pendingWrites_ >= 15 || timer_.elapsed() >= 2000) {
+                        rec_.updatedAt = QDateTime::currentSecsSinceEpoch();
+                        snapshot = rec_;
+                        pendingWrites_ = 0;
+                        timer_.restart();
+                        shouldFlush = true;
+                    }
+                }
+                if (shouldFlush && dataManager->testCheckpointsRepo != nullptr) {
+                    dataManager->testCheckpointsRepo->Save(snapshot);
+                }
+            }
+
+            void FlushNow() {
+                TestCheckpointRecord snapshot;
+                {
+                    QMutexLocker lock(&mu_);
+                    rec_.updatedAt = QDateTime::currentSecsSinceEpoch();
+                    snapshot = rec_;
+                    pendingWrites_ = 0;
+                    timer_.restart();
+                }
+                if (dataManager->testCheckpointsRepo != nullptr) {
+                    dataManager->testCheckpointsRepo->Save(snapshot);
+                }
+            }
+
+            void FlushBoundary(const QList<int>& alive, const QList<int>& rejected,
+                               const QHash<int, QString>& reasons, const QHash<int, int>& rescuedChains,
+                               int nextStageIndex) {
+                TestCheckpointRecord snapshot;
+                {
+                    QMutexLocker lock(&mu_);
+                    rec_.stageIndex = nextStageIndex;
+                    rec_.completedIds.clear();
+                    rec_.targetIds.clear();
+                    rec_.aliveIds.clear();
+                    for (const int id : alive) rec_.aliveIds.push_back(id);
+                    rec_.rejectedIds.clear();
+                    for (const int id : rejected) rec_.rejectedIds.push_back(id);
+                    rec_.reasons.clear();
+                    for (auto it = reasons.constBegin(); it != reasons.constEnd(); ++it) {
+                        rec_.reasons[it.key()] = it.value().toStdString();
+                    }
+                    rec_.rescuedChains.clear();
+                    for (auto it = rescuedChains.constBegin(); it != rescuedChains.constEnd(); ++it) {
+                        rec_.rescuedChains[it.key()] = it.value();
+                    }
+                    rec_.updatedAt = QDateTime::currentSecsSinceEpoch();
+                    snapshot = rec_;
+                    pendingWrites_ = 0;
+                    timer_.restart();
+                }
+                if (dataManager->testCheckpointsRepo != nullptr) {
+                    dataManager->testCheckpointsRepo->Save(snapshot);
+                }
+            }
+
+        private:
+            bool rescue_ = false;
+            QMutex mu_;
+            TestCheckpointRecord rec_;
+            int pendingWrites_ = 0;
+            QElapsedTimer timer_;
         };
     } // namespace
 
@@ -427,11 +553,58 @@ namespace Configs {
         // the stage: a run that is on its last stage and one that has barely
         // started look the same otherwise.
         const int stageCount = static_cast<int>(steps.size());
+        const bool persistCheckpoint = candidateIDs.isEmpty() && dataManager->testCheckpointsRepo != nullptr;
+
+        int resumeStepIndex = 0;
+        std::vector<int> resumedStageCompleted;
+        QSet<int> resumedRejectedSet;
+        if (persistCheckpoint && !steps.empty()) {
+            const auto saved = dataManager->testCheckpointsRepo->Load(group->id);
+            if (saved.has_value() && saved->mode == "pipeline" &&
+                (saved->planId == plan->id || saved->planId < 0)) {
+                const QList<int> currentList = group->Profiles();
+                const QSet<int> validSet(currentList.begin(), currentList.end());
+
+                if (!saved->aliveIds.empty() || !saved->rejectedIds.empty()) {
+                    QList<int> restoredAlive;
+                    for (const int id : saved->aliveIds) {
+                        if (validSet.contains(id) && id != group->reference_profile_id) restoredAlive.append(id);
+                    }
+                    QList<int> restoredRejected;
+                    for (const int id : saved->rejectedIds) {
+                        if (validSet.contains(id) && id != group->reference_profile_id) {
+                            restoredRejected.append(id);
+                            resumedRejectedSet.insert(id);
+                        }
+                    }
+                    alive = std::move(restoredAlive);
+                    rejected = std::move(restoredRejected);
+                }
+                for (const auto& [id, msg] : saved->reasons) {
+                    if (validSet.contains(id)) reasons.insert(id, QString::fromStdString(msg));
+                }
+                for (const auto& [chainId, candId] : saved->rescuedChains) {
+                    if (validSet.contains(candId) && dataManager->profilesRepo->GetProfile(chainId) != nullptr) {
+                        rescuedChains.insert(chainId, candId);
+                    }
+                }
+                resumeStepIndex = std::clamp(saved->stageIndex, 0, stageCount - 1);
+                resumedStageCompleted = saved->completedIds;
+                if (log) {
+                    log(QObject::tr("Resuming interrupted pipeline from stage %1 of %2 (%3 already processed in stage).")
+                            .arg(resumeStepIndex + 1)
+                            .arg(stageCount)
+                            .arg(resumedStageCompleted.size()));
+                }
+            }
+        }
+
         int stageIndex = 0;
 
         for (size_t i = 0; i < steps.size(); ++i) {
             const auto& planStage = *steps[i].plan;
             ++stageIndex;
+            if (static_cast<int>(i) < resumeStepIndex) continue;
 
             while (pauseRequested && pauseRequested() && (!stopRequested || !stopRequested())) {
                 QThread::msleep(100);
@@ -551,7 +724,73 @@ namespace Configs {
                 };
             }
 
-            StageResult outcome = stage->run(ctx, input);
+            QList<int> stageInput = input;
+            QList<int> preKeep;
+            QList<int> preReject;
+            QList<int> preRelocate;
+            QHash<int, int> preChainOf;
+            if (static_cast<int>(i) == resumeStepIndex && !resumedStageCompleted.empty()) {
+                const QSet<int> completedSet(resumedStageCompleted.begin(), resumedStageCompleted.end());
+                QList<int> remainingInput;
+                for (const int id : input) {
+                    if (!completedSet.contains(id)) {
+                        remainingInput.append(id);
+                        continue;
+                    }
+                    if (rescue) {
+                        const int chainID = rescuedChains.key(id, -1);
+                        if (chainID >= 0) {
+                            preRelocate.append(id);
+                            preChainOf.insert(id, chainID);
+                        } else {
+                            preKeep.append(id);
+                        }
+                    } else {
+                        if (resumedRejectedSet.contains(id)) preReject.append(id);
+                        else preKeep.append(id);
+                    }
+                }
+                stageInput = std::move(remainingInput);
+                if (log && stageInput.size() < input.size()) {
+                    log(QObject::tr("Stage "%1": %2 of %3 profiles remaining after checkpoint.")
+                            .arg(stage->displayName())
+                            .arg(stageInput.size())
+                            .arg(input.size()));
+                }
+            }
+
+            std::shared_ptr<CheckpointTracker> tracker;
+            if (persistCheckpoint) {
+                const auto initCompleted = (static_cast<int>(i) == resumeStepIndex)
+                                               ? resumedStageCompleted
+                                               : std::vector<int>{};
+                tracker = std::make_shared<CheckpointTracker>(
+                    group->id, plan->id, static_cast<int>(i), stageCount,
+                    stage->id().toStdString(), rescue, input, initCompleted,
+                    alive, rejected, reasons, rescuedChains);
+                ctx.onItemVerdict = [tracker](const int profileID, const bool passed, const QString& why) {
+                    tracker->RecordVerdict(profileID, passed, why);
+                };
+            }
+
+            StageResult outcome;
+            if (!stageInput.isEmpty()) {
+                outcome = stage->run(ctx, stageInput);
+            }
+            if (!preKeep.isEmpty() || !preReject.isEmpty() || !preRelocate.isEmpty()) {
+                outcome.keep = preKeep + outcome.keep;
+                outcome.reject = preReject + outcome.reject;
+                outcome.relocate = preRelocate + outcome.relocate;
+                for (auto it = preChainOf.constBegin(); it != preChainOf.constEnd(); ++it) {
+                    outcome.chainOf.insert(it.key(), it.value());
+                }
+                for (const int id : preReject) {
+                    if (reasons.contains(id) && !outcome.reasons.contains(id)) {
+                        outcome.reasons.insert(id, reasons.value(id));
+                    }
+                }
+            }
+            if (tracker != nullptr) tracker->FlushNow();
 
             // Before anything else touches the report: this stops the filer's thread
             // and flushes the tail, so from here on only this thread is writing.
@@ -686,6 +925,9 @@ namespace Configs {
             if (recordStageMarkers(stage->id(), outcome, rescue, markerChains) && progress.markersChanged) {
                 progress.markersChanged();
             }
+            if (tracker != nullptr && i + 1 < steps.size()) {
+                tracker->FlushBoundary(alive, rejected, reasons, rescuedChains, static_cast<int>(i + 1));
+            }
 
             // The legacy filing boundary now records report entries only; the
             // markers above are the verdict, and no profile is deleted or moved.
@@ -733,6 +975,9 @@ namespace Configs {
             report.quarantineGroupID = owner->quarantine_group_id;
             report.chainGroupID = owner->chain_group_id;
             report.sourceGroupID = group->id;
+            if (persistCheckpoint && !dataManager->settingsRepo->prepare_exit) {
+                dataManager->testCheckpointsRepo->Clear(group->id);
+            }
             if (progress.finished) progress.finished();
             return report;
         }
@@ -791,12 +1036,18 @@ namespace Configs {
             if (log) log(QObject::tr("Nothing more filed: %1").arg(report.abortReason));
             report.quarantineGroupID = owner->quarantine_group_id;
             report.chainGroupID = owner->chain_group_id;
+            if (persistCheckpoint && !dataManager->settingsRepo->prepare_exit) {
+                dataManager->testCheckpointsRepo->Clear(group->id);
+            }
             if (progress.finished) progress.finished();
             return report;
         }
 
         fileResults(group, owner, plan, report, filer, log);
         report.alreadyFiled = filer.FiledCount();
+        if (persistCheckpoint && !dataManager->settingsRepo->prepare_exit) {
+            dataManager->testCheckpointsRepo->Clear(group->id);
+        }
         if (progress.finished) progress.finished();
 
         // Read after filing: fileResults is what creates the groups on demand.

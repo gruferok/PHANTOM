@@ -79,11 +79,14 @@ void MainWindow::refresh_pool() {
             [] { return poolStop.load(); },
             [] { return poolPaused.load(); });
 
+        poolRefreshing.store(false);
+
         runOnUiThread([this, report] {
             refresh_proxy_list();
 
             if (report.aborted) {
                 MessageBoxWarning(software_name, tr("Pool refresh cancelled: %1").arg(report.abortReason));
+                drain_scheduled_queue();
                 return;
             }
 
@@ -111,10 +114,16 @@ void MainWindow::refresh_pool() {
                                 .arg(failed.join(", ")));
             }
 
-            if (!Configs::dataManager->settingsRepo->pool_run_plan_after_update) return;
+            if (!Configs::dataManager->settingsRepo->pool_run_plan_after_update) {
+                drain_scheduled_queue();
+                return;
+            }
 
             auto pool = Configs::dataManager->groupsRepo->GetGroup(report.poolGroupID);
-            if (pool == nullptr) return;
+            if (pool == nullptr) {
+                drain_scheduled_queue();
+                return;
+            }
             run_pipeline_for(pool);
         });
     });

@@ -122,6 +122,7 @@ namespace Configs {
             {"dns_cache_capacity", &dns_cache_capacity},
             {"pool_group_id",          &pool_group_id},
             {"pool_quarantine_hours",  &pool_quarantine_hours},
+            {"pool_auto_update_minutes", &pool_auto_update_minutes},
             {"watchdog_check_id",      &watchdog_check_id},
             {"watchdog_interval_sec",  &watchdog_interval_sec},
             {"studio_browser_port",    &studio_browser_port},
@@ -198,6 +199,7 @@ namespace Configs {
             {"url_scheme_mirror",          &url_scheme_mirror},
             {"studio_browser_path",        &studio_browser_path},
             {"studio_browser_profile",     &studio_browser_profile},
+            {"pool_auto_update_at",        &pool_auto_update_at},
         };
 
         stringListMap = {
@@ -265,6 +267,8 @@ namespace Configs {
                 sub_auto_update_last = str.toLongLong();
             } else if (key == "route_auto_update_last") {
                 route_auto_update_last = str.toLongLong();
+            } else if (key == "pool_auto_update_last") {
+                pool_auto_update_last = str.toLongLong();
             }
         }
     }
@@ -308,6 +312,8 @@ namespace Configs {
             QString::number(sub_auto_update_last).toStdString());
         keyValues.emplace_back("route_auto_update_last",
             QString::number(route_auto_update_last).toStdString());
+        keyValues.emplace_back("pool_auto_update_last",
+            QString::number(pool_auto_update_last).toStdString());
 
         db.execBatchSettingsReplace(keyValues);
     }
