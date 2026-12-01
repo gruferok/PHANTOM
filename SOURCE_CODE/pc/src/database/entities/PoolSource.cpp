@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QRegularExpression>
 #include <QSet>
+#include <QUrl>
 
 namespace Configs {
     QString SourceKindToString(SourceKind kind) {
@@ -53,45 +54,58 @@ namespace Configs {
         return urls;
     }
 
+    QString FormatSourceUrlLabel(const QString& rawUrl) {
+        const QString url = rawUrl.trimmed();
+        if (url.isEmpty()) return {};
+        static const QRegularExpression rawRe(
+            R"(^https?://raw\.githubusercontent\.com/([^/\s]+)/([^/\s]+)/[^/\s]+/(.+)$)",
+            QRegularExpression::CaseInsensitiveOption);
+        if (const auto m = rawRe.match(url); m.hasMatch()) {
+            const QString filename = m.captured(3).section('/', -1);
+            return filename.isEmpty() ? (m.captured(1) + '/' + m.captured(2))
+                                      : (m.captured(1) + '/' + m.captured(2) + " (" + filename + ")");
+        }
+        static const QRegularExpression ghRe(
+            R"(^(?:https?://)?(?:www\.)?github\.com/([^/\s]+)/([^/\s?#]+)(?:/(?:tree|blob)/[^/\s?#]+(?:/([^\s?#]*))?)?)",
+            QRegularExpression::CaseInsensitiveOption);
+        if (const auto match = ghRe.match(url); match.hasMatch()) {
+            QString owner = match.captured(1);
+            QString repo = match.captured(2);
+            if (repo.endsWith(QLatin1String(".git"), Qt::CaseInsensitive)) repo.chop(4);
+            QString subPath = match.captured(3);
+            while (subPath.endsWith('/')) subPath.chop(1);
+            if (!subPath.isEmpty()) {
+                return owner + '/' + repo + '/' + subPath;
+            }
+            return owner + '/' + repo;
+        }
+        const QUrl parsed(url);
+        if (parsed.isValid() && !parsed.host().isEmpty()) {
+            QString path = parsed.path();
+            if (path == QLatin1String("/")) path.clear();
+            QString combined = parsed.host() + path;
+            if (combined.size() > 64) combined = combined.left(61) + QStringLiteral("...");
+            return combined;
+        }
+        return url.left(80);
+    }
+
     QString FormatDefaultSourceName(const PoolSource& source) {
         if (source.kind == SourceKind::Repository) {
-            static const QRegularExpression ghRe(
-                R"(^(?:https?://)?(?:www\.)?github\.com/([^/\s]+)/([^/\s?#]+)(?:/(?:tree|blob)/[^/\s?#]+(?:/([^\s?#]*))?)?)",
-                QRegularExpression::CaseInsensitiveOption);
-            const auto match = ghRe.match(source.payload.trimmed());
-            if (match.hasMatch()) {
-                QString owner = match.captured(1);
-                QString repo = match.captured(2);
-                if (repo.endsWith(QLatin1String(".git"), Qt::CaseInsensitive)) repo.chop(4);
-                QString subPath = match.captured(3);
-                while (subPath.endsWith('/')) subPath.chop(1);
-                if (!subPath.isEmpty()) {
-                    return owner + '/' + repo + '/' + subPath;
-                }
-                return owner + '/' + repo;
-            }
-            const QString payload = source.payload.trimmed();
-            return payload.isEmpty() ? QObject::tr("Unnamed repository") : payload.left(80);
+            const QString label = FormatSourceUrlLabel(source.payload);
+            return label.isEmpty() ? QObject::tr("Unnamed repository") : label;
         }
 
         if (source.kind == SourceKind::Subscription) {
-            const QString url = source.payload.trimmed();
-            if (url.isEmpty()) return QObject::tr("Unnamed subscription");
-            static const QRegularExpression rawRe(
-                R"(^https?://raw\.githubusercontent\.com/([^/\s]+)/([^/\s]+)/[^/\s]+/(.+)$)",
-                QRegularExpression::CaseInsensitiveOption);
-            if (const auto m = rawRe.match(url); m.hasMatch()) {
-                const QString filename = m.captured(3).section('/', -1);
-                return m.captured(1) + '/' + m.captured(2) + " (" + filename + ")";
-            }
-            return url.left(80);
+            const QString label = FormatSourceUrlLabel(source.payload);
+            return label.isEmpty() ? QObject::tr("Unnamed subscription") : label;
         }
 
         if (source.kind == SourceKind::UrlList) {
             const auto urls = source.Urls();
             if (urls.isEmpty()) return QObject::tr("Unnamed URL list");
-            if (urls.size() == 1) return urls.first().left(80);
-            return QObject::tr("%1 (+%2)").arg(urls.first().left(60)).arg(urls.size() - 1);
+            if (urls.size() == 1) return FormatSourceUrlLabel(urls.first());
+            return QObject::tr("%1 (+%2)").arg(FormatSourceUrlLabel(urls.first()).left(56)).arg(urls.size() - 1);
         }
 
         if (source.kind == SourceKind::Raw) {

@@ -13,6 +13,7 @@ namespace GroupSortMethod {
         ById,
         ByTraffic,
         BySecurity,
+        BySource,
         ByTestMarker,
     };
 }

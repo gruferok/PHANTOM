@@ -3,6 +3,8 @@
 #include <QAbstractTableModel>
 #include <QList>
 #include <QHash>
+#include <QPair>
+#include <QStringList>
 #include <QColor>
 #include <memory>
 #include <vector>
@@ -47,6 +49,8 @@ public:
         QString name;
         QString country;
         QString displayTestResult;
+        QString source;
+        QString sourceDetail;
         int port = 0;
         int latency = 0;
         qint64 dlBps = 0;
@@ -82,6 +86,11 @@ public:
     // Null if the profile could not be loaded; valid until the next model change.
     const FilterKey *filterKeyAt(int row) const;
 
+    // Live facet lists computed from the current table for filter dropdowns.
+    QStringList availableCountries() const;
+    QList<QPair<QString, int>> availableSources() const;
+    QList<QPair<QString, QString>> availableMarkerStages() const;
+
 private:
     void ensureCached(int profileId) const;
     void evictOne() const;
@@ -95,7 +104,13 @@ private:
     // profile -> pool source, read once per table refresh. Two small hashes rather than a
     // per-row query: the source column is drawn for every visible row on every repaint.
     void ensurePoolIndex() const;
-    [[nodiscard]] QString sourceNameFor(int profileId) const;
+    struct SourceEntry {
+        QString name;
+        QString detail;
+    };
+    [[nodiscard]] SourceEntry sourceEntryFor(int profileId, int gid) const;
+    [[nodiscard]] QString sourceNameFor(int profileId, int gid) const;
+    void populateFilterKey(const std::shared_ptr<Configs::Profile> &profile, FilterKey &key) const;
 
     QList<int> m_profileIds;
     mutable QHash<int, int> id2row;
@@ -107,6 +122,7 @@ private:
     mutable bool m_filterIndexBuilt = false;
 
     mutable QHash<int, int> m_profileToSource;
-    mutable QHash<int, QString> m_sourceNames;
+    mutable QHash<int, SourceEntry> m_sourceEntries;
+    mutable QHash<int, SourceEntry> m_groupSourceEntries;
     mutable bool m_poolIndexBuilt = false;
 };

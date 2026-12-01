@@ -830,8 +830,10 @@ void TestRunner::pollSpeedTest(const QMap<QString, int>& tag2entID, bool testCur
 
         if (result.error.value().empty() && !result.cancelled.value())
         {
-            if (!result.dl_speed.value().empty()) profile->dl_speed = QString::fromStdString(result.dl_speed.value());
-            if (!result.ul_speed.value().empty()) profile->ul_speed = QString::fromStdString(result.ul_speed.value());
+            const QString dlStr = QString::fromStdString(result.dl_speed.value());
+            const QString ulStr = QString::fromStdString(result.ul_speed.value());
+            if (!dlStr.isEmpty() && !dlStr.startsWith('-')) profile->dl_speed = dlStr;
+            if (!ulStr.isEmpty() && !ulStr.startsWith('-')) profile->ul_speed = ulStr;
             if (profile->latency <= 0 && result.latency.value() > 0) profile->SetLatency(result.latency.value());
             if (!result.server_country.value().empty()) profile->test_country = CountryNameToCode(QString::fromStdString(result.server_country.value()));
             mw_->refresh_proxy_list({profile->id});
@@ -943,13 +945,15 @@ void TestRunner::runSpeedProbe(const Target& target, const SpeedTestOptions& opt
 
         const auto error = QString::fromStdString(res.error.value());
         if (error.isEmpty()) {
-            ent->dl_speed = QString::fromStdString(res.dl_speed.value());
-            ent->ul_speed = QString::fromStdString(res.ul_speed.value());
+            const QString dlStr = QString::fromStdString(res.dl_speed.value());
+            const QString ulStr = QString::fromStdString(res.ul_speed.value());
+            ent->dl_speed = dlStr.startsWith('-') ? QString() : dlStr;
+            ent->ul_speed = ulStr.startsWith('-') ? QString() : ulStr;
             // v2: the numbers behind those strings. A mode that measured only one
             // direction leaves the other at 0 ("not measured"), which is what the
-            // speed floor reads as "nothing to judge".
-            ent->dl_bps = req.test_download || req.simple_download ? res.dl_bps.value() : 0;
-            ent->ul_bps = req.test_upload ? res.ul_bps.value() : 0;
+            // speed floor reads as "nothing to judge". Guard negative sentinels.
+            ent->dl_bps = (req.test_download || req.simple_download) ? std::max<qint64>(0, res.dl_bps.value()) : 0;
+            ent->ul_bps = req.test_upload ? std::max<qint64>(0, res.ul_bps.value()) : 0;
             if (ent->latency <= 0 && res.latency.value() > 0) ent->SetLatency(res.latency.value());
             if (!res.server_country.value().empty()) ent->test_country = CountryNameToCode(QString::fromStdString(res.server_country.value()));
         } else if (isTestAborted(error)) {

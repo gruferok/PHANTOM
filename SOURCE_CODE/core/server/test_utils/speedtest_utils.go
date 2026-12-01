@@ -2,6 +2,7 @@ package test_utils
 
 import (
 	"context"
+	"math"
 	"errors"
 	"fmt"
 	"io"
@@ -274,11 +275,22 @@ func speedTestWithDialer(ctx context.Context, dialer func(ctx context.Context, n
 			if testErr != nil {
 				res.Error = testErr
 			}
-			res.DlSpeed = internal.BrateToStr(float64(srv.DLSpeed))
-			res.UlSpeed = internal.BrateToStr(float64(srv.ULSpeed))
-			// v2: speedtest-go's ByteRate is float64 bytes per second.
-			res.DlBps = int64(srv.DLSpeed)
-			res.UlBps = int64(srv.ULSpeed)
+			dlVal := float64(srv.DLSpeed)
+			if !testDl || math.IsNaN(dlVal) || math.IsInf(dlVal, 0) || dlVal < 0 {
+				res.DlSpeed = ""
+				res.DlBps = 0
+			} else {
+				res.DlSpeed = internal.BrateToStr(dlVal)
+				res.DlBps = int64(dlVal)
+			}
+			ulVal := float64(srv.ULSpeed)
+			if !testUl || math.IsNaN(ulVal) || math.IsInf(ulVal, 0) || ulVal < 0 {
+				res.UlSpeed = ""
+				res.UlBps = 0
+			} else {
+				res.UlSpeed = internal.BrateToStr(ulVal)
+				res.UlBps = int64(ulVal)
+			}
 			res.DlBytes = srv.Context.GetTotalDownload()
 			res.UlBytes = srv.Context.GetTotalUpload()
 			res.Latency = int32(srv.Latency.Milliseconds())
@@ -289,12 +301,21 @@ func speedTestWithDialer(ctx context.Context, dialer func(ctx context.Context, n
 			return ctx.Err()
 		case <-ticker.C:
 			dlRate := srv.Context.GetEWMADownloadRate()
+			if !testDl || math.IsNaN(dlRate) || math.IsInf(dlRate, 0) || dlRate < 0 {
+				res.DlSpeed = ""
+				res.DlBps = 0
+			} else {
+				res.DlSpeed = internal.BrateToStr(dlRate)
+				res.DlBps = int64(dlRate)
+			}
 			ulRate := srv.Context.GetEWMAUploadRate()
-			res.DlSpeed = internal.BrateToStr(dlRate)
-			res.UlSpeed = internal.BrateToStr(ulRate)
-			// v2: partial rates while the test runs, from the same EWMA.
-			res.DlBps = int64(dlRate)
-			res.UlBps = int64(ulRate)
+			if !testUl || math.IsNaN(ulRate) || math.IsInf(ulRate, 0) || ulRate < 0 {
+				res.UlSpeed = ""
+				res.UlBps = 0
+			} else {
+				res.UlSpeed = internal.BrateToStr(ulRate)
+				res.UlBps = int64(ulRate)
+			}
 			res.DlBytes = srv.Context.GetTotalDownload()
 			res.UlBytes = srv.Context.GetTotalUpload()
 			res.Latency = int32(srv.Latency.Milliseconds())

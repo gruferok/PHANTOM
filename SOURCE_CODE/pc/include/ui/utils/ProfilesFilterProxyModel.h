@@ -5,17 +5,22 @@
 
 class ProfilesTableModel;
 
-// Filters the profiles table by the filter header's four fields. Hiding rows
-// rather than resetting the source model is what keeps the selection, current
-// row, scroll position and profile cache alive across a filter change.
+// Filters the profiles table by the filter header's fields. Hiding rows rather
+// than resetting the source model keeps the selection, current row, scroll
+// position and profile cache alive across a filter change.
 class ProfilesFilterProxyModel : public QSortFilterProxyModel {
     Q_OBJECT
+
 public:
     explicit ProfilesFilterProxyModel(QObject *parent = nullptr);
 
     // An empty string disables that test. `address` also accepts "port=N",
-    // "port=MIN:MAX", "port=MIN:" and "port=:MAX".
-    void setFilters(const QString &type, const QString &address, const QString &name, const QString &country);
+    // "port=MIN:MAX", "port=MIN:" and "port=:MAX". `testQuery` and
+    // `markersQuery` both accept MarkerFilter expressions (ping<..., dl>=...,
+    // ul>=..., pass/fail/tested/untested/allpass, country code, stage:pass).
+    void setFilters(const QString &type, const QString &address, const QString &name,
+                    const QString &testQuery, const QString &sourceQuery = {},
+                    const QString &markersQuery = {});
     bool hasActiveFilter() const;
 
     ProfilesTableModel *profilesModel() const;
@@ -33,5 +38,7 @@ private:
     QString m_type;
     QString m_address;
     QString m_name;
-    QString m_country;
+    QString m_testQuery;
+    QString m_sourceQuery;
+    QString m_markersQuery;
 };

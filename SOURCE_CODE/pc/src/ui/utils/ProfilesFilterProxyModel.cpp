@@ -1,4 +1,5 @@
 #include "include/ui/utils/ProfilesFilterProxyModel.h"
+
 #include "include/ui/utils/ProfilesTableModel.h"
 #include "include/testing/MarkerFilter.h"
 
@@ -18,16 +19,23 @@ ProfilesTableModel *ProfilesFilterProxyModel::profilesModel() const {
 }
 
 bool ProfilesFilterProxyModel::hasActiveFilter() const {
-    return !m_type.isEmpty() || !m_address.isEmpty() || !m_name.isEmpty() || !m_country.isEmpty();
+    return !m_type.isEmpty() || !m_address.isEmpty() || !m_name.isEmpty() ||
+           !m_testQuery.isEmpty() || !m_sourceQuery.isEmpty() || !m_markersQuery.isEmpty();
 }
 
 void ProfilesFilterProxyModel::setFilters(const QString &type, const QString &address,
-                                          const QString &name, const QString &country) {
-    if (m_type == type && m_address == address && m_name == name && m_country == country) return;
+                                          const QString &name, const QString &testQuery,
+                                          const QString &sourceQuery, const QString &markersQuery) {
+    if (m_type == type && m_address == address && m_name == name &&
+        m_testQuery == testQuery && m_sourceQuery == sourceQuery && m_markersQuery == markersQuery) {
+        return;
+    }
     m_type = type;
     m_address = address;
     m_name = name;
-    m_country = country;
+    m_testQuery = testQuery;
+    m_sourceQuery = sourceQuery;
+    m_markersQuery = markersQuery;
     invalidateRowsFilter();
 }
 
@@ -53,10 +61,8 @@ bool ProfilesFilterProxyModel::portMatches(int port) const {
 
 bool ProfilesFilterProxyModel::filterAcceptsRow(int sourceRow, const QModelIndex &) const {
     if (!hasActiveFilter()) return true;
-
     auto *model = profilesModel();
     if (!model) return true;
-
     // A profile that failed to load stays visible rather than becoming unreachable.
     const auto *key = model->filterKeyAt(sourceRow);
     if (!key) return true;
@@ -70,7 +76,14 @@ bool ProfilesFilterProxyModel::filterAcceptsRow(int sourceRow, const QModelIndex
     }
     if (!m_name.isEmpty() && !key->name.contains(m_name, Qt::CaseInsensitive)) return false;
     if (!m_type.isEmpty() && !key->type.contains(m_type, Qt::CaseInsensitive)) return false;
-    if (!m_country.isEmpty()) {
+    if (!m_sourceQuery.isEmpty()) {
+        if (!key->source.contains(m_sourceQuery, Qt::CaseInsensitive) &&
+            !key->sourceDetail.contains(m_sourceQuery, Qt::CaseInsensitive)) {
+            return false;
+        }
+    }
+
+    if (!m_testQuery.isEmpty() || !m_markersQuery.isEmpty()) {
         Configs::MarkerFilterInput input;
         input.latencyMs = key->latency;
         input.dlBps = key->dlBps;
@@ -78,7 +91,12 @@ bool ProfilesFilterProxyModel::filterAcceptsRow(int sourceRow, const QModelIndex
         input.country = key->country.toStdString();
         input.displayTestResult = key->displayTestResult.toStdString();
         input.markers = key->markers;
-        if (!Configs::MatchesMarkerFilter(input, m_country.toStdString())) return false;
+        if (!m_testQuery.isEmpty() && !Configs::MatchesMarkerFilter(input, m_testQuery.toStdString())) {
+            return false;
+        }
+        if (!m_markersQuery.isEmpty() && !Configs::MatchesMarkerFilter(input, m_markersQuery.toStdString())) {
+            return false;
+        }
     }
     return true;
 }

@@ -2,6 +2,7 @@ package internal
 
 import (
 	"fmt"
+	"math"
 	"time"
 )
 
@@ -12,6 +13,9 @@ const (
 )
 
 func BrateToStr(brate float64) string {
+	if math.IsNaN(brate) || math.IsInf(brate, 0) || brate < 0 {
+		return ""
+	}
 	brate *= 8
 	if brate >= Gb {
 		return fmt.Sprintf("%.2f%s", brate/Gb, "Gbps")

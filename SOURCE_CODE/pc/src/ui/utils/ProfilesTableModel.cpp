@@ -10,6 +10,8 @@
 #include <algorithm>
 
 #include "include/database/GroupsRepo.h"
+#include "include/database/entities/Group.h"
+#include "include/database/entities/PoolSource.h"
 #include "include/database/PoolSourcesRepo.h"
 #include "include/database/ProfilesRepo.h"
 
@@ -117,28 +119,55 @@ QVariant ProfilesTableModel::data(const QModelIndex &index, int role) const {
         case ColName: return profile->outbound ? profile->outbound->name : QString();
         case ColTestResult: return profile->DisplayTestResult();
         case ColTraffic: return profile->DisplayTraffic();
-        case ColSource: return sourceNameFor(profileId);
-        case ColTestMarkers: return profile->DisplayTestMarkers();
+        case ColSource: return sourceNameFor(profileId, profile->gid);
+        case ColTestMarkers: {
+            const auto markers = profile->TestMarkers();
+            if (!markers.isEmpty()) return profile->DisplayTestMarkers();
+            const qint64 cleanDl = profile->dl_speed.startsWith('-') ? 0 : profile->dl_bps;
+            const qint64 cleanUl = profile->ul_speed.startsWith('-') ? 0 : profile->ul_bps;
+            const bool hasSpeed = cleanDl > 0 || cleanUl > 0;
+            const bool speedFailed =
+                profile->dl_speed == QLatin1String("N/A") || profile->ul_speed == QLatin1String("N/A");
+            if (profile->latency > 0) {
+                if (hasSpeed) return tr("✓ Ping %1 ms · ✓ Speed").arg(profile->latency);
+                if (speedFailed) return tr("✓ Ping %1 ms · ✗ Speed").arg(profile->latency);
+                return tr("✓ Ping %1 ms · — Speed").arg(profile->latency);
+            }
+            if (profile->latency < 0) return tr("✗ Failed");
+            if (hasSpeed) return tr("✓ Speed");
+            if (speedFailed) return tr("✗ Speed");
+            return tr("Not tested");
+        }
         default: return {};
         }
     }
+
     if (role == Qt::ToolTipRole) {
         if (index.column() == ColType && Configs::dataManager->settingsRepo->show_config_security
             && profile->outbound && profile->outbound->GetSecurity().isDangerous()) {
             return tr("This config's traffic is not properly protected.");
+        }
+        if (index.column() == ColSource) {
+            return sourceEntryFor(profileId, profile->gid).detail;
         }
         if (index.column() == ColTestMarkers) {
             const auto markers = profile->TestMarkers();
             auto stages = markers.keys();
             std::sort(stages.begin(), stages.end());
             QStringList lines;
-            if (profile->latency > 0 || profile->dl_bps > 0 || profile->ul_bps > 0) {
+            const qint64 cleanDl = profile->dl_speed.startsWith('-') ? 0 : profile->dl_bps;
+            const qint64 cleanUl = profile->ul_speed.startsWith('-') ? 0 : profile->ul_bps;
+            if (profile->latency != 0 || cleanDl > 0 || cleanUl > 0 || !profile->test_country.isEmpty()) {
                 QString summary = profile->latency > 0
                                       ? tr("Latency: %1 ms").arg(profile->latency)
-                                      : tr("Latency: —");
-                if (profile->dl_bps > 0) summary += QStringLiteral(" · ↓%1/s").arg(ReadableSize(profile->dl_bps));
-                if (profile->ul_bps > 0) summary += QStringLiteral(" · ↑%1/s").arg(ReadableSize(profile->ul_bps));
+                                      : (profile->latency < 0 ? tr("Latency: failed") : tr("Latency: —"));
+                if (cleanDl > 0) summary += QStringLiteral(" · ↓%1/s").arg(ReadableSize(cleanDl));
+                if (cleanUl > 0) summary += QStringLiteral(" · ↑%1/s").arg(ReadableSize(cleanUl));
+                if (!profile->test_country.isEmpty()) summary += QStringLiteral(" · %1").arg(profile->test_country);
+                if (!profile->ip_out.isEmpty()) summary += QStringLiteral(" (%1)").arg(profile->ip_out);
                 lines.append(summary);
+            } else if (markers.isEmpty()) {
+                lines.append(tr("Not tested yet. Run a URL, Speed, or Pipeline test to record outcomes."));
             }
             for (const auto& stage : stages) {
                 const auto& marker = markers[stage];
@@ -159,14 +188,38 @@ QVariant ProfilesTableModel::data(const QModelIndex &index, int role) const {
         }
         return {};
     }
+
     if (role == Qt::ForegroundRole) {
         if (index.column() == ColTestResult) {
             QColor latencyColor = profile->DisplayLatencyColor();
             if (latencyColor.isValid()) return latencyColor;
         }
+        if (index.column() == ColTestMarkers) {
+            const auto markers = profile->TestMarkers();
+            if (!markers.isEmpty()) {
+                int passedCount = 0;
+                for (auto mit = markers.constBegin(); mit != markers.constEnd(); ++mit) {
+                    if (mit.value().passed) ++passedCount;
+                }
+                if (passedCount == markers.size()) return QColor(QStringLiteral("#3ea86b"));
+                if (passedCount > 0) return QColor(QStringLiteral("#d49b35"));
+                return QColor(QStringLiteral("#d9534f"));
+            }
+            const qint64 cleanDl = profile->dl_speed.startsWith('-') ? 0 : profile->dl_bps;
+            const qint64 cleanUl = profile->ul_speed.startsWith('-') ? 0 : profile->ul_bps;
+            const bool speedFailed =
+                profile->dl_speed == QLatin1String("N/A") || profile->ul_speed == QLatin1String("N/A");
+            if (profile->latency > 0) {
+                return speedFailed ? QColor(QStringLiteral("#d49b35")) : QColor(QStringLiteral("#3ea86b"));
+            }
+            if (profile->latency < 0 || speedFailed) return QColor(QStringLiteral("#d9534f"));
+            if (cleanDl > 0 || cleanUl > 0) return QColor(QStringLiteral("#3ea86b"));
+            return QColor(Qt::gray);
+        }
         if (isRunning && linkColor.isValid()) return linkColor;
         return {};
     }
+
     return {};
 }
 
@@ -187,43 +240,108 @@ QVariant ProfilesTableModel::headerData(int section, Qt::Orientation orientation
     return {};
 }
 
+namespace {
+    ProfilesTableModel::SourceEntry buildPoolSourceEntry(const std::shared_ptr<Configs::PoolSource> &source) {
+        ProfilesTableModel::SourceEntry entry;
+        if (source == nullptr) return entry;
+        const QString defaultLabel = Configs::FormatDefaultSourceName(*source);
+        QString name = source->name.trimmed();
+        if (name.isEmpty() || name == QLatin1String("New source")) {
+            name = defaultLabel;
+        } else if (source->kind != Configs::SourceKind::Raw && !defaultLabel.isEmpty()
+                   && !name.contains(defaultLabel, Qt::CaseInsensitive)) {
+            name += QStringLiteral(" · ") + defaultLabel;
+        }
+        entry.name = name;
+        QStringList detailParts;
+        detailParts.append(name);
+        if (source->kind == Configs::SourceKind::Repository) {
+            detailParts.append(QObject::tr("Kind: GitHub repository"));
+        } else if (source->kind == Configs::SourceKind::Subscription) {
+            detailParts.append(QObject::tr("Kind: Subscription URL"));
+        } else if (source->kind == Configs::SourceKind::UrlList) {
+            detailParts.append(QObject::tr("Kind: URL list"));
+        } else {
+            detailParts.append(QObject::tr("Kind: Pasted links"));
+        }
+        const QString payload = source->payload.trimmed();
+        if (!payload.isEmpty() && source->kind != Configs::SourceKind::Raw) {
+            detailParts.append(payload.left(300));
+        }
+        entry.detail = detailParts.join(QLatin1Char('\n'));
+        return entry;
+    }
+
+    ProfilesTableModel::SourceEntry buildGroupSourceEntry(const std::shared_ptr<Configs::Group> &group) {
+        ProfilesTableModel::SourceEntry entry;
+        if (group == nullptr) return entry;
+        const QString url = group->url.trimmed();
+        if (url.isEmpty()) return entry;
+        entry.name = Configs::FormatSourceUrlLabel(url);
+        entry.detail = QStringLiteral("%1\n%2")
+                           .arg(QObject::tr("Group: %1").arg(group->name), url);
+        return entry;
+    }
+} // namespace
+
 void ProfilesTableModel::ensurePoolIndex() const {
     if (m_poolIndexBuilt) return;
     m_poolIndexBuilt = true;
     m_profileToSource = Configs::dataManager->poolSourcesRepo->Owners();
-    m_sourceNames.clear();
+    m_sourceEntries.clear();
     for (const int sourceId : Configs::dataManager->poolSourcesRepo->GetAllSourceIds()) {
         const auto source = Configs::dataManager->poolSourcesRepo->GetSource(sourceId);
         if (source != nullptr) {
-            QString name = source->name.trimmed();
-            if (name.isEmpty()) name = Configs::FormatDefaultSourceName(*source);
-            m_sourceNames.insert(sourceId, name);
+            m_sourceEntries.insert(sourceId, buildPoolSourceEntry(source));
+        }
+    }
+    m_groupSourceEntries.clear();
+    for (const int groupId : Configs::dataManager->groupsRepo->GetAllGroupIds()) {
+        const auto group = Configs::dataManager->groupsRepo->GetGroup(groupId);
+        if (group != nullptr && !group->url.trimmed().isEmpty()) {
+            m_groupSourceEntries.insert(groupId, buildGroupSourceEntry(group));
         }
     }
 }
 
-QString ProfilesTableModel::sourceNameFor(int profileId) const {
+ProfilesTableModel::SourceEntry ProfilesTableModel::sourceEntryFor(int profileId, int gid) const {
     ensurePoolIndex();
     auto ownerIt = m_profileToSource.constFind(profileId);
     if (ownerIt == m_profileToSource.constEnd()) {
         const int sourceId = Configs::dataManager->poolSourcesRepo->GetOwner(profileId);
         ownerIt = m_profileToSource.insert(profileId, sourceId);
     }
-    if (ownerIt.value() < 0) return {};
-
     const int sourceId = ownerIt.value();
-    auto nameIt = m_sourceNames.constFind(sourceId);
-    if (nameIt == m_sourceNames.constEnd()) {
-        const auto source = Configs::dataManager->poolSourcesRepo->GetSource(sourceId);
-        if (source != nullptr) {
-            QString name = source->name.trimmed();
-            if (name.isEmpty()) name = Configs::FormatDefaultSourceName(*source);
-            nameIt = m_sourceNames.insert(sourceId, name);
-            return name;
+    if (sourceId >= 0) {
+        auto entryIt = m_sourceEntries.constFind(sourceId);
+        if (entryIt == m_sourceEntries.constEnd()) {
+            const auto source = Configs::dataManager->poolSourcesRepo->GetSource(sourceId);
+            if (source != nullptr) {
+                entryIt = m_sourceEntries.insert(sourceId, buildPoolSourceEntry(source));
+                return entryIt.value();
+            }
+            const QString fallback = tr("source %1").arg(sourceId);
+            return {fallback, fallback};
         }
-        return tr("source %1").arg(sourceId);
+        return entryIt.value();
     }
-    return nameIt.value();
+    auto grpIt = m_groupSourceEntries.constFind(gid);
+    if (grpIt != m_groupSourceEntries.constEnd()) {
+        return grpIt.value();
+    }
+    if (gid >= 0) {
+        const auto group = Configs::dataManager->groupsRepo->GetGroup(gid);
+        if (group != nullptr && !group->url.trimmed().isEmpty()) {
+            const auto entry = buildGroupSourceEntry(group);
+            m_groupSourceEntries.insert(gid, entry);
+            return entry;
+        }
+    }
+    return {};
+}
+
+QString ProfilesTableModel::sourceNameFor(int profileId, int gid) const {
+    return sourceEntryFor(profileId, gid).name;
 }
 
 void ProfilesTableModel::setProfileIds(const QList<int> &ids) {
@@ -243,31 +361,31 @@ void ProfilesTableModel::setProfileIds(const QList<int> &ids) {
     endResetModel();
 }
 
-namespace {
-    ProfilesTableModel::FilterKey makeFilterKey(const std::shared_ptr<Configs::Profile> &profile) {
-        ProfilesTableModel::FilterKey key;
-        key.type = profile->type;
-        key.country = profile->test_country;
-        key.displayTestResult = profile->DisplayTestResult();
-        key.latency = profile->latency;
-        key.dlBps = profile->dl_bps;
-        key.ulBps = profile->ul_bps;
-        const auto markers = profile->TestMarkers();
-        key.markers.reserve(static_cast<std::size_t>(markers.size()));
-        for (auto it = markers.constBegin(); it != markers.constEnd(); ++it) {
-            Configs::MarkerSnapshot snap;
-            snap.stageId = it.key().toStdString();
-            snap.displayName = Configs::ProfileTestMarkerDisplayName(it.key()).toStdString();
-            snap.passed = it.value().passed;
-            snap.reason = it.value().reason.toStdString();
-            key.markers.push_back(std::move(snap));
-        }
-        if (profile->outbound) {
-            key.address = profile->outbound->server;
-            key.name = profile->outbound->name;
-            key.port = profile->outbound->server_port;
-        }
-        return key;
+void ProfilesTableModel::populateFilterKey(const std::shared_ptr<Configs::Profile> &profile, FilterKey &key) const {
+    key.type = profile->type;
+    key.country = profile->test_country;
+    key.displayTestResult = profile->DisplayTestResult();
+    key.latency = profile->latency;
+    key.dlBps = profile->dl_speed.startsWith('-') ? 0 : profile->dl_bps;
+    key.ulBps = profile->ul_speed.startsWith('-') ? 0 : profile->ul_bps;
+    const auto src = sourceEntryFor(profile->id, profile->gid);
+    key.source = src.name;
+    key.sourceDetail = src.detail;
+    const auto markers = profile->TestMarkers();
+    key.markers.clear();
+    key.markers.reserve(static_cast<std::size_t>(markers.size()));
+    for (auto it = markers.constBegin(); it != markers.constEnd(); ++it) {
+        Configs::MarkerSnapshot snap;
+        snap.stageId = it.key().toStdString();
+        snap.displayName = Configs::ProfileTestMarkerDisplayName(it.key()).toStdString();
+        snap.passed = it.value().passed;
+        snap.reason = it.value().reason.toStdString();
+        key.markers.push_back(std::move(snap));
+    }
+    if (profile->outbound) {
+        key.address = profile->outbound->server;
+        key.name = profile->outbound->name;
+        key.port = profile->outbound->server_port;
     }
 }
 
@@ -276,8 +394,12 @@ void ProfilesTableModel::ensureFilterIndex() const {
     m_filterIndexBuilt = true;
     m_filterKeys.clear();
     m_filterKeys.reserve(m_profileIds.size());
+    ensurePoolIndex();
     for (const auto &profile : Configs::dataManager->profilesRepo->GetProfileBatch(m_profileIds)) {
-        if (profile) m_filterKeys.insert(profile->id, makeFilterKey(profile));
+        if (!profile) continue;
+        FilterKey key;
+        populateFilterKey(profile, key);
+        m_filterKeys.insert(profile->id, std::move(key));
     }
 }
 
@@ -340,7 +462,7 @@ void ProfilesTableModel::appendProfileRow(int profileId) {
     // and rebuilt on the next filter instead.
     if (m_filterIndexBuilt) {
         if (const auto profile = Configs::dataManager->profilesRepo->GetProfile(profileId)) {
-            m_filterKeys.insert(profileId, makeFilterKey(profile));
+            FilterKey fk; populateFilterKey(profile, fk); m_filterKeys.insert(profileId, std::move(fk));
         } else {
             m_filterKeys.clear();
             m_filterIndexBuilt = false;
@@ -356,7 +478,7 @@ void ProfilesTableModel::refreshProfileId(int profileId) {
     // Keep the filter key in step before dataChanged makes the proxy re-test the row.
     if (m_filterIndexBuilt) {
         if (auto profile = Configs::dataManager->profilesRepo->GetProfile(profileId)) {
-            m_filterKeys.insert(profileId, makeFilterKey(profile));
+            FilterKey fk; populateFilterKey(profile, fk); m_filterKeys.insert(profileId, std::move(fk));
         }
     }
     auto r = id2row.value(profileId);
@@ -390,4 +512,66 @@ QString ProfilesTableModel::rowLabel(int sourceRow, int displayRow) const {
         return QStringLiteral("✓");
     }
     return QString::number(displayRow + 1) + QStringLiteral("  ");
+}
+
+
+QStringList ProfilesTableModel::availableCountries() const {
+    ensureFilterIndex();
+    QHash<QString, int> counts;
+    for (const int id : m_profileIds) {
+        const auto it = m_filterKeys.constFind(id);
+        if (it == m_filterKeys.constEnd()) continue;
+        const QString code = it->country.trimmed().toUpper();
+        if (!code.isEmpty()) counts[code] += 1;
+    }
+    QStringList list = counts.keys();
+    std::sort(list.begin(), list.end(), [&](const QString &a, const QString &b) {
+        if (counts[a] != counts[b]) return counts[a] > counts[b];
+        return a < b;
+    });
+    return list;
+}
+
+QList<QPair<QString, int>> ProfilesTableModel::availableSources() const {
+    ensureFilterIndex();
+    QHash<QString, int> counts;
+    for (const int id : m_profileIds) {
+        const auto it = m_filterKeys.constFind(id);
+        if (it == m_filterKeys.constEnd()) continue;
+        if (!it->source.isEmpty()) counts[it->source] += 1;
+    }
+    QList<QPair<QString, int>> list;
+    list.reserve(counts.size());
+    for (auto it = counts.constBegin(); it != counts.constEnd(); ++it) {
+        list.append({it.key(), it.value()});
+    }
+    std::sort(list.begin(), list.end(), [](const auto &a, const auto &b) {
+        if (a.second != b.second) return a.second > b.second;
+        return a.first.localeAwareCompare(b.first) < 0;
+    });
+    return list;
+}
+
+QList<QPair<QString, QString>> ProfilesTableModel::availableMarkerStages() const {
+    ensureFilterIndex();
+    QHash<QString, QString> stages;
+    for (const int id : m_profileIds) {
+        const auto it = m_filterKeys.constFind(id);
+        if (it == m_filterKeys.constEnd()) continue;
+        for (const auto &m : it->markers) {
+            const QString sid = QString::fromStdString(m.stageId);
+            if (!sid.isEmpty() && !stages.contains(sid)) {
+                stages.insert(sid, QString::fromStdString(m.displayName));
+            }
+        }
+    }
+    QList<QPair<QString, QString>> list;
+    list.reserve(stages.size());
+    for (auto it = stages.constBegin(); it != stages.constEnd(); ++it) {
+        list.append({it.key(), it.value()});
+    }
+    std::sort(list.begin(), list.end(), [](const auto &a, const auto &b) {
+        return a.second.localeAwareCompare(b.second) < 0;
+    });
+    return list;
 }

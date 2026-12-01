@@ -430,7 +430,9 @@ private:
     QString addressFilterString;
     QString nameFilterString;
     QString typeFilterString;
-    QString countryFilterString;
+    QString testFilterString;
+    QString sourceFilterString;
+    QString markersFilterString;
 
     QTimer *m_filterRefreshDebounce = nullptr;
 
