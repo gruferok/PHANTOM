@@ -95,7 +95,7 @@ namespace Configs {
 
     inline QString get_rule_set_name(QString ruleSet)
     {
-        if (auto url = QUrl(ruleSet); url.isValid() && url.fileName().contains(".srs"))
+        if (auto url = QUrl(ruleSet); url.isValid() && (url.scheme() == "http" || url.scheme() == "https") && url.fileName().contains(".srs"))
         {
             return url.fileName().replace(".srs", "-srs") + "-" + QString::number(qHash(url.toEncoded()));
         }
