@@ -14,6 +14,7 @@ namespace GroupSortMethod {
         ByTraffic,
         BySecurity,
         BySource,
+        ByCountry,
         ByTestMarker,
     };
 }

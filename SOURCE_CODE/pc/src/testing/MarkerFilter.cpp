@@ -153,19 +153,56 @@ bool matchesSingleToken(const MarkerFilterInput& input, const std::string& token
         if (key == "country") {
             return containsCI(input.country, val);
         }
-        if (val == "pass" || val == "ok" || val == "fail") {
-            const bool wantPass = (val == "pass" || val == "ok");
+        const std::string resolvedKey =
+            (key == "chain") ? "chain_ping" :
+            (key == "services" || key == "service") ? "service_check" :
+            (key == "dl" || key == "speed") ? "min_speed" :
+            (key == "ping") ? "direct_ping" :
+            key;
+        auto stageMatches = [&](const MarkerSnapshot& m) -> bool {
+            if (containsCI(m.stageId, resolvedKey) || containsCI(m.displayName, resolvedKey)) {
+                return true;
+            }
+            if ((key == "services" || key == "service") && containsCI(m.stageId, "service_watchdog")) {
+                return true;
+            }
+            if ((key == "dl" || key == "ul" || key == "speed" || key == "min_speed") &&
+                (containsCI(m.stageId, "min_speed") || containsCI(m.stageId, "reference_speed"))) {
+                return true;
+            }
+            return false;
+        };
+        if (val == "untested" || val == "none") {
+            bool hasMarker = false;
             for (const auto& m : input.markers) {
-                if ((containsCI(m.stageId, key) || containsCI(m.displayName, key)) && m.passed == wantPass) {
-                    return true;
+                if (stageMatches(m)) {
+                    hasMarker = true;
+                    break;
                 }
             }
-            if (input.markers.empty()) {
-                if (key == "ping") return wantPass ? (input.latencyMs > 0) : (input.latencyMs < 0);
-                if (key == "speed") {
-                    return wantPass ? (input.dlBps > 0 || input.ulBps > 0)
-                                    : (input.dlBps < 0 || input.ulBps < 0);
-                }
+            if (hasMarker) return false;
+            if (key == "ping" || key == "direct_ping") return input.latencyMs == 0;
+            if (key == "dl" || key == "speed" || key == "min_speed") return input.dlBps <= 0;
+            if (key == "ul") return input.ulBps <= 0;
+            return true;
+        }
+        if (val == "pass" || val == "ok" || val == "fail") {
+            const bool wantPass = (val == "pass" || val == "ok");
+            bool foundMarker = false;
+            for (const auto& m : input.markers) {
+                if (!stageMatches(m)) continue;
+                foundMarker = true;
+                if (m.passed == wantPass) return true;
+            }
+            if (foundMarker) return false;
+            if (key == "ping" || key == "direct_ping") {
+                return wantPass ? (input.latencyMs > 0) : (input.latencyMs < 0);
+            }
+            if (key == "dl" || key == "speed" || key == "min_speed") {
+                return wantPass ? (input.dlBps > 0) : (input.dlBps < 0);
+            }
+            if (key == "ul") {
+                return wantPass ? (input.ulBps > 0) : (input.ulBps < 0);
             }
             return false;
         }

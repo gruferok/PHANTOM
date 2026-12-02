@@ -201,6 +201,8 @@ set(PROJECT_SOURCES
         include/ui/utils/ProfilesTableVerticalHeader.h
         src/ui/utils/ProfilesTableVerticalHeader.cpp
         include/ui/utils/ProfilesTableFilterHeader.h
+        include/ui/utils/ProfilesQuickFilterBar.h
+        src/ui/utils/ProfilesQuickFilterBar.cpp
         include/ui/utils/ComboBoxSizing.h
         include/ui/utils/OutboundPicker.h
         src/ui/utils/OutboundPicker.cpp

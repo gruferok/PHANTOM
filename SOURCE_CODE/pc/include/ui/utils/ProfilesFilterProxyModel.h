@@ -5,19 +5,44 @@
 
 class ProfilesTableModel;
 
-// Filters the profiles table by the filter header's fields. Hiding rows rather
-// than resetting the source model keeps the selection, current row, scroll
-// position and profile cache alive across a filter change.
+// Filters the profiles table by the filter header and quick-filter bar. Hiding
+// rows rather than resetting the source model keeps the selection, current row,
+// scroll position and profile cache alive across a filter change.
 class ProfilesFilterProxyModel : public QSortFilterProxyModel {
     Q_OBJECT
 
 public:
+    struct FilterState {
+        QString searchQuery;
+        QString type;
+        QString address;
+        QString name;
+        QString testQuery;
+        QString sourceQuery;
+        QString markersQuery;
+        QString countryQuery;
+        QString complianceQuery;
+        QString pingQuery;
+        QString chainQuery;
+        QString dlQuery;
+        QString ulQuery;
+        QString servicesQuery;
+
+        bool isEmpty() const {
+            return searchQuery.isEmpty() &&
+                   type.isEmpty() && address.isEmpty() && name.isEmpty() &&
+                   testQuery.isEmpty() && sourceQuery.isEmpty() && markersQuery.isEmpty() &&
+                   countryQuery.isEmpty() && complianceQuery.isEmpty() && pingQuery.isEmpty() &&
+                   chainQuery.isEmpty() && dlQuery.isEmpty() && ulQuery.isEmpty() &&
+                   servicesQuery.isEmpty();
+        }
+
+        bool operator==(const FilterState &other) const = default;
+    };
+
     explicit ProfilesFilterProxyModel(QObject *parent = nullptr);
 
-    // An empty string disables that test. `address` also accepts "port=N",
-    // "port=MIN:MAX", "port=MIN:" and "port=:MAX". `testQuery` and
-    // `markersQuery` both accept MarkerFilter expressions (ping<..., dl>=...,
-    // ul>=..., pass/fail/tested/untested/allpass, country code, stage:pass).
+    void setFilters(const FilterState &state);
     void setFilters(const QString &type, const QString &address, const QString &name,
                     const QString &testQuery, const QString &sourceQuery = {},
                     const QString &markersQuery = {});
@@ -33,12 +58,7 @@ protected:
     bool filterAcceptsRow(int sourceRow, const QModelIndex &sourceParent) const override;
 
 private:
-    bool portMatches(int port) const;
+    bool portMatches(int port, const QString &raw) const;
 
-    QString m_type;
-    QString m_address;
-    QString m_name;
-    QString m_testQuery;
-    QString m_sourceQuery;
-    QString m_markersQuery;
+    FilterState m_state;
 };

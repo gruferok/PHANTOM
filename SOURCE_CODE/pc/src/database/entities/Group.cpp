@@ -92,6 +92,28 @@ namespace Configs
                 });
                 break;
             }
+            case GroupSortMethod::ByCountry: {
+                QHash<int, std::shared_ptr<Profile>> byID;
+                byID.reserve(allProfs.size());
+                for (const auto& profile : allProfs) {
+                    if (profile != nullptr) byID.insert(profile->id, profile);
+                }
+                std::ranges::stable_sort(profiles, [&](const int a, const int b) {
+                    const auto profA = byID.value(a);
+                    const auto profB = byID.value(b);
+                    const QString ca = profA ? profA->test_country.trimmed().toUpper() : QString();
+                    const QString cb = profB ? profB->test_country.trimmed().toUpper() : QString();
+                    const bool aEmpty = ca.isEmpty();
+                    const bool bEmpty = cb.isEmpty();
+                    if (aEmpty != bEmpty) return !aEmpty;
+                    const int cmp = ca.localeAwareCompare(cb);
+                    if (cmp != 0) return sortAction.descending ? cmp > 0 : cmp < 0;
+                    const int la = (profA && profA->latency > 0) ? profA->latency : 100000;
+                    const int lb = (profB && profB->latency > 0) ? profB->latency : 100000;
+                    return la < lb;
+                });
+                break;
+            }
             case GroupSortMethod::ByTestMarker: {
                 if (sortAction.marker_id.isEmpty()) break;
                 QHash<int, std::shared_ptr<Profile>> byID;

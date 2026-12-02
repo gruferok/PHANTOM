@@ -62,6 +62,28 @@ int main() {
     assert(CompareCompliance(partial.latencyMs, partial.dlBps, partial.markers,
                              untested.latencyMs, untested.dlBps, untested.markers, true) < 0);
 
+    MarkerFilterInput chainAndService;
+    chainAndService.markers = {
+        {"chain_ping", "Through reference", true, ""},
+        {"service_check", "Service checks", false, "AI Studio HTTP 403"},
+    };
+    assert(MatchesMarkerFilter(chainAndService, "chain:pass services:fail"));
+    assert(!MatchesMarkerFilter(chainAndService, "chain:fail"));
+
+
+    // Mixed markers + numeric fallbacks + stage-specific untested
+    MarkerFilterInput mixed;
+    mixed.latencyMs = 74;
+    mixed.dlBps = 0;
+    mixed.markers = {{"service_check", "Service check", false, "403"}};
+    assert(MatchesMarkerFilter(mixed, "ping:pass"));
+    assert(!MatchesMarkerFilter(mixed, "ping:fail"));
+    assert(MatchesMarkerFilter(mixed, "services:fail"));
+    assert(MatchesMarkerFilter(mixed, "dl:untested"));
+    assert(MatchesMarkerFilter(mixed, "chain:untested"));
+    assert(MatchesMarkerFilter(mixed, "ping:pass services:fail dl:untested"));
+    assert(!MatchesMarkerFilter(mixed, "ping:pass dl:pass"));
+
     std::cout << "MarkerFilterTest passed\n";
     return 0;
 }

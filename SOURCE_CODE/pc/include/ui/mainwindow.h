@@ -53,6 +53,7 @@ namespace Configs_sys {
 
 class TrayProfileSelector;
 class TestRunner;
+class ProfilesQuickFilterBar;
 namespace Sync {
     class LanSyncService;
 }
@@ -427,12 +428,8 @@ private:
     QList<QShortcut*> hiddenMenuShortcuts;
 
     // search
-    QString addressFilterString;
-    QString nameFilterString;
-    QString typeFilterString;
-    QString testFilterString;
-    QString sourceFilterString;
-    QString markersFilterString;
+    ProfilesQuickFilterBar *m_quickFilterBar = nullptr;
+    ProfilesFilterProxyModel::FilterState m_profileFilterState;
 
     QTimer *m_filterRefreshDebounce = nullptr;
 
@@ -476,6 +473,7 @@ private:
     void setLogHighlighter(bool darkMode);
 
     void applyProfileFilters();
+    void refreshQuickFilterBarMeta();
 
     QList<int> get_now_selected_list();
     void refresh_startstop_button();

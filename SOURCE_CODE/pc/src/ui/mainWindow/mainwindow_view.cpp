@@ -20,6 +20,7 @@
 #include "include/ui/setting/Icon.hpp"
 #include "include/ui/stats/dialog_auto_selector.h"
 #include "include/ui/utils/ProfilesTableFilterHeader.h"
+#include "include/ui/utils/ProfilesQuickFilterBar.h"
 #include "include/ui/utils/ProfilesTableModel.h"
 #include "include/ui/widget/StartStopButton.hpp"
 
@@ -121,8 +122,20 @@ void MainWindow::updateLogFilterFields() {
 void MainWindow::applyProfileFilters()
 {
     if (!profilesFilterModel) return;
-    profilesFilterModel->setFilters(typeFilterString, addressFilterString, nameFilterString, testFilterString, sourceFilterString, markersFilterString);
+    profilesFilterModel->setFilters(m_profileFilterState);
+    refreshQuickFilterBarMeta();
     refresh_proxy_list_column_size();
+}
+
+void MainWindow::refreshQuickFilterBarMeta() {
+    if (!m_quickFilterBar) return;
+    if (profilesTableModel) {
+        m_quickFilterBar->setCountries(profilesTableModel->availableCountries());
+        m_quickFilterBar->setSources(profilesTableModel->availableSources());
+    }
+    const int shown = profilesFilterModel ? profilesFilterModel->rowCount() : 0;
+    const int total = profilesTableModel ? profilesTableModel->rowCount() : 0;
+    m_quickFilterBar->setCounts(shown, total);
 }
 
 void MainWindow::refresh_status(const QString &traffic_update) {
@@ -317,31 +330,55 @@ void MainWindow::refresh_proxy_list_column_size() {
             group->column_width.clear();
         }
         if (group->column_width.isEmpty()) {
-            hHeader->setSectionResizeMode(ProfilesTableModel::ColType, QHeaderView::ResizeToContents);
-            hHeader->setSectionResizeMode(ProfilesTableModel::ColAddress, QHeaderView::Stretch);
-            hHeader->setSectionResizeMode(ProfilesTableModel::ColName, QHeaderView::Stretch);
-            hHeader->setSectionResizeMode(ProfilesTableModel::ColTestResult, QHeaderView::ResizeToContents);
-            hHeader->setSectionResizeMode(ProfilesTableModel::ColTraffic, QHeaderView::ResizeToContents);
-            hHeader->setSectionResizeMode(ProfilesTableModel::ColSource, QHeaderView::ResizeToContents);
-            hHeader->setSectionResizeMode(ProfilesTableModel::ColTestMarkers, QHeaderView::ResizeToContents);
-            // ResizeToContents only measures on-screen rows, so pin these columns to the
-            // widest seen for this group or they jitter while scrolling.
-            for (int col : {ProfilesTableModel::ColType, ProfilesTableModel::ColTestResult,
-                            ProfilesTableModel::ColTraffic, ProfilesTableModel::ColSource,
-                            ProfilesTableModel::ColTestMarkers}) {
-                if (group->calculated_column_width.size() > col &&
-                    group->calculated_column_width[col] > hHeader->sectionSize(col)) {
-                    hHeader->setSectionResizeMode(col, QHeaderView::Fixed);
-                    hHeader->resizeSection(col, group->calculated_column_width[col]);
-                }
-            }
-            ui->profilesTableView->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-            group->clearCalculatedColumnWidth();
+            hHeader->setMinimumSectionSize(52);
             for (int i = 0; i < columnCount; i++) {
-                auto size = hHeader->sectionSize(i);
+                hHeader->setSectionResizeMode(i, QHeaderView::ResizeToContents);
+            }
+            const QHash<int, int> minWidths = {
+                {ProfilesTableModel::ColType, 76},
+                {ProfilesTableModel::ColAddress, 165},
+                {ProfilesTableModel::ColName, 185},
+                {ProfilesTableModel::ColTestResult, 130},
+                {ProfilesTableModel::ColTraffic, 92},
+                {ProfilesTableModel::ColSource, 130},
+                {ProfilesTableModel::ColTestMarkers, 140},
+                {ProfilesTableModel::ColCountry, 72},
+                {ProfilesTableModel::ColCompliance, 68},
+                {ProfilesTableModel::ColPing, 74},
+                {ProfilesTableModel::ColChain, 78},
+                {ProfilesTableModel::ColDownload, 86},
+                {ProfilesTableModel::ColUpload, 86},
+                {ProfilesTableModel::ColServices, 96},
+            };
+            group->clearCalculatedColumnWidth();
+            int totalWidth = 0;
+            QList<int> widths;
+            widths.reserve(columnCount);
+            for (int i = 0; i < columnCount; i++) {
+                int w = qMax(hHeader->sectionSize(i), minWidths.value(i, 64));
+                if (i != ProfilesTableModel::ColAddress && i != ProfilesTableModel::ColName &&
+                    group->calculated_column_width.size() > i &&
+                    group->calculated_column_width[i] > w) {
+                    w = group->calculated_column_width[i];
+                }
+                if (i == ProfilesTableModel::ColAddress) w = qMin(w, 260);
+                if (i == ProfilesTableModel::ColName) w = qMin(w, 300);
+                widths.append(w);
+                totalWidth += w;
+            }
+            const int avail = ui->profilesTableView->viewport()->width();
+            if (avail > totalWidth) {
+                const int extra = avail - totalWidth;
+                widths[ProfilesTableModel::ColAddress] += extra / 2;
+                widths[ProfilesTableModel::ColName] += extra - (extra / 2);
+                ui->profilesTableView->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+            } else {
+                ui->profilesTableView->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+            }
+            for (int i = 0; i < columnCount; i++) {
                 hHeader->setSectionResizeMode(i, QHeaderView::Interactive);
-                hHeader->resizeSection(i, size);
-                group->calculated_column_width << size;
+                hHeader->resizeSection(i, widths[i]);
+                group->calculated_column_width << widths[i];
             }
         } else {
             group->clearCalculatedColumnWidth();
@@ -397,6 +434,7 @@ void MainWindow::refresh_proxy_list_impl_refresh_data(const QList<int>& ids, boo
     } else {
         profilesTableModel->refreshTable(currentGroup->Profiles(), mayNeedReset);
     }
+    refreshQuickFilterBarMeta();
 }
 
 // Owns no test session, so unlike the group sweeps it stays out of TestRunner.

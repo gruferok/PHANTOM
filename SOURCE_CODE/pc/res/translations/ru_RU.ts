@@ -6220,6 +6220,90 @@ Route profiles added: %2</source>
         <translation>Выключить фильтр</translation>
     </message>
     <message>
+        <source>DE, NL...</source>
+        <translation>DE, NL...</translation>
+    </message>
+    <message>
+        <source>allpass, &gt;=2...</source>
+        <translation>allpass, &gt;=2...</translation>
+    </message>
+    <message>
+        <source>&lt;200 ms</source>
+        <translation>&lt;200 мс</translation>
+    </message>
+    <message>
+        <source>pass/fail</source>
+        <translation>pass/fail</translation>
+    </message>
+    <message>
+        <source>&gt;=10</source>
+        <translation>&gt;=10</translation>
+    </message>
+    <message>
+        <source>&gt;=2</source>
+        <translation>&gt;=2</translation>
+    </message>
+    <message>
+        <source>OK / 403</source>
+        <translation>OK / 403</translation>
+    </message>
+    <message>
+        <source>Sort By Country (A → Z)</source>
+        <translation>Страна (А → Я)</translation>
+    </message>
+    <message>
+        <source>Sort By Country (Z → A)</source>
+        <translation>Страна (Я → А)</translation>
+    </message>
+    <message>
+        <source>Sort: Fastest Ping First</source>
+        <translation>Сортировать: сначала быстрый пинг</translation>
+    </message>
+    <message>
+        <source>Sort: Slowest Ping First</source>
+        <translation>Сортировать: сначала медленный пинг</translation>
+    </message>
+    <message>
+        <source>Chain passed (pass)</source>
+        <translation>Chain пройден (pass)</translation>
+    </message>
+    <message>
+        <source>Chain failed (fail)</source>
+        <translation>Chain не пройден (fail)</translation>
+    </message>
+    <message>
+        <source>Sort By Chain (Best First)</source>
+        <translation>Сортировать по Chain</translation>
+    </message>
+    <message>
+        <source>Download &gt;= 100 Mbps</source>
+        <translation>Скачивание &gt;= 100 Мбит/с</translation>
+    </message>
+    <message>
+        <source>Sort: Fastest Download First</source>
+        <translation>Сортировать: сначала быстрый DL</translation>
+    </message>
+    <message>
+        <source>Upload &gt;= 25 Mbps</source>
+        <translation>Отдача &gt;= 25 Мбит/с</translation>
+    </message>
+    <message>
+        <source>Sort: Fastest Upload First</source>
+        <translation>Сортировать: сначала быстрый UL</translation>
+    </message>
+    <message>
+        <source>Services passed (pass)</source>
+        <translation>Сервисы работают (pass)</translation>
+    </message>
+    <message>
+        <source>Services failed (fail)</source>
+        <translation>Сервисы недоступны (fail)</translation>
+    </message>
+    <message>
+        <source>Sort By Services (Passed First)</source>
+        <translation>Сортировать по сервисам</translation>
+    </message>
+    <message>
         <source>Enable Filter</source>
         <translation>Включить фильтр</translation>
     </message>
@@ -6257,6 +6341,42 @@ Route profiles added: %2</source>
     <message>
         <source>Test markers</source>
         <translation>Статус / тесты</translation>
+    </message>
+    <message>
+        <source>Country</source>
+        <translation>Страна</translation>
+    </message>
+    <message>
+        <source>Score</source>
+        <translation>Соотв.</translation>
+    </message>
+    <message>
+        <source>Ping</source>
+        <translation>Пинг</translation>
+    </message>
+    <message>
+        <source>Chain</source>
+        <translation>Chain</translation>
+    </message>
+    <message>
+        <source>DL</source>
+        <translation>DL</translation>
+    </message>
+    <message>
+        <source>UL</source>
+        <translation>UL</translation>
+    </message>
+    <message>
+        <source>Services</source>
+        <translation>Сервисы</translation>
+    </message>
+    <message>
+        <source>✓ OK</source>
+        <translation>✓ ОК</translation>
+    </message>
+    <message>
+        <source>✗ Fail</source>
+        <translation>✗ Сбой</translation>
     </message>
     <message>
         <source>✓ Ping %1 ms · ✓ Speed</source>
@@ -8634,4 +8754,175 @@ Your local edits are overwritten on each update.</source>
         <translation>Обмен подписками, профилями маршрутизации и проверками с PHANTOM на другом ПК или на телефоне в той же локальной сети. За пределы сети ничего не уходит.</translation>
     </message>
   </context>
+<context>
+    <name>ProfilesQuickFilterBar</name>
+    <message>
+        <source>Sort:</source>
+        <translation>Сортировка:</translation>
+    </message>
+    <message>
+        <source>Compliance (best first)</source>
+        <translation>Соответствие БД (лучшие)</translation>
+    </message>
+    <message>
+        <source>Ping / Latency</source>
+        <translation>Пинг (мс)</translation>
+    </message>
+    <message>
+        <source>Download Speed (DL)</source>
+        <translation>Скорость DL</translation>
+    </message>
+    <message>
+        <source>Upload Speed (UL)</source>
+        <translation>Скорость UL</translation>
+    </message>
+    <message>
+        <source>Direct Ping (passed first)</source>
+        <translation>Прямой пинг (пройдены сначала)</translation>
+    </message>
+    <message>
+        <source>Chain Ping (passed first)</source>
+        <translation>Chain-пинг (пройдены сначала)</translation>
+    </message>
+    <message>
+        <source>Services Check (passed first)</source>
+        <translation>Проверка сервисов (пройдены сначала)</translation>
+    </message>
+    <message>
+        <source>Country (A → Z)</source>
+        <translation>Страна (А → Я)</translation>
+    </message>
+    <message>
+        <source>Source / Subscription</source>
+        <translation>Источник / Подписка</translation>
+    </message>
+    <message>
+        <source>Name</source>
+        <translation>Название</translation>
+    </message>
+    <message>
+        <source>Address</source>
+        <translation>Адрес</translation>
+    </message>
+    <message>
+        <source>Type</source>
+        <translation>Тип</translation>
+    </message>
+    <message>
+        <source>Sort profiles by test results, speed, ping, country or source</source>
+        <translation>Сортировка профилей по тестам, скорости, пингу, стране или источнику</translation>
+    </message>
+    <message>
+        <source>Ping</source>
+        <translation>Пинг</translation>
+    </message>
+    <message>
+        <source>Chain</source>
+        <translation>Chain</translation>
+    </message>
+    <message>
+        <source>Speed</source>
+        <translation>Скорость</translation>
+    </message>
+    <message>
+        <source>Services</source>
+        <translation>Сервисы</translation>
+    </message>
+    <message>
+        <source>Any</source>
+        <translation>Любой</translation>
+    </message>
+    <message>
+        <source>Shown: %1 / %2</source>
+        <translation>Показано: %1 / %2</translation>
+    </message>
+    <message>
+        <source>Shown: 0 / 0</source>
+        <translation>Показано: 0 / 0</translation>
+    </message>
+    <message>
+        <source>Filters ▾</source>
+        <translation>Фильтры ▾</translation>
+    </message>
+    <message>
+        <source>Reset</source>
+        <translation>Сбросить</translation>
+    </message>
+    <message>
+        <source>Clear all active filters</source>
+        <translation>Сбросить все активные фильтры</translation>
+    </message>
+    <message>
+        <source>Search: name, host, port=443...</source>
+        <translation>Поиск: имя, хост, страна, port=443...</translation>
+    </message>
+    <message>
+        <source>Status: Any</source>
+        <translation>Статус: Любой</translation>
+    </message>
+    <message>
+        <source>All passed (allpass)</source>
+        <translation>Все этапы пройдены (allpass)</translation>
+    </message>
+    <message>
+        <source>Passed (pass)</source>
+        <translation>Пройдены (pass)</translation>
+    </message>
+    <message>
+        <source>Tested only</source>
+        <translation>Только протестированные</translation>
+    </message>
+    <message>
+        <source>Failed (fail)</source>
+        <translation>Сбой (fail)</translation>
+    </message>
+    <message>
+        <source>Untested</source>
+        <translation>Не проверялись</translation>
+    </message>
+    <message>
+        <source>All countries</source>
+        <translation>Все страны</translation>
+    </message>
+    <message>
+        <source>All sources</source>
+        <translation>Все источники</translation>
+    </message>
+    <message>
+        <source>Ping &lt;= ms</source>
+        <translation>Пинг ≤ мс</translation>
+    </message>
+    <message>
+        <source>DL &gt;= Mbps</source>
+        <translation>DL ≥ Мбит/с</translation>
+    </message>
+    <message>
+        <source>UL &gt;= Mbps</source>
+        <translation>UL ≥ Мбит/с</translation>
+    </message>
+    <message>
+        <source>Sort order: Descending (click to flip)</source>
+        <translation>Порядок: по убыванию (нажмите, чтобы переключить)</translation>
+    </message>
+    <message>
+        <source>Sort order: Ascending / Best-first (click to flip)</source>
+        <translation>Порядок: по возрастанию / лучшие сначала (нажмите, чтобы переключить)</translation>
+    </message>
+    <message>
+        <source>Click to cycle Direct Ping filter: Any → ✓ Passed → ✗ Failed → — Untested</source>
+        <translation>Фильтр прямого пинга (комбинируется с остальными): Любой → ✓ Пройден → ✗ Сбой → — Не тест.</translation>
+    </message>
+    <message>
+        <source>Click to cycle Chain recovery filter: Any → ✓ Passed → ✗ Failed → — Untested</source>
+        <translation>Фильтр Chain-проверки (комбинируется с остальными): Любой → ✓ Пройден → ✗ Сбой → — Не тест.</translation>
+    </message>
+    <message>
+        <source>Click to cycle Speed test filter: Any → ✓ Passed → ✗ Failed → — Untested</source>
+        <translation>Фильтр теста скорости (комбинируется с остальными): Любой → ✓ Пройден → ✗ Сбой → — Не тест.</translation>
+    </message>
+    <message>
+        <source>Click to cycle Service check filter: Any → ✓ Passed → ✗ Failed → — Untested</source>
+        <translation>Фильтр проверки сервисов (комбинируется с остальными): Любой → ✓ Пройден → ✗ Сбой → — Не тест.</translation>
+    </message>
+</context>
 </TS>

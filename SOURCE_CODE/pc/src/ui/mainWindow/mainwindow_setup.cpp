@@ -9,6 +9,7 @@
 #include "include/ui/mainWindow/TestRunner.h"
 
 #include <QMenu>
+#include <QSignalBlocker>
 #include <QSet>
 
 #include <algorithm>
@@ -38,6 +39,7 @@
 #include "include/global/Common.h"
 
 #include "include/ui/utils/ProfilesTableFilterHeader.h"
+#include "include/ui/utils/ProfilesQuickFilterBar.h"
 #include "include/ui/utils/ProfilesTableModel.h"
 
 #include "include/ui/group/dialog_edit_group.h"
@@ -395,7 +397,14 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
     btnFilter->setToolTip(QString("%1\n%2").arg(tr("Enable Filter"), QKeySequence(QKeySequence::Find).toString(QKeySequence::NativeText)));
     btnFilter->setShortcut(QKeySequence::Find);
     btnFilter->setCheckable(true);
-    connect(btnFilter, &QToolButton::toggled, static_cast<ProfilesTableFilterHeader*>(ui->profilesTableView->horizontalHeader()), &ProfilesTableFilterHeader::setFiltersVisible);
+    connect(btnFilter, &QToolButton::toggled, this, [this](bool checked) {
+        if (auto *fh = static_cast<ProfilesTableFilterHeader*>(ui->profilesTableView->horizontalHeader())) {
+            fh->setFiltersVisible(checked);
+        }
+        if (m_quickFilterBar) {
+            m_quickFilterBar->setExpanded(checked);
+        }
+    });
     connect(static_cast<ProfilesTableFilterHeader*>(ui->profilesTableView->horizontalHeader()), &ProfilesTableFilterHeader::closeRequested,
             btnFilter, [btnFilter] { btnFilter->setChecked(false); });
     ui->tabWidget->setCornerWidget(btnFilter, Qt::TopRightCorner);
@@ -522,11 +531,20 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
     speedChartWidget = new SpeedWidget(this);
     ui->graph_tab->layout()->addWidget(speedChartWidget);
 
+    // Quick Sort & Multi-Criteria Filter Bar right above the profiles table
+    m_quickFilterBar = new ProfilesQuickFilterBar(ui->widget1);
+    ui->gridLayout_2->removeWidget(ui->profilesTableView);
+    ui->gridLayout_2->addWidget(m_quickFilterBar, 0, 0);
+    ui->gridLayout_2->addWidget(ui->profilesTableView, 1, 0);
+    ui->gridLayout_2->setRowStretch(0, 0);
+    ui->gridLayout_2->setRowStretch(1, 1);
+
     // table UI: model-backed view with on-demand row data
     profilesTableModel = new ProfilesTableModel(this);
     profilesFilterModel = new ProfilesFilterProxyModel(this);
     profilesFilterModel->setSourceModel(profilesTableModel);
     ui->profilesTableView->setModel(profilesFilterModel);
+    ui->profilesTableView->horizontalHeader()->setSortIndicatorShown(true);
     // Keep the start/stop button's enabled/disabled state in sync with selection.
     connect(ui->profilesTableView->selectionModel(), &QItemSelectionModel::selectionChanged, this,
             [this] { refresh_startstop_button(); });
@@ -542,14 +560,17 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
     };
     connect(ui->profilesTableView->horizontalHeader(), &QHeaderView::sectionClicked, this, [=, this](int logicalIndex) {
         GroupSortAction action;
+        const bool defaultDesc = (logicalIndex == ProfilesTableModel::ColDownload ||
+                                  logicalIndex == ProfilesTableModel::ColUpload);
         if (proxy_last_order == logicalIndex) {
-            action.descending = true;
+            action.descending = !defaultDesc;
             proxy_last_order = -1;
         } else {
+            action.descending = defaultDesc;
             proxy_last_order = logicalIndex;
         }
+        auto group = Configs::dataManager->groupsRepo->CurrentGroup();
         if (logicalIndex == ProfilesTableModel::ColType) {
-            auto group = Configs::dataManager->groupsRepo->CurrentGroup();
             action.method = (Configs::dataManager->settingsRepo->show_config_security && group
                              && group->type_sort_by == Configs::typeBy::bySecurity)
                                 ? GroupSortMethod::BySecurity
@@ -562,17 +583,62 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
             action.method = GroupSortMethod::ByTestResult;
         } else if (logicalIndex == ProfilesTableModel::ColTestMarkers) {
             action.method = GroupSortMethod::ByTestMarker;
-            if (const auto group = Configs::dataManager->groupsRepo->CurrentGroup()) {
+            if (group) {
                 action.marker_id = group->marker_sort_by.isEmpty()
                                        ? QLatin1String(Configs::TestMarkerIDs::Compliance)
                                        : group->marker_sort_by;
             }
         } else if (logicalIndex == ProfilesTableModel::ColSource) {
             action.method = GroupSortMethod::BySource;
+        } else if (logicalIndex == ProfilesTableModel::ColCountry) {
+            action.method = GroupSortMethod::ByCountry;
+        } else if (logicalIndex == ProfilesTableModel::ColCompliance) {
+            action.method = GroupSortMethod::ByTestMarker;
+            action.marker_id = QLatin1String(Configs::TestMarkerIDs::Compliance);
+        } else if (logicalIndex == ProfilesTableModel::ColPing) {
+            if (group) {
+                group->test_sort_by = Configs::testBy::latency;
+                Configs::dataManager->groupsRepo->Save(group);
+            }
+            action.method = GroupSortMethod::ByTestResult;
+        } else if (logicalIndex == ProfilesTableModel::ColChain) {
+            action.method = GroupSortMethod::ByTestMarker;
+            action.marker_id = QLatin1String(Configs::TestMarkerIDs::ChainPing);
+        } else if (logicalIndex == ProfilesTableModel::ColDownload) {
+            if (group) {
+                group->test_sort_by = Configs::testBy::dlSpeed;
+                Configs::dataManager->groupsRepo->Save(group);
+            }
+            action.method = GroupSortMethod::ByTestResult;
+        } else if (logicalIndex == ProfilesTableModel::ColUpload) {
+            if (group) {
+                group->test_sort_by = Configs::testBy::ulSpeed;
+                Configs::dataManager->groupsRepo->Save(group);
+            }
+            action.method = GroupSortMethod::ByTestResult;
+        } else if (logicalIndex == ProfilesTableModel::ColServices) {
+            action.method = GroupSortMethod::ByTestMarker;
+            action.marker_id = QLatin1String(Configs::TestMarkerIDs::ServiceCheck);
         } else if (logicalIndex == ProfilesTableModel::ColTraffic) {
             action.method = GroupSortMethod::ByTraffic;
         } else {
             return;
+        }
+        ui->profilesTableView->horizontalHeader()->setSortIndicator(
+            logicalIndex, action.descending ? Qt::DescendingOrder : Qt::AscendingOrder);
+        if (m_quickFilterBar) {
+            using SP = ProfilesQuickFilterBar::SortPreset;
+            if (logicalIndex == ProfilesTableModel::ColCompliance) m_quickFilterBar->syncSortSelection(SP::Compliance, action.descending);
+            else if (logicalIndex == ProfilesTableModel::ColPing) m_quickFilterBar->syncSortSelection(SP::Latency, action.descending);
+            else if (logicalIndex == ProfilesTableModel::ColDownload) m_quickFilterBar->syncSortSelection(SP::DownloadSpeed, action.descending);
+            else if (logicalIndex == ProfilesTableModel::ColUpload) m_quickFilterBar->syncSortSelection(SP::UploadSpeed, action.descending);
+            else if (logicalIndex == ProfilesTableModel::ColChain) m_quickFilterBar->syncSortSelection(SP::ChainPing, action.descending);
+            else if (logicalIndex == ProfilesTableModel::ColServices) m_quickFilterBar->syncSortSelection(SP::Services, action.descending);
+            else if (logicalIndex == ProfilesTableModel::ColCountry) m_quickFilterBar->syncSortSelection(SP::Country, action.descending);
+            else if (logicalIndex == ProfilesTableModel::ColSource) m_quickFilterBar->syncSortSelection(SP::Source, action.descending);
+            else if (logicalIndex == ProfilesTableModel::ColName) m_quickFilterBar->syncSortSelection(SP::Name, action.descending);
+            else if (logicalIndex == ProfilesTableModel::ColAddress) m_quickFilterBar->syncSortSelection(SP::Address, action.descending);
+            else if (logicalIndex == ProfilesTableModel::ColType) m_quickFilterBar->syncSortSelection(SP::Type, action.descending);
         }
         runOnNewThread([=, this] {
             auto currGroup = Configs::dataManager->groupsRepo->CurrentGroup();
@@ -888,36 +954,115 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
     m_filterRefreshDebounce->setInterval(50);
     connect(m_filterRefreshDebounce, &QTimer::timeout, this, [this] { applyProfileFilters(); });
 
-    connect(filterHeader, &ProfilesTableFilterHeader::typeFilterChanged, this, [this](const QString& currentText)
+    connect(filterHeader, &ProfilesTableFilterHeader::filtersChanged, this, [this, filterHeader]
     {
-       typeFilterString = currentText;
+       m_profileFilterState = filterHeader->filterState();
+       if (m_quickFilterBar) m_quickFilterBar->setFilterState(m_profileFilterState);
        m_filterRefreshDebounce->start();
     });
-    connect(filterHeader, &ProfilesTableFilterHeader::addressFilterChanged, this, [this](const QString& currentText)
-    {
-       addressFilterString = currentText;
-       m_filterRefreshDebounce->start();
-    });
-    connect(filterHeader, &ProfilesTableFilterHeader::nameFilterChanged, this, [this](const QString& currentText)
-    {
-       nameFilterString = currentText;
-       m_filterRefreshDebounce->start();
-    });
-    connect(filterHeader, &ProfilesTableFilterHeader::testFilterChanged, this, [this](const QString& currentText)
-    {
-       testFilterString = currentText;
-       m_filterRefreshDebounce->start();
-    });
-    connect(filterHeader, &ProfilesTableFilterHeader::sourceFilterChanged, this, [this](const QString& currentText)
-    {
-       sourceFilterString = currentText;
-       m_filterRefreshDebounce->start();
-    });
-    connect(filterHeader, &ProfilesTableFilterHeader::markersFilterChanged, this, [this](const QString& currentText)
-    {
-       markersFilterString = currentText;
-       m_filterRefreshDebounce->start();
-    });
+    if (m_quickFilterBar) {
+        connect(m_quickFilterBar, &ProfilesQuickFilterBar::filterStateChanged, this,
+                [this, filterHeader](const ProfilesFilterProxyModel::FilterState &state) {
+            m_profileFilterState = state;
+            filterHeader->setFilterState(state);
+            m_filterRefreshDebounce->start();
+        });
+        connect(m_quickFilterBar, &ProfilesQuickFilterBar::expandedToggled, this,
+                [btnFilter](bool expanded) {
+            if (btnFilter && btnFilter->isChecked() != expanded) {
+                btnFilter->setChecked(expanded);
+            }
+        });
+        connect(m_quickFilterBar, &ProfilesQuickFilterBar::sortTriggered, this,
+                [this](int presetVal, bool descending) {
+            auto group = Configs::dataManager->groupsRepo->CurrentGroup();
+            if (group == nullptr) return;
+            using SP = ProfilesQuickFilterBar::SortPreset;
+            const auto preset = static_cast<SP>(presetVal);
+            GroupSortAction action;
+            action.descending = descending;
+            int indicatorCol = ProfilesTableModel::ColCompliance;
+            switch (preset) {
+            case SP::Compliance:
+                action.method = GroupSortMethod::ByTestMarker;
+                action.marker_id = QLatin1String(Configs::TestMarkerIDs::Compliance);
+                indicatorCol = ProfilesTableModel::ColCompliance;
+                break;
+            case SP::Latency:
+                group->test_sort_by = Configs::testBy::latency;
+                Configs::dataManager->groupsRepo->Save(group);
+                action.method = GroupSortMethod::ByTestResult;
+                indicatorCol = ProfilesTableModel::ColPing;
+                break;
+            case SP::DownloadSpeed:
+                group->test_sort_by = Configs::testBy::dlSpeed;
+                Configs::dataManager->groupsRepo->Save(group);
+                action.method = GroupSortMethod::ByTestResult;
+                indicatorCol = ProfilesTableModel::ColDownload;
+                break;
+            case SP::UploadSpeed:
+                group->test_sort_by = Configs::testBy::ulSpeed;
+                Configs::dataManager->groupsRepo->Save(group);
+                action.method = GroupSortMethod::ByTestResult;
+                indicatorCol = ProfilesTableModel::ColUpload;
+                break;
+            case SP::DirectPing:
+                action.method = GroupSortMethod::ByTestMarker;
+                action.marker_id = QLatin1String(Configs::TestMarkerIDs::DirectPing);
+                indicatorCol = ProfilesTableModel::ColPing;
+                break;
+            case SP::ChainPing:
+                action.method = GroupSortMethod::ByTestMarker;
+                action.marker_id = QLatin1String(Configs::TestMarkerIDs::ChainPing);
+                indicatorCol = ProfilesTableModel::ColChain;
+                break;
+            case SP::Services:
+                action.method = GroupSortMethod::ByTestMarker;
+                action.marker_id = QLatin1String(Configs::TestMarkerIDs::ServiceCheck);
+                indicatorCol = ProfilesTableModel::ColServices;
+                break;
+            case SP::Country:
+                action.method = GroupSortMethod::ByCountry;
+                indicatorCol = ProfilesTableModel::ColCountry;
+                break;
+            case SP::Source:
+                action.method = GroupSortMethod::BySource;
+                indicatorCol = ProfilesTableModel::ColSource;
+                break;
+            case SP::Name:
+                action.method = GroupSortMethod::ByName;
+                indicatorCol = ProfilesTableModel::ColName;
+                break;
+            case SP::Address:
+                action.method = GroupSortMethod::ByAddress;
+                indicatorCol = ProfilesTableModel::ColAddress;
+                break;
+            case SP::Type:
+                action.method = GroupSortMethod::ByType;
+                indicatorCol = ProfilesTableModel::ColType;
+                break;
+            }
+            ui->profilesTableView->horizontalHeader()->setSortIndicator(
+                indicatorCol, action.descending ? Qt::DescendingOrder : Qt::AscendingOrder);
+            const int groupID = group->id;
+            runOnNewThread([=, this] {
+                auto currGroup = Configs::dataManager->groupsRepo->GetGroup(groupID);
+                if (currGroup == nullptr) return;
+                if (action.method == GroupSortMethod::ByTestMarker) currGroup->marker_sort_by = action.marker_id;
+                else currGroup->marker_sort_by.clear();
+                if (!currGroup->SortProfiles(action)) {
+                    runOnUiThread([=] {
+                        MessageBoxWarning("Action already in progress", "A sort action is already in progress");
+                    });
+                    return;
+                }
+                Configs::dataManager->groupsRepo->Save(currGroup);
+                runOnUiThread([=, this] {
+                    refresh_proxy_list({}, true);
+                });
+            });
+        });
+    }
     filterHeader->setCountryProvider([this] {
         return profilesTableModel ? profilesTableModel->availableCountries() : QStringList{};
     });
@@ -940,9 +1085,35 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
         } else if (column == ProfilesTableModel::ColSource) {
             action.method = GroupSortMethod::BySource;
             action.descending = (sortOption != 0);
-        } else if (column == ProfilesTableModel::ColTestMarkers) {
+        } else if (column == ProfilesTableModel::ColCountry) {
+            action.method = GroupSortMethod::ByCountry;
+            action.descending = (sortOption != 0);
+        } else if (column == ProfilesTableModel::ColTestMarkers || column == ProfilesTableModel::ColCompliance) {
             action.method = GroupSortMethod::ByTestMarker;
             action.marker_id = QLatin1String(Configs::TestMarkerIDs::Compliance);
+            action.descending = (sortOption != 0);
+        } else if (column == ProfilesTableModel::ColPing) {
+            group->test_sort_by = Configs::testBy::latency;
+            Configs::dataManager->groupsRepo->Save(group);
+            action.method = GroupSortMethod::ByTestResult;
+            action.descending = (sortOption != 0);
+        } else if (column == ProfilesTableModel::ColChain) {
+            action.method = GroupSortMethod::ByTestMarker;
+            action.marker_id = QLatin1String(Configs::TestMarkerIDs::ChainPing);
+            action.descending = (sortOption != 0);
+        } else if (column == ProfilesTableModel::ColDownload) {
+            group->test_sort_by = Configs::testBy::dlSpeed;
+            Configs::dataManager->groupsRepo->Save(group);
+            action.method = GroupSortMethod::ByTestResult;
+            action.descending = (sortOption == 0);
+        } else if (column == ProfilesTableModel::ColUpload) {
+            group->test_sort_by = Configs::testBy::ulSpeed;
+            Configs::dataManager->groupsRepo->Save(group);
+            action.method = GroupSortMethod::ByTestResult;
+            action.descending = (sortOption == 0);
+        } else if (column == ProfilesTableModel::ColServices) {
+            action.method = GroupSortMethod::ByTestMarker;
+            action.marker_id = QLatin1String(Configs::TestMarkerIDs::ServiceCheck);
             action.descending = (sortOption != 0);
         } else {
             return;

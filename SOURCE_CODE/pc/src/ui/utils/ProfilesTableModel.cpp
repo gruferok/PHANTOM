@@ -1,5 +1,6 @@
 #include "include/ui/utils/ProfilesTableModel.h"
 #include "include/global/Configs.hpp"
+#include "include/global/CountryHelper.hpp"
 #include "include/database/entities/Profile.h"
 #include "include/configs/common/Outbound.h"
 #include <QApplication>
@@ -138,7 +139,122 @@ QVariant ProfilesTableModel::data(const QModelIndex &index, int role) const {
             if (speedFailed) return tr("✗ Speed");
             return tr("Not tested");
         }
+        case ColCountry: {
+            const QString code = profile->test_country.trimmed().toUpper();
+            if (code.isEmpty()) return QStringLiteral("—");
+            const QString flag = CountryCodeToFlag(code);
+            return flag.isEmpty() ? code : (UNICODE_LRO + flag + QLatin1Char(' ') + code);
+        }
+        case ColCompliance: {
+            const auto markers = profile->TestMarkers();
+            if (!markers.isEmpty()) {
+                int passedCount = 0;
+                for (auto mit = markers.constBegin(); mit != markers.constEnd(); ++mit) {
+                    if (mit.value().passed) ++passedCount;
+                }
+                return QStringLiteral("%1/%2").arg(passedCount).arg(markers.size());
+            }
+            const qint64 cleanDl = profile->dl_speed.startsWith('-') ? 0 : profile->dl_bps;
+            const qint64 cleanUl = profile->ul_speed.startsWith('-') ? 0 : profile->ul_bps;
+            const bool speedFailed =
+                profile->dl_speed == QLatin1String("N/A") || profile->ul_speed == QLatin1String("N/A");
+            if (profile->latency > 0) return speedFailed ? QStringLiteral("1/2") : QStringLiteral("✓");
+            if (profile->latency < 0 || speedFailed) return QStringLiteral("✗");
+            if (cleanDl > 0 || cleanUl > 0) return QStringLiteral("✓");
+            return QStringLiteral("—");
+        }
+        case ColPing: {
+            const QString dpId = QLatin1String(Configs::TestMarkerIDs::DirectPing);
+            if (profile->HasTestMarker(dpId)) {
+                const auto m = profile->TestMarker(dpId);
+                if (m.passed && m.latency_ms >= 0) return tr("%1 ms").arg(m.latency_ms);
+                if (m.passed) return QStringLiteral("✓");
+                return QStringLiteral("✗");
+            }
+            if (profile->latency > 0) return tr("%1 ms").arg(profile->latency);
+            if (profile->latency < 0) return QStringLiteral("✗");
+            return QStringLiteral("—");
+        }
+        case ColChain: {
+            const QString cpId = QLatin1String(Configs::TestMarkerIDs::ChainPing);
+            if (!profile->HasTestMarker(cpId)) return QStringLiteral("—");
+            const auto m = profile->TestMarker(cpId);
+            if (m.passed) {
+                return m.latency_ms >= 0 ? tr("✓ %1 ms").arg(m.latency_ms) : tr("✓ OK");
+            }
+            return QStringLiteral("✗");
+        }
+        case ColDownload: {
+            if (!profile->dl_speed.isEmpty() && profile->dl_speed != QLatin1String("N/A") &&
+                !profile->dl_speed.startsWith('-')) {
+                return profile->dl_speed;
+            }
+            if (profile->dl_bps > 0) return ReadableSize(profile->dl_bps) + QStringLiteral("/s");
+            for (const auto *id : {Configs::TestMarkerIDs::MinSpeed, Configs::TestMarkerIDs::ReferenceSpeed}) {
+                const QString sid = QLatin1String(id);
+                if (profile->HasTestMarker(sid)) {
+                    const auto m = profile->TestMarker(sid);
+                    if (m.dl_bps > 0) return ReadableSize(m.dl_bps) + QStringLiteral("/s");
+                    if (!m.passed) return QStringLiteral("✗");
+                }
+            }
+            if (profile->dl_speed == QLatin1String("N/A")) return QStringLiteral("✗");
+            return QStringLiteral("—");
+        }
+        case ColUpload: {
+            if (!profile->ul_speed.isEmpty() && profile->ul_speed != QLatin1String("N/A") &&
+                !profile->ul_speed.startsWith('-')) {
+                return profile->ul_speed;
+            }
+            if (profile->ul_bps > 0) return ReadableSize(profile->ul_bps) + QStringLiteral("/s");
+            for (const auto *id : {Configs::TestMarkerIDs::MinSpeed, Configs::TestMarkerIDs::ReferenceSpeed}) {
+                const QString sid = QLatin1String(id);
+                if (profile->HasTestMarker(sid)) {
+                    const auto m = profile->TestMarker(sid);
+                    if (m.ul_bps > 0) return ReadableSize(m.ul_bps) + QStringLiteral("/s");
+                    if (!m.passed && profile->ul_speed == QLatin1String("N/A")) return QStringLiteral("✗");
+                }
+            }
+            if (profile->ul_speed == QLatin1String("N/A")) return QStringLiteral("✗");
+            return QStringLiteral("—");
+        }
+        case ColServices: {
+            const QString scId = QLatin1String(Configs::TestMarkerIDs::ServiceCheck);
+            const QString wdId = QLatin1String(Configs::TestMarkerIDs::ServiceWatchdog);
+            QList<Configs::ProfileTestMarker> svcMarkers;
+            if (profile->HasTestMarker(scId)) svcMarkers.append(profile->TestMarker(scId));
+            if (profile->HasTestMarker(wdId)) svcMarkers.append(profile->TestMarker(wdId));
+            if (svcMarkers.isEmpty()) return QStringLiteral("—");
+            bool anyFailed = false;
+            QString failReason;
+            for (const auto &m : svcMarkers) {
+                if (!m.passed) {
+                    anyFailed = true;
+                    if (failReason.isEmpty()) failReason = m.reason.trimmed();
+                }
+            }
+            if (!anyFailed) return tr("✓ OK");
+            if (!failReason.isEmpty()) {
+                const QString shortReason = failReason.size() > 20 ? failReason.left(18) + QStringLiteral("…") : failReason;
+                return QStringLiteral("✗ ") + shortReason;
+            }
+            return tr("✗ Fail");
+        }
         default: return {};
+        }
+    }
+
+    if (role == Qt::TextAlignmentRole) {
+        switch (index.column()) {
+        case ColCountry:
+        case ColCompliance:
+        case ColPing:
+        case ColChain:
+        case ColDownload:
+        case ColUpload:
+            return static_cast<int>(Qt::AlignCenter);
+        default:
+            return {};
         }
     }
 
@@ -150,7 +266,18 @@ QVariant ProfilesTableModel::data(const QModelIndex &index, int role) const {
         if (index.column() == ColSource) {
             return sourceEntryFor(profileId, profile->gid).detail;
         }
-        if (index.column() == ColTestMarkers) {
+        if (index.column() == ColCountry) {
+            const QString code = profile->test_country.trimmed().toUpper();
+            if (code.isEmpty() && profile->ip_out.isEmpty()) return {};
+            QStringList parts;
+            if (!code.isEmpty()) parts.append(tr("Country: %1").arg(code));
+            if (!profile->ip_out.isEmpty()) parts.append(tr("Out IP: %1").arg(profile->ip_out));
+            return parts.join(QLatin1Char('\n'));
+        }
+        if (index.column() == ColTestMarkers || index.column() == ColCompliance ||
+            index.column() == ColPing || index.column() == ColChain ||
+            index.column() == ColDownload || index.column() == ColUpload ||
+            index.column() == ColServices) {
             const auto markers = profile->TestMarkers();
             auto stages = markers.keys();
             std::sort(stages.begin(), stages.end());
@@ -190,11 +317,16 @@ QVariant ProfilesTableModel::data(const QModelIndex &index, int role) const {
     }
 
     if (role == Qt::ForegroundRole) {
-        if (index.column() == ColTestResult) {
+        if (index.column() == ColTestResult || index.column() == ColPing) {
+            if (index.column() == ColPing && profile->HasTestMarker(QLatin1String(Configs::TestMarkerIDs::DirectPing))) {
+                const auto m = profile->TestMarker(QLatin1String(Configs::TestMarkerIDs::DirectPing));
+                if (!m.passed) return QColor(QStringLiteral("#d9534f"));
+            }
             QColor latencyColor = profile->DisplayLatencyColor();
             if (latencyColor.isValid()) return latencyColor;
+            if (index.column() == ColPing) return QColor(Qt::gray);
         }
-        if (index.column() == ColTestMarkers) {
+        if (index.column() == ColTestMarkers || index.column() == ColCompliance) {
             const auto markers = profile->TestMarkers();
             if (!markers.isEmpty()) {
                 int passedCount = 0;
@@ -216,6 +348,48 @@ QVariant ProfilesTableModel::data(const QModelIndex &index, int role) const {
             if (cleanDl > 0 || cleanUl > 0) return QColor(QStringLiteral("#3ea86b"));
             return QColor(Qt::gray);
         }
+        if (index.column() == ColChain) {
+            const QString cpId = QLatin1String(Configs::TestMarkerIDs::ChainPing);
+            if (!profile->HasTestMarker(cpId)) return QColor(Qt::gray);
+            return profile->TestMarker(cpId).passed ? QColor(QStringLiteral("#3ea86b")) : QColor(QStringLiteral("#d9534f"));
+        }
+        if (index.column() == ColDownload) {
+            if (profile->dl_speed == QLatin1String("N/A")) return QColor(QStringLiteral("#d9534f"));
+            if ((!profile->dl_speed.isEmpty() && !profile->dl_speed.startsWith('-')) || profile->dl_bps > 0) {
+                return QColor(QStringLiteral("#3ea86b"));
+            }
+            for (const auto *id : {Configs::TestMarkerIDs::MinSpeed, Configs::TestMarkerIDs::ReferenceSpeed}) {
+                const QString sid = QLatin1String(id);
+                if (profile->HasTestMarker(sid)) {
+                    const auto m = profile->TestMarker(sid);
+                    if (m.dl_bps > 0 && m.passed) return QColor(QStringLiteral("#3ea86b"));
+                    if (!m.passed) return QColor(QStringLiteral("#d9534f"));
+                }
+            }
+            return QColor(Qt::gray);
+        }
+        if (index.column() == ColUpload) {
+            if (profile->ul_speed == QLatin1String("N/A")) return QColor(QStringLiteral("#d9534f"));
+            if ((!profile->ul_speed.isEmpty() && !profile->ul_speed.startsWith('-')) || profile->ul_bps > 0) {
+                return QColor(QStringLiteral("#3ea86b"));
+            }
+            for (const auto *id : {Configs::TestMarkerIDs::MinSpeed, Configs::TestMarkerIDs::ReferenceSpeed}) {
+                const QString sid = QLatin1String(id);
+                if (profile->HasTestMarker(sid)) {
+                    const auto m = profile->TestMarker(sid);
+                    if (m.ul_bps > 0 && m.passed) return QColor(QStringLiteral("#3ea86b"));
+                }
+            }
+            return QColor(Qt::gray);
+        }
+        if (index.column() == ColServices) {
+            const QString scId = QLatin1String(Configs::TestMarkerIDs::ServiceCheck);
+            const QString wdId = QLatin1String(Configs::TestMarkerIDs::ServiceWatchdog);
+            if (!profile->HasTestMarker(scId) && !profile->HasTestMarker(wdId)) return QColor(Qt::gray);
+            const bool scOk = !profile->HasTestMarker(scId) || profile->TestMarker(scId).passed;
+            const bool wdOk = !profile->HasTestMarker(wdId) || profile->TestMarker(wdId).passed;
+            return (scOk && wdOk) ? QColor(QStringLiteral("#3ea86b")) : QColor(QStringLiteral("#d9534f"));
+        }
         if (isRunning && linkColor.isValid()) return linkColor;
         return {};
     }
@@ -234,6 +408,13 @@ QVariant ProfilesTableModel::headerData(int section, Qt::Orientation orientation
         case ColTraffic: return tr("Traffic");
         case ColSource: return tr("Source");
         case ColTestMarkers: return tr("Test markers");
+        case ColCountry: return tr("Country");
+        case ColCompliance: return tr("Score");
+        case ColPing: return tr("Ping");
+        case ColChain: return tr("Chain");
+        case ColDownload: return tr("DL");
+        case ColUpload: return tr("UL");
+        case ColServices: return tr("Services");
         default: return {};
         }
     }
@@ -368,6 +549,19 @@ void ProfilesTableModel::populateFilterKey(const std::shared_ptr<Configs::Profil
     key.latency = profile->latency;
     key.dlBps = profile->dl_speed.startsWith('-') ? 0 : profile->dl_bps;
     key.ulBps = profile->ul_speed.startsWith('-') ? 0 : profile->ul_bps;
+    if (key.latency == 0 && profile->HasTestMarker(QLatin1String(Configs::TestMarkerIDs::DirectPing))) {
+        const auto dp = profile->TestMarker(QLatin1String(Configs::TestMarkerIDs::DirectPing));
+        if (dp.passed && dp.latency_ms > 0) key.latency = static_cast<int>(dp.latency_ms);
+        else if (!dp.passed) key.latency = -1;
+    }
+    for (const auto *id : {Configs::TestMarkerIDs::MinSpeed, Configs::TestMarkerIDs::ReferenceSpeed}) {
+        const QString sid = QLatin1String(id);
+        if (profile->HasTestMarker(sid)) {
+            const auto sm = profile->TestMarker(sid);
+            if (key.dlBps == 0 && sm.dl_bps > 0) key.dlBps = sm.dl_bps;
+            if (key.ulBps == 0 && sm.ul_bps > 0) key.ulBps = sm.ul_bps;
+        }
+    }
     const auto src = sourceEntryFor(profile->id, profile->gid);
     key.source = src.name;
     key.sourceDetail = src.detail;

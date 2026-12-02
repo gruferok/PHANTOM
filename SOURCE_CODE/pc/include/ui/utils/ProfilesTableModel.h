@@ -38,6 +38,14 @@ public:
         // Persistent pipeline outcomes. Appended for the same saved-width
         // compatibility reason as ColSource.
         ColTestMarkers,
+        // Dedicated criteria & telemetry columns (matching web matrix columns).
+        ColCountry,
+        ColCompliance,
+        ColPing,
+        ColChain,
+        ColDownload,
+        ColUpload,
+        ColServices,
         ColumnCount,
     };
 
