@@ -2106,7 +2106,8 @@ namespace Configs {
                 };
             }
             for (const auto &item: ctx.prerequisites.routing.neededRuleSets) {
-                if (auto url = QUrl(item); url.isValid() && url.fileName().contains(".srs")) {
+                QUrl url(item);
+                if (url.isValid() && (url.scheme() == "http" || url.scheme() == "https") && url.fileName().contains(".srs")) {
                     ruleSetArray += QJsonObject{
                                 {"type", "remote"},
                                 {"tag", get_rule_set_name(item)},
@@ -2114,15 +2115,24 @@ namespace Configs {
                                 {"url", item},
                             };
                 }
-                else
-                    if (auto url = ruleSetUrl(item.toStdString()); !url.empty()) {
+                else {
+                    QString key = item;
+                    if (key.endsWith(".srs", Qt::CaseInsensitive)) {
+                        key.chop(4);
+                    }
+                    auto foundUrl = ruleSetUrl(key.toStdString());
+                    if (foundUrl.empty()) {
+                        foundUrl = ruleSetUrl(item.toStdString());
+                    }
+                    if (!foundUrl.empty()) {
                         ruleSetArray += QJsonObject{
                                     {"type", "remote"},
-                                    {"tag", item},
+                                    {"tag", get_rule_set_name(item)},
                                     {"format", "binary"},
-                                    {"url", get_jsdelivr_link(QString::fromUtf8(url.data(), url.size()))},
+                                    {"url", get_jsdelivr_link(QString::fromUtf8(foundUrl.data(), foundUrl.size()))},
                                 };
                     }
+                }
             }
 
             // add block

@@ -262,10 +262,12 @@ namespace Sync {
         for (const QNetworkInterface &iface : QNetworkInterface::allInterfaces()) {
             if (!(iface.flags() & QNetworkInterface::IsUp)) continue;
             if (iface.flags() & QNetworkInterface::IsLoopBack) continue;
-            const QHostAddress bcast = iface.broadcastAddress();
-            if (bcast != QHostAddress() && bcast.protocol() == QAbstractSocket::IPv4Protocol) {
-                beacon_->writeDatagram(compactJson(beacon), bcast,
-                                       static_cast<quint16>(LanSync::kDefaultUdpPort));
+            for (const QNetworkAddressEntry &entry : iface.addressEntries()) {
+                const QHostAddress bcast = entry.broadcast();
+                if (!bcast.isNull() && bcast.protocol() == QAbstractSocket::IPv4Protocol) {
+                    beacon_->writeDatagram(compactJson(beacon), bcast,
+                                           static_cast<quint16>(LanSync::kDefaultUdpPort));
+                }
             }
         }
     }

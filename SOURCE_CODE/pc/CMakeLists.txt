@@ -10,7 +10,7 @@ if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     string(REPLACE "/Zi" "/Z7" CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
     string(REPLACE "/Zi" "/Z7" CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWITHDEBINFO}")
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /FS")
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /FS /EHsc")
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} /FS")
 endif()
 
@@ -179,6 +179,8 @@ set(PROJECT_SOURCES
         src/testing/ChainPicker.cpp
         include/testing/pipeline/SpeedFloorPlan.h
         src/testing/pipeline/SpeedFloorPlan.cpp
+        include/testing/pipeline/ServiceVerdictRule.h
+        src/testing/pipeline/ServiceVerdictRule.cpp
         src/ui/mainWindow/TestRunner.cpp
         include/ui/mainWindow/MainWindowInternal.h
         include/ui/mainWindow/TestRunner.h
