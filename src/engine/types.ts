@@ -21,6 +21,8 @@ export interface CriterionVerdict {
 
 export type ProfileMarkers = Record<CriterionKey, CriterionVerdict>;
 
+export type OriginType = 'pool' | 'manual' | 'import' | 'lan';
+
 export interface ProfileAddress {
   id: string;
   name: string;
@@ -31,6 +33,8 @@ export interface ProfileAddress {
   groupId: string;
   groupName: string;
   sourceName: string;
+  originType?: OriginType;
+  originDetail?: string;
   latencyMs: number | null;
   downloadMbps: number | null;
   uploadMbps: number | null;
@@ -80,6 +84,11 @@ export interface PipelineCheckpoint {
   updatedAt: string;
   pausedAt?: string;
   recoveredFromDisk?: boolean;
+  concurrency?: number;
+  referenceProfileId?: string | null;
+  referenceProfileName?: string;
+  referenceGroupName?: string;
+  activeWorkerIds?: string[];
   thresholds: {
     maxLatencyMs: number;
     minDownloadMbps: number;
@@ -95,6 +104,7 @@ export interface AddressFilterCriteria {
   groupId: string;
   country: string;
   sourceName: string;
+  originType?: OriginType | 'all';
   directPing: TriFilter;
   chainRetry: TriFilter;
   speedFloor: TriFilter;
@@ -128,6 +138,7 @@ export interface ScheduleJob {
   id: string;
   name: string;
   kind: ScheduleKind;
+  testMode?: TestRunMode;
   enabled: boolean;
   cadence: ScheduleCadence;
   intervalMinutes: number;
@@ -180,6 +191,8 @@ export interface EngineSettings {
   keepRuleSetRefsLocked: boolean;
   syncDirectDomainsPath: boolean;
   probeStepDelayMs: number;
+  concurrency?: number;
+  referenceProfileId?: string | null;
 }
 
 export interface DiagnosticLogEntry {

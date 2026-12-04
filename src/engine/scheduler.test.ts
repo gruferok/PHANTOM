@@ -76,4 +76,9 @@ test('daily schedule supports missed-window catch-up and failed run does not sta
   const next = computeNextDueAt(succeeded, new Date(2026, 10, 30, 7, 0, 0));
   assert.ok(next);
   assert.equal(new Date(next).getDate(), 1); // Dec 1
+
+  // Idle tick when no job is due must report changed=false so server skips redundant disk writes
+  const idleEval = evaluateSchedules([succeeded], false, new Date(2026, 10, 30, 7, 5, 0));
+  assert.equal(idleEval.dispatchedJobId, null);
+  assert.equal(idleEval.changed, false);
 });

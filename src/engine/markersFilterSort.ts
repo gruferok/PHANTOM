@@ -2,6 +2,7 @@ import type {
   AddressFilterCriteria,
   CriterionKey,
   MarkerState,
+  OriginType,
   ProfileAddress,
   ProfileMarkers,
   SortDirection,
@@ -24,6 +25,7 @@ export const DEFAULT_FILTER_CRITERIA: AddressFilterCriteria = {
   groupId: 'all',
   country: 'all',
   sourceName: 'all',
+  originType: 'all',
   directPing: 'any',
   chainRetry: 'any',
   speedFloor: 'any',
@@ -35,6 +37,35 @@ export const DEFAULT_FILTER_CRITERIA: AddressFilterCriteria = {
   minUploadMbps: null,
   minPassedCriteriaCount: null,
 };
+
+export function resolveProfileOriginType(profile: ProfileAddress): OriginType {
+  if (profile.originType) return profile.originType;
+  const src = (profile.sourceName || '').toLowerCase();
+  if (src.includes('manual') || src.includes('вручн')) return 'manual';
+  if (src.includes('lan')) return 'lan';
+  if (src.includes('import') || src.includes('импорт') || src.includes('clipboard')) return 'import';
+  return 'pool';
+}
+
+export function formatProfileOrigin(profile: ProfileAddress): {
+  type: OriginType;
+  badge: string;
+  sourceLabel: string;
+} {
+  const type = resolveProfileOriginType(profile);
+  const badgeMap: Record<OriginType, string> = {
+    pool: 'Пул',
+    manual: 'Вручную',
+    import: 'Импорт',
+    lan: 'LAN',
+  };
+  const sourceLabel = profile.sourceName?.trim() || (type === 'manual' ? 'Локальный ввод' : 'Не указан');
+  return {
+    type,
+    badge: badgeMap[type],
+    sourceLabel,
+  };
+}
 
 export function createEmptyMarkers(): ProfileMarkers {
   return {
@@ -166,18 +197,26 @@ export function matchesFilterCriteria(
   if (criteria.sourceName !== 'all' && profile.sourceName !== criteria.sourceName) {
     return false;
   }
+  if (criteria.originType && criteria.originType !== 'all') {
+    if (resolveProfileOriginType(profile) !== criteria.originType) {
+      return false;
+    }
+  }
 
   const q = criteria.search.trim().toLowerCase();
   if (q.length > 0) {
     const portMatch = q.startsWith('port=')
       ? String(profile.port) === q.slice(5).trim()
       : false;
+    const origin = formatProfileOrigin(profile);
     const textHit =
       profile.name.toLowerCase().includes(q) ||
       profile.host.toLowerCase().includes(q) ||
       profile.country.toLowerCase().includes(q) ||
       profile.protocol.toLowerCase().includes(q) ||
       String(profile.port).includes(q) ||
+      profile.groupName.toLowerCase().includes(q) ||
+      origin.badge.toLowerCase().includes(q) ||
       profile.sourceName.toLowerCase().includes(q);
     if (!portMatch && !textHit) {
       return false;

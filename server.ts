@@ -2,16 +2,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
-import { createEmptyMarkers } from './src/engine/markersFilterSort';
+import { createEmptyMarkers, resolveProfileOriginType } from './src/engine/markersFilterSort';
 import { PHANTOM_AUDIT_FINDINGS } from './src/engine/phantomRepoFindings';
 import {
   abortPipelineCheckpoint,
+  clampConcurrency,
   computeCheckpointProgress,
   createPipelineCheckpoint,
   DEFAULT_THRESHOLDS,
   pausePipelineCheckpoint,
   resumePipelineCheckpoint,
-  stepPipelineCheckpoint,
+  stepPipelineBatch,
+  updateCheckpointConcurrency,
 } from './src/engine/pipelineRunner';
 import {
   allocateUniquePorts,
@@ -28,6 +30,7 @@ import {
 import { createInitialSeedState } from './src/engine/seedData';
 import type {
   DiagnosticLogEntry,
+  OriginType,
   PersistedState,
   PipelineCheckpoint,
   PoolSource,
@@ -63,6 +66,36 @@ function appendLog(
   state.logs = [entry, ...state.logs].slice(0, 120);
 }
 
+function normalizeLoadedState(parsed: PersistedState): PersistedState {
+  const profiles = (parsed.profiles ?? []).map((p) => ({
+    ...p,
+    originType: p.originType ?? resolveProfileOriginType(p),
+  }));
+  const fallbackRef =
+    profiles.find((p) => p.id === 'addr-de-fra-01')?.id ?? profiles[0]?.id ?? null;
+  const referenceProfileId =
+    parsed.settings?.referenceProfileId !== undefined
+      ? parsed.settings.referenceProfileId &&
+        profiles.some((p) => p.id === parsed.settings.referenceProfileId)
+        ? parsed.settings.referenceProfileId
+        : fallbackRef
+      : fallbackRef;
+  const settings = {
+    useFixedPortLease: parsed.settings?.useFixedPortLease ?? true,
+    useAtomicRuleSwap: parsed.settings?.useAtomicRuleSwap ?? true,
+    keepRuleSetRefsLocked: parsed.settings?.keepRuleSetRefsLocked ?? true,
+    syncDirectDomainsPath: parsed.settings?.syncDirectDomainsPath ?? true,
+    probeStepDelayMs: parsed.settings?.probeStepDelayMs ?? 280,
+    concurrency: clampConcurrency(parsed.settings?.concurrency),
+    referenceProfileId,
+  };
+  return {
+    ...parsed,
+    profiles,
+    settings,
+  };
+}
+
 function loadStateFromDisk(): PersistedState {
   ensureDataDir();
   if (!fs.existsSync(STATE_FILE)) {
@@ -72,12 +105,14 @@ function loadStateFromDisk(): PersistedState {
   }
   try {
     const raw = fs.readFileSync(STATE_FILE, 'utf-8');
-    const parsed = JSON.parse(raw) as PersistedState;
+    let parsed = normalizeLoadedState(JSON.parse(raw) as PersistedState);
     if (parsed.checkpoint && (parsed.checkpoint.status === 'running' || parsed.checkpoint.status === 'paused')) {
       const wasRunning = parsed.checkpoint.status === 'running';
       parsed.checkpoint = {
         ...parsed.checkpoint,
         status: 'paused',
+        activeWorkerIds: [],
+        concurrency: clampConcurrency(parsed.checkpoint.concurrency ?? parsed.settings.concurrency),
         pausedAt: parsed.checkpoint.pausedAt ?? new Date().toISOString(),
         recoveredFromDisk: true,
       };
@@ -137,28 +172,51 @@ function finishActiveScheduleIfAny(success: boolean, errMsg?: string): void {
   );
 }
 
+function resolveReferenceProfile(refId?: string | null): ProfileAddress | null {
+  const id = refId !== undefined ? refId : state.settings.referenceProfileId;
+  if (!id) return null;
+  return state.profiles.find((p) => p.id === id) ?? null;
+}
+
 function runOnePipelineTick(): void {
   if (!state.checkpoint || state.checkpoint.status !== 'running') {
     return;
   }
 
+  const threads = clampConcurrency(state.checkpoint.concurrency ?? state.settings.concurrency);
+  const currentStage = state.checkpoint.stages[state.checkpoint.currentStageIndex];
+  const pendingCount = currentStage
+    ? state.checkpoint.stageStates[currentStage]?.pendingIds.length ?? 0
+    : 0;
+  const slotsNeeded = Math.max(1, Math.min(threads, pendingCount || 1));
+
   const stepOwnerId = `probe-${state.checkpoint.runId}`;
   if (state.settings.useFixedPortLease) {
     try {
-      const alloc = allocateUniquePorts(state.portLeases, 1, 'probe_http', stepOwnerId);
+      const alloc = allocateUniquePorts(state.portLeases, slotsNeeded, 'probe_http', stepOwnerId);
       state.portLeases = alloc.nextLeases;
     } catch (err) {
       appendLog(state, 'error', 'ports', err instanceof Error ? err.message : 'Port lease error');
     }
   }
 
-  const result = stepPipelineCheckpoint(state.checkpoint, state.profiles);
+  const refProfile = resolveReferenceProfile(
+    state.checkpoint.referenceProfileId ?? state.settings.referenceProfileId,
+  );
+
+  const result = stepPipelineBatch(
+    state.checkpoint,
+    state.profiles,
+    threads,
+    undefined,
+    undefined,
+    refProfile,
+  );
   state.checkpoint = result.checkpoint;
 
-  if (result.updatedProfile) {
-    state.profiles = state.profiles.map((p) =>
-      p.id === result.updatedProfile!.id ? result.updatedProfile! : p,
-    );
+  if (result.updatedProfiles.length > 0) {
+    const byId = new Map(result.updatedProfiles.map((p) => [p.id, p]));
+    state.profiles = state.profiles.map((p) => byId.get(p.id) ?? p);
   }
 
   if (state.settings.useFixedPortLease) {
@@ -171,7 +229,7 @@ function runOnePipelineTick(): void {
       state,
       'info',
       'pipeline',
-      `Прогон ${state.checkpoint.mode} завершён: обработано ${progress.completedSteps} шагов.`,
+      `Прогон ${state.checkpoint.mode} завершён (${threads} пот.): обработано ${progress.completedSteps} шагов.`,
     );
     finishActiveScheduleIfAny(true);
     saveStateToDisk(state);
@@ -206,123 +264,138 @@ function startPipelineRun(args: {
     return { ok: false, error: 'Нет адресов для тестирования.' };
   }
 
+  const concurrency = clampConcurrency(state.settings.concurrency);
+  const refProfile = resolveReferenceProfile(state.settings.referenceProfileId);
+
   activeScheduleJobId = args.scheduleJobId ?? null;
   state.checkpoint = createPipelineCheckpoint({
     runId: `run-${Date.now()}`,
     mode: args.mode,
     targetIds: targets,
     thresholds: args.thresholds ?? DEFAULT_THRESHOLDS,
+    concurrency,
+    referenceProfileId: refProfile?.id ?? null,
+    referenceProfileName: refProfile?.name,
+    referenceGroupName: refProfile?.groupName,
   });
 
+  const refDesc = refProfile
+    ? ` · эталон: ${refProfile.name} [${refProfile.groupName}]`
+    : '';
   appendLog(
     state,
     'info',
     'pipeline',
-    `Запущен режим "${args.mode}" для ${targets.length} адресов (чекпоинты включены).`,
+    `Запущен режим "${args.mode}" для ${targets.length} адресов (${concurrency} пот.${refDesc}).`,
   );
   saveStateToDisk(state);
   scheduleNextStep();
   return { ok: true };
 }
 
-function executePoolRefresh(sourceIds?: string[]): { addedCount: number; updatedSources: number } {
+let poolPullSeq = 0;
+
+function executePoolRefresh(sourceIds?: string[]): {
+  addedCount: number;
+  addedIds: string[];
+  updatedSources: number;
+} {
   const now = new Date().toISOString();
   let addedCount = 0;
+  const addedIds: string[] = [];
   let updatedSources = 0;
 
+  const regionCatalog: Array<{
+    prefix: string;
+    country: string;
+    domain: string;
+    protocol: ProtocolType;
+    port: number;
+    lat: number;
+    dl: number;
+    ul: number;
+  }> = [
+    { prefix: 'SGP-Edge', country: 'SG', domain: 'apac-relay.net', protocol: 'vless', port: 443, lat: 138, dl: 88.5, ul: 29.4 },
+    { prefix: 'ZRH-Swiss', country: 'CH', domain: 'alpine-gw.ch', protocol: 'hysteria2', port: 8443, lat: 49, dl: 131.0, ul: 47.2 },
+    { prefix: 'CA-Tor', country: 'CA', domain: 'maple-node.ca', protocol: 'trojan', port: 443, lat: 122, dl: 74.8, ul: 24.5 },
+    { prefix: 'NL-Rtm', country: 'NL', domain: 'delta-core.nl', protocol: 'vless', port: 443, lat: 44, dl: 156.2, ul: 58.1 },
+    { prefix: 'SE-Sto', country: 'SE', domain: 'nordic-edge.se', protocol: 'tuic', port: 8443, lat: 52, dl: 118.4, ul: 41.0 },
+    { prefix: 'DE-Muc', country: 'DE', domain: 'bavaria-transit.de', protocol: 'shadowsocks', port: 8388, lat: 46, dl: 109.7, ul: 36.8 },
+    { prefix: 'FR-Par', country: 'FR', domain: 'seine-relay.fr', protocol: 'vless', port: 2053, lat: 58, dl: 96.3, ul: 33.4 },
+  ];
+
+  const existingHostPorts = new Set(state.profiles.map((p) => `${p.host}:${p.port}`));
+  const MAX_POOL_PROFILES = 60;
+  const newProfiles: ProfileAddress[] = [];
+
   state.poolSources = state.poolSources.map((src) => {
-    if (!src.enabled || (sourceIds && !sourceIds.includes(src.id))) {
+    if (!src.enabled || (sourceIds && sourceIds.length > 0 && !sourceIds.includes(src.id))) {
       return src;
     }
     updatedSources += 1;
+
+    let srcAdded = 0;
+    if (state.profiles.length + newProfiles.length < MAX_POOL_PROFILES) {
+      const maxAttempts = regionCatalog.length * 10;
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        poolPullSeq += 1;
+        const tpl = regionCatalog[poolPullSeq % regionCatalog.length];
+        const num = poolPullSeq + 10;
+        const host = `${tpl.country.toLowerCase()}-pool-${num}.${tpl.domain}`;
+        const key = `${host}:${tpl.port}`;
+
+        if (!existingHostPorts.has(key)) {
+          existingHostPorts.add(key);
+          const id = `addr-pool-${Date.now().toString(36)}-${num}`;
+          const protoLabel = tpl.protocol === 'hysteria2' ? 'Hy2' : tpl.protocol.toUpperCase();
+          const created: ProfileAddress = {
+            id,
+            name: `${tpl.prefix}-${num} · ${protoLabel}`,
+            protocol: tpl.protocol,
+            host,
+            port: tpl.port,
+            country: tpl.country,
+            groupId: 'grp-pool',
+            groupName: 'PHANTOM · Pool',
+            sourceName: src.name,
+            originType: 'pool',
+            originDetail: src.url,
+            latencyMs: null,
+            downloadMbps: null,
+            uploadMbps: null,
+            markers: createEmptyMarkers(),
+            probeProfile: {
+              baseLatencyMs: tpl.lat,
+              baseDownloadMbps: tpl.dl,
+              baseUploadMbps: tpl.ul,
+              directReachable: true,
+              chainReachable: true,
+              aiStudioOk: true,
+              youtubeOk: true,
+              telegramOk: true,
+            },
+            updatedAt: now,
+          };
+          newProfiles.push(created);
+          addedIds.push(id);
+          addedCount += 1;
+          srcAdded = 1;
+          break;
+        }
+      }
+    }
+
     return {
       ...src,
       lastRefreshAt: now,
       lastStatus: 'ok',
+      importedCount: src.importedCount + srcAdded,
       errorMessage: undefined,
     };
   });
 
-  // Add a fresh realistic node on manual/scheduled pool sync if pool has < 12 profiles
-  if (state.profiles.length < 12) {
-    const idx = state.profiles.length + 1;
-    const id = `addr-pool-sync-${idx}`;
-    if (!state.profiles.some((p) => p.id === id)) {
-      const candidateHosts: Array<{
-        name: string;
-        protocol: ProtocolType;
-        host: string;
-        port: number;
-        country: string;
-        sourceName: string;
-        lat: number;
-        dl: number;
-        ul: number;
-      }> = [
-        {
-          name: `SGP-Edge-${idx} · VLESS`,
-          protocol: 'vless',
-          host: `sg-node-${idx}.apac-relay.net`,
-          port: 443,
-          country: 'SG',
-          sourceName: 'EU Core Feed',
-          lat: 142,
-          dl: 84.5,
-          ul: 28.4,
-        },
-        {
-          name: `ZRH-Swiss-${idx} · Hy2`,
-          protocol: 'hysteria2',
-          host: `ch-zrh-${idx}.alpine-gw.ch`,
-          port: 8443,
-          country: 'CH',
-          sourceName: 'Nordic Pool',
-          lat: 51,
-          dl: 129.0,
-          ul: 46.2,
-        },
-        {
-          name: `CA-Tor-${idx} · Trojan`,
-          protocol: 'trojan',
-          host: `ca-tor-${idx}.maple-node.ca`,
-          port: 443,
-          country: 'CA',
-          sourceName: 'US Verified Pool',
-          lat: 126,
-          dl: 71.8,
-          ul: 21.5,
-        },
-      ];
-      const pick = candidateHosts[(idx - 1) % candidateHosts.length];
-      const newProfile: ProfileAddress = {
-        id,
-        name: pick.name,
-        protocol: pick.protocol,
-        host: pick.host,
-        port: pick.port,
-        country: pick.country,
-        groupId: 'grp-pool',
-        groupName: 'PHANTOM · Pool',
-        sourceName: pick.sourceName,
-        latencyMs: null,
-        downloadMbps: null,
-        uploadMbps: null,
-        markers: createEmptyMarkers(),
-        probeProfile: {
-          baseLatencyMs: pick.lat,
-          baseDownloadMbps: pick.dl,
-          baseUploadMbps: pick.ul,
-          directReachable: true,
-          chainReachable: true,
-          aiStudioOk: true,
-          youtubeOk: true,
-          telegramOk: true,
-        },
-        updatedAt: now,
-      };
-      state.profiles = [...state.profiles, newProfile];
-      addedCount = 1;
-    }
+  if (newProfiles.length > 0) {
+    state.profiles = [...newProfiles, ...state.profiles];
   }
 
   appendLog(
@@ -332,7 +405,7 @@ function executePoolRefresh(sourceIds?: string[]): { addedCount: number; updated
     `Обновление пула: опрошено источников ${updatedSources}, добавлено новых адресов: ${addedCount}.`,
   );
   saveStateToDisk(state);
-  return { addedCount, updatedSources };
+  return { addedCount, addedIds, updatedSources };
 }
 
 function dispatchScheduleJob(job: ScheduleJob): { ok: boolean; queued?: boolean; error?: string } {
@@ -366,6 +439,7 @@ function dispatchScheduleJob(job: ScheduleJob): { ok: boolean; queued?: boolean;
       ? state.profiles
       : state.profiles.filter((p) => p.groupId === job.targetGroupId);
   const targetIds = targetProfiles.map((p) => p.id);
+  const mode = job.testMode ?? 'pipeline';
 
   if (job.kind === 'pool_update') {
     const refresh = executePoolRefresh();
@@ -375,7 +449,7 @@ function dispatchScheduleJob(job: ScheduleJob): { ok: boolean; queued?: boolean;
           ? state.profiles.map((p) => p.id)
           : state.profiles.filter((p) => p.groupId === job.targetGroupId).map((p) => p.id);
       const started = startPipelineRun({
-        mode: 'pipeline',
+        mode,
         targetIds: updatedTargets,
         scheduleJobId: job.id,
       });
@@ -390,7 +464,7 @@ function dispatchScheduleJob(job: ScheduleJob): { ok: boolean; queued?: boolean;
         state,
         'info',
         'scheduler',
-        `Расписание "${job.name}": пул обновлён (+${refresh.addedCount}), запущен автотест пайплайна.`,
+        `Расписание "${job.name}": пул обновлён (+${refresh.addedCount}), запущен автотест (${mode}).`,
       );
       return { ok: true };
     }
@@ -403,7 +477,7 @@ function dispatchScheduleJob(job: ScheduleJob): { ok: boolean; queued?: boolean;
   }
 
   const started = startPipelineRun({
-    mode: 'pipeline',
+    mode,
     targetIds,
     scheduleJobId: job.id,
   });
@@ -414,7 +488,7 @@ function dispatchScheduleJob(job: ScheduleJob): { ok: boolean; queued?: boolean;
     state,
     'info',
     'scheduler',
-    `Запущена плановая проверка "${job.name}" (${targetIds.length} адресов).`,
+    `Запущена плановая проверка "${job.name}" (${mode}, ${targetIds.length} адресов).`,
   );
   return { ok: true };
 }
@@ -441,7 +515,7 @@ function processSchedulerTick(now: Date = new Date()): {
     if (job) {
       dispatchScheduleJob(job);
     }
-  } else {
+  } else if (evaluation.changed) {
     saveStateToDisk(state);
   }
 
@@ -478,6 +552,10 @@ async function createApp() {
     const port = Number(body.port ?? 443);
     const protocol = (body.protocol ?? 'vless') as ProtocolType;
     const country = String(body.country ?? 'XX').trim().toUpperCase() || 'XX';
+    const originType = (body.originType ?? 'manual') as OriginType;
+    const groupId = String(body.groupId ?? '').trim() || 'grp-manual';
+    const groupName = String(body.groupName ?? '').trim() || (groupId === 'grp-pool' ? 'PHANTOM · Pool' : groupId === 'grp-us' ? 'US · Low-Block' : 'Локальные / Ручные');
+    const sourceName = String(body.sourceName ?? '').trim() || (originType === 'manual' ? 'Ручной ввод' : 'Импорт');
 
     if (!name || !host || !Number.isFinite(port) || port < 1 || port > 65535) {
       res.status(400).json({ error: 'Укажите корректное имя, хост и порт (1..65535).' });
@@ -492,9 +570,11 @@ async function createApp() {
       host,
       port,
       country,
-      groupId: body.groupId || 'grp-pool',
-      groupName: body.groupName || 'PHANTOM · Pool',
-      sourceName: body.sourceName || 'Manual Import',
+      groupId,
+      groupName,
+      sourceName,
+      originType,
+      originDetail: body.originDetail || (originType === 'manual' ? 'Добавлен оператором вручную' : undefined),
       latencyMs: null,
       downloadMbps: null,
       uploadMbps: null,
@@ -502,7 +582,7 @@ async function createApp() {
       updatedAt: now,
     };
     state.profiles = [created, ...state.profiles];
-    appendLog(state, 'info', 'pool', `Добавлен адрес ${name} (${host}:${port}).`);
+    appendLog(state, 'info', 'pool', `Добавлен адрес ${name} (${host}:${port}) [${sourceName} → ${groupName}].`);
     saveStateToDisk(state);
     res.json(buildApiPayload());
   });
@@ -510,6 +590,42 @@ async function createApp() {
   app.delete('/api/profiles/:id', (req, res) => {
     const id = req.params.id;
     state.profiles = state.profiles.filter((p) => p.id !== id);
+    if (state.settings.referenceProfileId === id) {
+      const fallback = state.profiles[0] ?? null;
+      state.settings = {
+        ...state.settings,
+        referenceProfileId: fallback?.id ?? null,
+      };
+      if (state.checkpoint && (state.checkpoint.status === 'running' || state.checkpoint.status === 'paused')) {
+        state.checkpoint = {
+          ...state.checkpoint,
+          referenceProfileId: fallback?.id ?? null,
+          referenceProfileName: fallback?.name,
+          referenceGroupName: fallback?.groupName,
+        };
+      }
+      appendLog(
+        state,
+        'warn',
+        'pipeline',
+        `Удалён активный эталонный сервер; переключён на ${fallback?.name ?? 'отсутствует'}.`,
+      );
+    }
+    if (state.checkpoint && (state.checkpoint.status === 'running' || state.checkpoint.status === 'paused')) {
+      const nextStageStates = { ...state.checkpoint.stageStates };
+      for (const stage of state.checkpoint.stages) {
+        nextStageStates[stage] = {
+          ...nextStageStates[stage],
+          pendingIds: nextStageStates[stage].pendingIds.filter((pid) => pid !== id),
+        };
+      }
+      state.checkpoint = {
+        ...state.checkpoint,
+        targetIds: state.checkpoint.targetIds.filter((pid) => pid !== id),
+        activeWorkerIds: (state.checkpoint.activeWorkerIds ?? []).filter((pid) => pid !== id),
+        stageStates: nextStageStates,
+      };
+    }
     saveStateToDisk(state);
     res.json(buildApiPayload());
   });
@@ -530,6 +646,93 @@ async function createApp() {
       };
     });
     appendLog(state, 'info', 'pipeline', 'Критерии тестирования в БД сброшены для повторного прогона.');
+    saveStateToDisk(state);
+    res.json(buildApiPayload());
+  });
+
+  app.patch('/api/settings', (req, res) => {
+    const patch = (req.body ?? {}) as Partial<PersistedState['settings']>;
+    const prevConcurrency = clampConcurrency(state.settings.concurrency);
+    const nextConcurrency =
+      patch.concurrency !== undefined ? clampConcurrency(patch.concurrency) : prevConcurrency;
+    const nextRefId =
+      patch.referenceProfileId !== undefined
+        ? patch.referenceProfileId && state.profiles.some((p) => p.id === patch.referenceProfileId)
+          ? patch.referenceProfileId
+          : null
+        : state.settings.referenceProfileId ?? null;
+
+    state.settings = {
+      ...state.settings,
+      ...patch,
+      concurrency: nextConcurrency,
+      referenceProfileId: nextRefId,
+    };
+
+    if (patch.concurrency !== undefined && state.checkpoint && (state.checkpoint.status === 'running' || state.checkpoint.status === 'paused')) {
+      state.checkpoint = updateCheckpointConcurrency(state.checkpoint, nextConcurrency);
+      appendLog(
+        state,
+        'info',
+        'pipeline',
+        `Live-изменение потоков: ${prevConcurrency} → ${nextConcurrency}.`,
+      );
+      if (state.checkpoint.status === 'running') {
+        scheduleNextStep();
+      }
+    }
+
+    if (patch.referenceProfileId !== undefined) {
+      const ref = resolveReferenceProfile(nextRefId);
+      if (state.checkpoint && (state.checkpoint.status === 'running' || state.checkpoint.status === 'paused')) {
+        state.checkpoint = {
+          ...state.checkpoint,
+          referenceProfileId: ref?.id ?? null,
+          referenceProfileName: ref?.name,
+          referenceGroupName: ref?.groupName,
+          updatedAt: new Date().toISOString(),
+        };
+      }
+      appendLog(
+        state,
+        'info',
+        'pipeline',
+        ref
+          ? `Эталонный сервер обновлён: ${ref.name} (группа «${ref.groupName}», доступен для всех групп).`
+          : 'Эталонный сервер сброшен.',
+      );
+    }
+
+    saveStateToDisk(state);
+    res.json(buildApiPayload());
+  });
+
+  app.post('/api/runner/concurrency', (req, res) => {
+    const raw = Number((req.body ?? {}).concurrency);
+    if (!Number.isFinite(raw)) {
+      res.status(400).json({ error: 'Укажите число потоков (1–32).' });
+      return;
+    }
+    const prev = clampConcurrency(state.settings.concurrency);
+    const next = clampConcurrency(raw);
+    state.settings = {
+      ...state.settings,
+      concurrency: next,
+    };
+    if (state.checkpoint && (state.checkpoint.status === 'running' || state.checkpoint.status === 'paused')) {
+      state.checkpoint = updateCheckpointConcurrency(state.checkpoint, next);
+      appendLog(
+        state,
+        'info',
+        'pipeline',
+        `Количество потоков изменено в live-режиме: ${prev} → ${next}.`,
+      );
+      if (state.checkpoint.status === 'running') {
+        scheduleNextStep();
+      }
+    } else {
+      appendLog(state, 'info', 'pipeline', `Установлено количество потоков: ${next}.`);
+    }
     saveStateToDisk(state);
     res.json(buildApiPayload());
   });
@@ -574,12 +777,15 @@ async function createApp() {
       res.status(400).json({ error: 'Нет приостановленного чекпоинта.', ...buildApiPayload() });
       return;
     }
-    state.checkpoint = resumePipelineCheckpoint(state.checkpoint);
+    state.checkpoint = resumePipelineCheckpoint({
+      ...state.checkpoint,
+      concurrency: clampConcurrency(state.settings.concurrency ?? state.checkpoint.concurrency),
+    });
     appendLog(
       state,
       'info',
       'pipeline',
-      `Возобновлён прогон ${state.checkpoint.mode} с сохранённой позиции.`,
+      `Возобновлён прогон ${state.checkpoint.mode} (${state.checkpoint.concurrency} пот.) с сохранённой позиции.`,
     );
     saveStateToDisk(state);
     scheduleNextStep();
@@ -636,8 +842,47 @@ async function createApp() {
     res.json(buildApiPayload());
   });
 
-  app.post('/api/pool/refresh', (_req, res) => {
-    executePoolRefresh();
+  app.patch('/api/pool/sources/:id', (req, res) => {
+    const id = req.params.id;
+    const patch = (req.body ?? {}) as Partial<PoolSource>;
+    state.poolSources = state.poolSources.map((src) =>
+      src.id === id ? { ...src, ...patch } : src,
+    );
+    saveStateToDisk(state);
+    res.json(buildApiPayload());
+  });
+
+  app.delete('/api/pool/sources/:id', (req, res) => {
+    const id = req.params.id;
+    state.poolSources = state.poolSources.filter((src) => src.id !== id);
+    saveStateToDisk(state);
+    res.json(buildApiPayload());
+  });
+
+  app.post('/api/pool/refresh', (req, res) => {
+    const {
+      sourceIds,
+      runTestAfter = false,
+      mode = 'pipeline',
+      targetGroupId = 'all',
+    } = (req.body ?? {}) as {
+      sourceIds?: string[];
+      runTestAfter?: boolean;
+      mode?: TestRunMode;
+      targetGroupId?: string;
+    };
+    const refresh = executePoolRefresh(sourceIds);
+    if (runTestAfter) {
+      const targetIds =
+        targetGroupId === 'all'
+          ? state.profiles.map((p) => p.id)
+          : state.profiles.filter((p) => p.groupId === targetGroupId).map((p) => p.id);
+      const started = startPipelineRun({ mode, targetIds });
+      if (!started.ok) {
+        res.status(409).json({ error: started.error, ...buildApiPayload() });
+        return;
+      }
+    }
     res.json(buildApiPayload());
   });
 
@@ -652,6 +897,7 @@ async function createApp() {
       id: `sched-${Date.now()}`,
       name,
       kind: body.kind ?? 'pool_update',
+      testMode: body.testMode ?? 'pipeline',
       enabled: body.enabled ?? true,
       cadence: body.cadence ?? 'interval',
       intervalMinutes: Math.max(1, Number(body.intervalMinutes ?? 120)),

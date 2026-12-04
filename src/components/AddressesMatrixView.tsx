@@ -1,6 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   ArrowUpDown,
   Check,
   Minus,
@@ -10,6 +12,7 @@ import {
   RotateCcw,
   Search,
   Square,
+  Star,
   Trash2,
   X,
 } from 'lucide-react';
@@ -17,6 +20,7 @@ import {
   computeComplianceScore,
   countPassedCriteria,
   DEFAULT_FILTER_CRITERIA,
+  formatProfileOrigin,
   filterAndSortProfiles,
 } from '../engine/markersFilterSort';
 import { computeCheckpointProgress } from '../engine/pipelineRunner';
@@ -24,6 +28,8 @@ import type {
   AddressFilterCriteria,
   CriterionKey,
   CriterionVerdict,
+  EngineSettings,
+  OriginType,
   PipelineCheckpoint,
   ProfileAddress,
   ProtocolType,
@@ -36,12 +42,15 @@ import type {
 interface AddressesMatrixViewProps {
   profiles: ProfileAddress[];
   checkpoint: PipelineCheckpoint | null;
+  settings: EngineSettings;
   busy: boolean;
   onStartRun: (mode: TestRunMode, targetIds?: string[]) => void;
   onPauseRun: () => void;
   onResumeRun: () => void;
   onAbortRun: () => void;
   onClearCheckpoint: () => void;
+  onSetConcurrency: (concurrency: number) => void;
+  onSelectReferenceProfile: (profileId: string | null) => void;
   onResetMarkers: (targetIds?: string[]) => void;
   onAddProfile: (payload: {
     name: string;
@@ -49,6 +58,10 @@ interface AddressesMatrixViewProps {
     host: string;
     port: number;
     country: string;
+    groupId?: string;
+    groupName?: string;
+    sourceName?: string;
+    originType?: OriginType;
   }) => Promise<void>;
   onDeleteProfile: (id: string) => void;
 }
@@ -69,6 +82,13 @@ const STAGE_TITLES: Record<string, string> = {
   serviceChecks: 'Этап 4 · Проверка сервисов',
 };
 
+const ORIGIN_STYLE_MAP: Record<OriginType, string> = {
+  pool: 'bg-blue-50 text-blue-700 border-blue-200',
+  manual: 'bg-slate-100 text-slate-700 border-slate-300',
+  import: 'bg-violet-50 text-violet-700 border-violet-200',
+  lan: 'bg-teal-50 text-teal-700 border-teal-200',
+};
+
 function MarkerCell({ verdict, label }: { verdict: CriterionVerdict; label: string }) {
   if (verdict.state === 'passed') {
     const fullDetail =
@@ -86,7 +106,7 @@ function MarkerCell({ verdict, label }: { verdict: CriterionVerdict; label: stri
     return (
       <span
         className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 whitespace-nowrap"
-        title={`${label}: Пройден (${fullDetail})`}
+        title={`${label}: Пройден (${fullDetail})${verdict.reason ? ` — ${verdict.reason}` : ''}`}
       >
         <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
         <span className="font-mono tabular-nums">{compactDetail}</span>
@@ -125,12 +145,15 @@ function MarkerCell({ verdict, label }: { verdict: CriterionVerdict; label: stri
 export function AddressesMatrixView({
   profiles,
   checkpoint,
+  settings,
   busy,
   onStartRun,
   onPauseRun,
   onResumeRun,
   onAbortRun,
   onClearCheckpoint,
+  onSetConcurrency,
+  onSelectReferenceProfile,
   onResetMarkers,
   onAddProfile,
   onDeleteProfile,
@@ -140,11 +163,23 @@ export function AddressesMatrixView({
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
   const [showAddForm, setShowAddForm] = useState(false);
 
+  const serverConcurrency = checkpoint?.status === 'running' || checkpoint?.status === 'paused'
+    ? (checkpoint.concurrency ?? settings.concurrency ?? 4)
+    : (settings.concurrency ?? 4);
+  const [threadsDraft, setThreadsDraft] = useState<number>(serverConcurrency);
+
+  useEffect(() => {
+    setThreadsDraft(serverConcurrency);
+  }, [serverConcurrency]);
+
   const [newName, setNewName] = useState('');
   const [newHost, setNewHost] = useState('');
   const [newPort, setNewPort] = useState('443');
   const [newProtocol, setNewProtocol] = useState<ProtocolType>('vless');
   const [newCountry, setNewCountry] = useState('DE');
+  const [newGroupId, setNewGroupId] = useState('grp-pool');
+  const [newOriginType, setNewOriginType] = useState<OriginType>('manual');
+  const [newSourceName, setNewSourceName] = useState('Ручной ввод');
   const [formError, setFormError] = useState<string | null>(null);
 
   const groups = useMemo(() => {
@@ -172,6 +207,17 @@ export function AddressesMatrixView({
     }
   };
 
+  const renderSortIcon = (field: SortField) => {
+    if (sortField !== field) {
+      return <ArrowUpDown className="w-3 h-3 text-slate-400 inline ml-1" aria-hidden="true" />;
+    }
+    return sortDirection === 'asc' ? (
+      <ArrowUp className="w-3 h-3 text-blue-700 inline ml-1" aria-hidden="true" />
+    ) : (
+      <ArrowDown className="w-3 h-3 text-blue-700 inline ml-1" aria-hidden="true" />
+    );
+  };
+
   const visibleProfiles = useMemo(
     () => filterAndSortProfiles(profiles, filters, sortField, sortDirection),
     [profiles, filters, sortField, sortDirection],
@@ -194,6 +240,22 @@ export function AddressesMatrixView({
   const progress = computeCheckpointProgress(checkpoint);
   const isRunning = checkpoint?.status === 'running';
   const isPaused = checkpoint?.status === 'paused';
+  const isActiveRun = isRunning || isPaused;
+
+  const activeReferenceId =
+    (isActiveRun ? checkpoint?.referenceProfileId : undefined) ??
+    settings.referenceProfileId ??
+    null;
+  const activeReferenceProfile = useMemo(
+    () => (activeReferenceId ? profiles.find((p) => p.id === activeReferenceId) ?? null : null),
+    [profiles, activeReferenceId],
+  );
+
+  const applyThreads = (nextVal: number) => {
+    const clamped = Math.max(1, Math.min(32, Math.round(nextVal)));
+    setThreadsDraft(clamped);
+    onSetConcurrency(clamped);
+  };
 
   const toggleCriterionFilter = (key: CriterionKey) => {
     const order: TriFilter[] = ['any', 'passed', 'failed', 'untested'];
@@ -210,12 +272,17 @@ export function AddressesMatrixView({
       setFormError('Заполните название, хост и корректный порт (1–65535).');
       return;
     }
+    const chosenGroup = groups.find(([id]) => id === newGroupId);
     await onAddProfile({
       name: newName.trim(),
       host: newHost.trim(),
       port: portNum,
       protocol: newProtocol,
       country: newCountry.trim() || 'XX',
+      groupId: newGroupId,
+      groupName: chosenGroup?.[1] ?? 'Локальные / Ручные',
+      originType: newOriginType,
+      sourceName: newSourceName.trim() || (newOriginType === 'manual' ? 'Ручной ввод' : 'Импорт'),
     });
     setNewName('');
     setNewHost('');
@@ -223,151 +290,283 @@ export function AddressesMatrixView({
     setShowAddForm(false);
   };
 
-  const filteredIds = visibleProfiles.map((p) => p.id);
+  const filteredIds = useMemo(() => visibleProfiles.map((p) => p.id), [visibleProfiles]);
+  const activeWorkerSet = useMemo(
+    () => new Set(isRunning ? checkpoint?.activeWorkerIds ?? [] : []),
+    [isRunning, checkpoint?.activeWorkerIds],
+  );
+
+  const hasActiveFilters =
+    filters.search !== '' ||
+    filters.groupId !== 'all' ||
+    filters.country !== 'all' ||
+    filters.sourceName !== 'all' ||
+    (filters.originType ?? 'all') !== 'all' ||
+    filters.maxLatencyMs !== null ||
+    filters.minDownloadMbps !== null ||
+    filters.minUploadMbps !== null ||
+    filters.directPing !== 'any' ||
+    filters.chainRetry !== 'any' ||
+    filters.speedFloor !== 'any' ||
+    filters.svcAiStudio !== 'any' ||
+    filters.svcYouTube !== 'any' ||
+    filters.svcTelegram !== 'any';
 
   return (
-    <div className="space-y-6">
-      {/* Page Title & Runner Toolbar */}
-      <section className="bg-white border border-slate-200 rounded-xl p-6">
-        <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4 pb-5 border-b border-slate-200">
-          <div className="shrink-0">
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-              Матрица адресов и критериев БД
-            </h1>
-            <p className="mt-1 text-sm text-slate-600 whitespace-nowrap">
-              Всего адресов: <span className="font-mono tabular-nums font-medium text-slate-900">{summary.total}</span>
-              {' · '}Ping/Chain ОК: <span className="font-mono tabular-nums font-medium text-emerald-700">{summary.pingOk}</span>
-              {' · '}Speed ОК: <span className="font-mono tabular-nums font-medium text-emerald-700">{summary.speedOk}</span>
-              {' · '}AI Studio ОК: <span className="font-mono tabular-nums font-medium text-emerald-700">{summary.aiOk}</span>
-            </p>
+    <div className="space-y-3">
+      {/* Compact Command & Live Execution Bar */}
+      <section className="bg-white border border-slate-200 rounded-xl px-4 py-3">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <h1 className="text-lg font-bold tracking-tight text-slate-900">
+                Матрица адресов и критериев БД
+              </h1>
+              <span className="text-xs text-slate-600 whitespace-nowrap">
+                Всего: <strong className="font-mono tabular-nums text-slate-900">{summary.total}</strong>
+                {' · '}Ping: <strong className="font-mono tabular-nums text-emerald-700">{summary.pingOk}</strong>
+                {' · '}Speed: <strong className="font-mono tabular-nums text-emerald-700">{summary.speedOk}</strong>
+                {' · '}AI Studio: <strong className="font-mono tabular-nums text-emerald-700">{summary.aiOk}</strong>
+              </span>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-end gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => onStartRun('ping', filteredIds)}
-              disabled={busy || isRunning || isPaused || filteredIds.length === 0}
-              className="px-3 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-800 rounded-lg hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap shrink-0"
+              disabled={busy || isActiveRun || filteredIds.length === 0}
+              className="px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-800 rounded-lg hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap"
             >
-              Тест Ping ({filteredIds.length})
+              Ping ({filteredIds.length})
             </button>
             <button
               type="button"
               onClick={() => onStartRun('speed', filteredIds)}
-              disabled={busy || isRunning || isPaused || filteredIds.length === 0}
-              className="px-3 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-800 rounded-lg hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap shrink-0"
+              disabled={busy || isActiveRun || filteredIds.length === 0}
+              className="px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-800 rounded-lg hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap"
             >
-              Тест Скорости ({filteredIds.length})
+              Скорость ({filteredIds.length})
             </button>
             <button
               type="button"
               onClick={() => onStartRun('pipeline', filteredIds)}
-              disabled={busy || isRunning || isPaused || filteredIds.length === 0}
-              className="px-3 py-2 text-xs font-medium bg-blue-700 text-white rounded-lg hover:bg-blue-800 disabled:opacity-45 whitespace-nowrap shrink-0"
+              disabled={busy || isActiveRun || filteredIds.length === 0}
+              className="px-3 py-1.5 text-xs font-medium bg-blue-700 text-white rounded-lg hover:bg-blue-800 disabled:opacity-45 whitespace-nowrap"
             >
               Полный пайплайн ({filteredIds.length})
             </button>
 
-            {isRunning && (
-              <button
-                type="button"
-                onClick={onPauseRun}
-                disabled={busy}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-amber-600 text-white rounded-lg hover:bg-amber-700 whitespace-nowrap shrink-0"
-              >
-                <Pause className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Пауза</span>
-              </button>
-            )}
+            {/* Always-paired Pause/Resume + Stop Cluster */}
+            <div className="inline-flex items-center gap-1 pl-1 ml-0.5 border-l border-slate-200" data-testid="pause-stop-cluster">
+              {isPaused ? (
+                <button
+                  type="button"
+                  onClick={onResumeRun}
+                  disabled={busy}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 disabled:opacity-45 whitespace-nowrap"
+                >
+                  <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Продолжить</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onPauseRun}
+                  disabled={busy || !isRunning}
+                  title={isRunning ? 'Поставить тестирование на паузу с сохранением чекпоинта' : 'Доступно во время тестирования'}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap ${
+                    isRunning
+                      ? 'bg-amber-600 text-white hover:bg-amber-700'
+                      : 'bg-slate-100 border border-slate-200 text-slate-400 cursor-not-allowed'
+                  }`}
+                >
+                  <Pause className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Пауза</span>
+                </button>
+              )}
 
-            {isPaused && (
-              <button
-                type="button"
-                onClick={onResumeRun}
-                disabled={busy}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 whitespace-nowrap shrink-0"
-              >
-                <Play className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Продолжить</span>
-              </button>
-            )}
-
-            {(isRunning || isPaused) && (
               <button
                 type="button"
                 onClick={onAbortRun}
-                disabled={busy}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-red-300 text-red-700 rounded-lg hover:bg-red-50 whitespace-nowrap shrink-0"
+                disabled={busy || !isActiveRun}
+                title={isActiveRun ? 'Полностью остановить тестирование' : 'Нет активного прогона'}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border whitespace-nowrap ${
+                  isActiveRun
+                    ? 'bg-white border-red-300 text-red-700 hover:bg-red-50'
+                    : 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
+                }`}
               >
                 <Square className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Стоп</span>
               </button>
-            )}
+            </div>
 
             <button
               type="button"
               onClick={() => onResetMarkers(filteredIds)}
-              disabled={busy || isRunning || isPaused}
+              disabled={busy || isActiveRun}
               title="Очистить сохранённые маркеры перед новым тестом"
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap"
             >
               <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Сброс отметок</span>
+              <span>Сброс</span>
             </button>
 
             <button
               type="button"
               onClick={() => setShowAddForm((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Добавить адрес</span>
+              <span>Адрес</span>
             </button>
           </div>
         </div>
 
-        {/* Checkpoint & Progress Strip */}
+        {/* Live Concurrency & Cross-Group Reference Server Controls */}
+        <div className="mt-2.5 pt-2.5 border-t border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
+          {/* Live Thread / Concurrency Controller */}
+          <div className="flex flex-wrap items-center gap-2" data-testid="live-concurrency-bar">
+            <span className="font-medium text-slate-700 whitespace-nowrap">
+              Потоки тестирования{isRunning ? ' (LIVE):' : ':'}
+            </span>
+            <div className="inline-flex items-center border border-slate-300 rounded-lg bg-white overflow-hidden">
+              <button
+                type="button"
+                aria-label="Уменьшить число потоков"
+                onClick={() => applyThreads(threadsDraft - 1)}
+                disabled={busy || threadsDraft <= 1}
+                className="px-2 py-1 text-slate-700 hover:bg-slate-100 disabled:opacity-40 border-r border-slate-200"
+              >
+                −
+              </button>
+              <input
+                type="number"
+                aria-label="Количество потоков"
+                min={1}
+                max={32}
+                value={threadsDraft}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  if (Number.isFinite(val)) setThreadsDraft(val);
+                }}
+                onBlur={() => {
+                  if (threadsDraft !== serverConcurrency) applyThreads(threadsDraft);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') applyThreads(threadsDraft);
+                }}
+                className="w-12 py-1 text-center font-mono tabular-nums font-semibold text-slate-900 focus:outline-none"
+              />
+              <button
+                type="button"
+                aria-label="Увеличить число потоков"
+                onClick={() => applyThreads(threadsDraft + 1)}
+                disabled={busy || threadsDraft >= 32}
+                className="px-2 py-1 text-slate-700 hover:bg-slate-100 disabled:opacity-40 border-l border-slate-200"
+              >
+                +
+              </button>
+            </div>
+            <div className="inline-flex items-center gap-1">
+              {[1, 4, 8, 16].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => applyThreads(preset)}
+                  disabled={busy}
+                  className={`px-2 py-1 font-mono rounded-md border text-[11px] transition-colors ${
+                    serverConcurrency === preset
+                      ? 'bg-blue-50 border-blue-300 text-blue-800 font-semibold'
+                      : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {preset}x
+                </button>
+              ))}
+            </div>
+            {isRunning && (
+              <span className="text-[11px] font-medium text-blue-700 bg-blue-50 px-2 py-0.5 rounded">
+                Применяется на лету без остановки
+              </span>
+            )}
+          </div>
+
+          {/* Cross-Group Reference Server Selector */}
+          <div className="flex flex-wrap items-center gap-2" data-testid="reference-server-bar">
+            <label htmlFor="ref-server-select" className="font-medium text-slate-700 whitespace-nowrap flex items-center gap-1">
+              <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-400" aria-hidden="true" />
+              <span>Эталонный сервер (для всех групп):</span>
+            </label>
+            <select
+              id="ref-server-select"
+              value={activeReferenceId ?? ''}
+              onChange={(e) => onSelectReferenceProfile(e.target.value || null)}
+              disabled={busy}
+              className="px-2.5 py-1 text-xs border border-slate-300 rounded-lg bg-white text-slate-900 max-w-[320px]"
+            >
+              <option value="">Авто / не выбран</option>
+              {profiles.map((p) => (
+                <option key={p.id} value={p.id}>
+                  [{p.groupName}] {p.name} ({p.country}{p.latencyMs ? ` · ${p.latencyMs}ms` : ''})
+                </option>
+              ))}
+            </select>
+            {activeReferenceProfile &&
+              filters.groupId !== 'all' &&
+              activeReferenceProfile.groupId !== filters.groupId && (
+                <span className="text-[11px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                  Из «{activeReferenceProfile.groupName}» → активен для выбранной группы
+                </span>
+              )}
+          </div>
+        </div>
+
+        {/* Slim Checkpoint & Progress Strip */}
         {checkpoint && (
-          <div className="mt-4 p-4 rounded-lg bg-slate-50 border border-slate-200" data-testid="checkpoint-panel">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-900">
-                  {checkpoint.recoveredFromDisk && (
-                    <span className="inline-flex items-center gap-1 text-amber-700">
-                      <AlertTriangle className="w-4 h-4" aria-hidden="true" />
-                      <span>Восстановлено после перезапуска ·</span>
-                    </span>
-                  )}
-                  <span>
-                    Режим: {checkpoint.mode} · Статус:{' '}
-                    {checkpoint.status === 'running'
-                      ? 'Выполняется'
-                      : checkpoint.status === 'paused'
-                        ? 'На паузе (чекпоинт на диске)'
-                        : checkpoint.status === 'completed'
-                          ? 'Завершено'
-                          : 'Прервано'}
+          <div className="mt-2.5 px-3 py-2 rounded-lg bg-slate-50 border border-slate-200" data-testid="checkpoint-panel">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 font-medium text-slate-900">
+                {checkpoint.recoveredFromDisk && (
+                  <span className="inline-flex items-center gap-1 text-amber-700">
+                    <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Восстановлено ·</span>
                   </span>
-                </div>
-                <p className="text-xs text-slate-600 font-mono tabular-nums">
-                  {progress.currentStage ? STAGE_TITLES[progress.currentStage] ?? progress.currentStage : 'Все этапы завершены'}
-                  {' · '}Прогресс: {progress.completedSteps}/{progress.totalSteps} ({progress.percent}%)
-                  {' · '}Обновлено: {new Date(checkpoint.updatedAt).toLocaleTimeString('ru-RU')}
-                </p>
+                )}
+                <span>
+                  {checkpoint.mode.toUpperCase()} ·{' '}
+                  {checkpoint.status === 'running'
+                    ? 'Выполняется'
+                    : checkpoint.status === 'paused'
+                      ? 'Пауза (чекпоинт сохранён)'
+                      : checkpoint.status === 'completed'
+                        ? 'Завершено'
+                        : 'Остановлено'}
+                </span>
+                <span className="font-mono tabular-nums text-slate-600 font-normal">
+                  {progress.currentStage ? STAGE_TITLES[progress.currentStage] ?? progress.currentStage : 'Готово'}
+                  {' · '}
+                  {progress.completedSteps}/{progress.totalSteps} ({progress.percent}%)
+                  {' · '}Потоков: {checkpoint.concurrency ?? serverConcurrency}
+                  {checkpoint.referenceProfileName
+                    ? ` · Эталон: ${checkpoint.referenceProfileName} [${checkpoint.referenceGroupName ?? ''}]`
+                    : ''}
+                </span>
               </div>
 
               {(checkpoint.status === 'completed' || checkpoint.status === 'aborted') && (
                 <button
                   type="button"
                   onClick={onClearCheckpoint}
-                  className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 whitespace-nowrap shrink-0"
+                  className="px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-100 whitespace-nowrap"
                 >
-                  Скрыть отчёт прогона
+                  Скрыть
                 </button>
               )}
             </div>
 
-            <div className="mt-3 h-2 w-full bg-slate-200 rounded-full overflow-hidden">
+            <div className="mt-1.5 h-1.5 w-full bg-slate-200 rounded-full overflow-hidden">
               <div
                 className={`h-full transition-all duration-200 ${
                   checkpoint.status === 'paused'
@@ -386,9 +585,9 @@ export function AddressesMatrixView({
 
         {/* Inline Add Address Form */}
         {showAddForm && (
-          <form onSubmit={handleAddSubmit} className="mt-4 pt-4 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-6 gap-3 items-end">
+          <form onSubmit={handleAddSubmit} className="mt-3 pt-3 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
             <div className="sm:col-span-2">
-              <label htmlFor="addr-name" className="block text-xs font-medium text-slate-700 mb-1">
+              <label htmlFor="addr-name" className="block text-[11px] font-medium text-slate-700 mb-1">
                 Название профиля
               </label>
               <input
@@ -397,11 +596,11 @@ export function AddressesMatrixView({
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
                 placeholder="DE-Relay-09 · VLESS"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900"
+                className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-900"
               />
             </div>
             <div className="sm:col-span-2">
-              <label htmlFor="addr-host" className="block text-xs font-medium text-slate-700 mb-1">
+              <label htmlFor="addr-host" className="block text-[11px] font-medium text-slate-700 mb-1">
                 Хост / IP
               </label>
               <input
@@ -410,11 +609,11 @@ export function AddressesMatrixView({
                 value={newHost}
                 onChange={(e) => setNewHost(e.target.value)}
                 placeholder="de-09.example.net"
-                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg bg-white text-slate-900"
+                className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg bg-white text-slate-900"
               />
             </div>
-            <div>
-              <label htmlFor="addr-port" className="block text-xs font-medium text-slate-700 mb-1">
+            <div className="sm:col-span-1">
+              <label htmlFor="addr-port" className="block text-[11px] font-medium text-slate-700 mb-1">
                 Порт
               </label>
               <input
@@ -424,212 +623,246 @@ export function AddressesMatrixView({
                 max={65535}
                 value={newPort}
                 onChange={(e) => setNewPort(e.target.value)}
-                className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg bg-white text-slate-900"
+                className="w-full px-2 py-1.5 text-xs font-mono tabular-nums border border-slate-300 rounded-lg bg-white text-slate-900"
               />
             </div>
-            <div className="flex gap-2">
-              <div className="flex-1">
-                <label htmlFor="addr-proto" className="block text-xs font-medium text-slate-700 mb-1">
-                  Протокол
-                </label>
-                <select
-                  id="addr-proto"
-                  value={newProtocol}
-                  onChange={(e) => setNewProtocol(e.target.value as ProtocolType)}
-                  className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900"
-                >
-                  <option value="vless">vless</option>
-                  <option value="trojan">trojan</option>
-                  <option value="hysteria2">hysteria2</option>
-                  <option value="vmess">vmess</option>
-                  <option value="shadowsocks">shadowsocks</option>
-                  <option value="tuic">tuic</option>
-                </select>
-              </div>
-              <div className="w-16">
-                <label htmlFor="addr-country" className="block text-xs font-medium text-slate-700 mb-1">
-                  Страна
-                </label>
-                <input
-                  id="addr-country"
-                  type="text"
-                  maxLength={3}
-                  value={newCountry}
-                  onChange={(e) => setNewCountry(e.target.value)}
-                  className="w-full px-2 py-2 text-sm font-mono uppercase border border-slate-300 rounded-lg bg-white text-slate-900"
-                />
-              </div>
-            </div>
-            {formError && (
-              <p className="sm:col-span-6 text-xs text-red-700 font-medium">{formError}</p>
-            )}
-            <div className="sm:col-span-6 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowAddForm(false)}
-                className="px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50"
-              >
-                Отмена
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800"
-              >
-                Сохранить адрес
-              </button>
-            </div>
-          </form>
-        )}
-
-        {/* Multi-Criteria Filtering & Sorting Toolbar */}
-        <div className="mt-5 space-y-3">
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-            <div className="md:col-span-4 relative">
-              <label htmlFor="search-addr" className="sr-only">
-                Поиск по адресу, имени, стране или порту
+            <div className="sm:col-span-1">
+              <label htmlFor="addr-proto" className="block text-[11px] font-medium text-slate-700 mb-1">
+                Протокол
               </label>
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
+              <select
+                id="addr-proto"
+                value={newProtocol}
+                onChange={(e) => setNewProtocol(e.target.value as ProtocolType)}
+                className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-900"
+              >
+                <option value="vless">vless</option>
+                <option value="trojan">trojan</option>
+                <option value="hysteria2">hysteria2</option>
+                <option value="vmess">vmess</option>
+                <option value="shadowsocks">shadowsocks</option>
+                <option value="tuic">tuic</option>
+              </select>
+            </div>
+            <div className="sm:col-span-1">
+              <label htmlFor="addr-country" className="block text-[11px] font-medium text-slate-700 mb-1">
+                Страна
+              </label>
               <input
-                id="search-addr"
+                id="addr-country"
                 type="text"
-                value={filters.search}
-                onChange={(e) => setFilters((prev) => ({ ...prev, search: e.target.value }))}
-                placeholder="Поиск: хост, имя, страна, port=443..."
-                className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900"
+                maxLength={3}
+                value={newCountry}
+                onChange={(e) => setNewCountry(e.target.value)}
+                className="w-full px-2 py-1.5 text-xs font-mono uppercase border border-slate-300 rounded-lg bg-white text-slate-900"
               />
             </div>
-
-            <div className="md:col-span-2">
-              <label htmlFor="filter-country" className="sr-only">
-                Фильтр по стране
+            <div className="sm:col-span-2">
+              <label htmlFor="addr-group" className="block text-[11px] font-medium text-slate-700 mb-1">
+                Группа
               </label>
               <select
-                id="filter-country"
-                value={filters.country}
-                onChange={(e) => setFilters((prev) => ({ ...prev, country: e.target.value }))}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900"
+                id="addr-group"
+                value={newGroupId}
+                onChange={(e) => setNewGroupId(e.target.value)}
+                className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-900"
               >
-                <option value="all">Все страны</option>
-                {countries.map((code) => (
-                  <option key={code} value={code}>
-                    {code}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="md:col-span-2">
-              <label htmlFor="filter-source" className="sr-only">
-                Фильтр по подписке / источнику
-              </label>
-              <select
-                id="filter-source"
-                value={filters.sourceName}
-                onChange={(e) => setFilters((prev) => ({ ...prev, sourceName: e.target.value }))}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900"
-              >
-                <option value="all">Все источники</option>
-                {sources.map((src) => (
-                  <option key={src} value={src}>
-                    {src}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="md:col-span-2">
-              <label htmlFor="filter-max-lat" className="sr-only">
-                Макс. пинг (мс)
-              </label>
-              <input
-                id="filter-max-lat"
-                type="number"
-                min={1}
-                placeholder="Пинг ≤ мс"
-                value={filters.maxLatencyMs ?? ''}
-                onChange={(e) =>
-                  setFilters((prev) => ({
-                    ...prev,
-                    maxLatencyMs: e.target.value ? Number(e.target.value) : null,
-                  }))
-                }
-                className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg bg-white text-slate-900"
-              />
-            </div>
-
-            <div className="md:col-span-2">
-              <label htmlFor="filter-min-dl" className="sr-only">
-                Мин. загрузка (Мбит/с)
-              </label>
-              <input
-                id="filter-min-dl"
-                type="number"
-                min={0}
-                placeholder="DL ≥ Мбит/с"
-                value={filters.minDownloadMbps ?? ''}
-                onChange={(e) =>
-                  setFilters((prev) => ({
-                    ...prev,
-                    minDownloadMbps: e.target.value ? Number(e.target.value) : null,
-                  }))
-                }
-                className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg bg-white text-slate-900"
-              />
-            </div>
-
-            <div className="md:col-span-2">
-              <label htmlFor="filter-min-ul" className="sr-only">
-                Мин. выгрузка (Мбит/с)
-              </label>
-              <input
-                id="filter-min-ul"
-                type="number"
-                min={0}
-                placeholder="UL ≥ Мбит/с"
-                value={filters.minUploadMbps ?? ''}
-                onChange={(e) =>
-                  setFilters((prev) => ({
-                    ...prev,
-                    minUploadMbps: e.target.value ? Number(e.target.value) : null,
-                  }))
-                }
-                className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg bg-white text-slate-900"
-              />
-            </div>
-
-            <div className="md:col-span-5">
-              <label htmlFor="filter-group" className="sr-only">
-                Фильтр по группе
-              </label>
-              <select
-                id="filter-group"
-                value={filters.groupId}
-                onChange={(e) => setFilters((prev) => ({ ...prev, groupId: e.target.value }))}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900"
-              >
-                <option value="all">Все группы</option>
                 {groups.map(([id, label]) => (
                   <option key={id} value={id}>
                     {label}
                   </option>
                 ))}
+                {!groups.some(([id]) => id === 'grp-manual') && (
+                  <option value="grp-manual">Локальные / Ручные</option>
+                )}
               </select>
             </div>
-
-            <div className="md:col-span-5 flex gap-1.5">
-              <label htmlFor="sort-field" className="sr-only">
-                Сортировка адресов
+            <div className="sm:col-span-1">
+              <label htmlFor="addr-origin" className="block text-[11px] font-medium text-slate-700 mb-1">
+                Откуда
               </label>
               <select
+                id="addr-origin"
+                value={newOriginType}
+                onChange={(e) => {
+                  const next = e.target.value as OriginType;
+                  setNewOriginType(next);
+                  if (next === 'manual') setNewSourceName('Ручной ввод');
+                  else if (next === 'import') setNewSourceName('Импорт ссылки');
+                  else if (next === 'lan') setNewSourceName('LAN Sync');
+                }}
+                className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-900"
+              >
+                <option value="manual">Вручную</option>
+                <option value="import">Импорт</option>
+                <option value="pool">Пул</option>
+                <option value="lan">LAN</option>
+              </select>
+            </div>
+            <div className="sm:col-span-2 flex gap-1.5">
+              <input
+                type="text"
+                aria-label="Источник адреса"
+                value={newSourceName}
+                onChange={(e) => setNewSourceName(e.target.value)}
+                placeholder="Источник..."
+                className="flex-1 min-w-0 px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-900"
+              />
+              <button
+                type="submit"
+                className="px-3 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 whitespace-nowrap"
+              >
+                Ок
+              </button>
+            </div>
+            {formError && (
+              <p className="sm:col-span-12 text-xs text-red-700 font-medium">{formError}</p>
+            )}
+          </form>
+        )}
+      </section>
+
+      {/* Unified Docked Filters + High-Density Table (Zero Gap!) */}
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        {/* Docked Filter Header directly attached to the table */}
+        <div className="px-3 py-2.5 bg-slate-50/90 border-b border-slate-200 space-y-2">
+          <div className="flex flex-wrap xl:flex-nowrap items-center gap-2">
+            <div className="relative flex-1 min-w-[190px]">
+              <label htmlFor="search-addr" className="sr-only">
+                Поиск по адресу, имени, стране или порту
+              </label>
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
+              <input
+                id="search-addr"
+                type="text"
+                value={filters.search}
+                onChange={(e) => setFilters((prev) => ({ ...prev, search: e.target.value }))}
+                placeholder="Поиск: хост, имя, источник, port=443..."
+                className="w-full pl-8 pr-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-900"
+              />
+            </div>
+
+            <select
+              id="filter-group"
+              aria-label="Фильтр по группе"
+              value={filters.groupId}
+              onChange={(e) => setFilters((prev) => ({ ...prev, groupId: e.target.value }))}
+              className="w-36 shrink-0 px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-900"
+            >
+              <option value="all">Все группы</option>
+              {groups.map(([id, label]) => (
+                <option key={id} value={id}>
+                  {label}
+                </option>
+              ))}
+            </select>
+
+            <select
+              id="filter-origin"
+              aria-label="Фильтр по происхождению"
+              value={filters.originType ?? 'all'}
+              onChange={(e) =>
+                setFilters((prev) => ({ ...prev, originType: e.target.value as OriginType | 'all' }))
+              }
+              className="w-28 shrink-0 px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-900"
+            >
+              <option value="all">Все типы</option>
+              <option value="pool">Пул</option>
+              <option value="manual">Вручную</option>
+              <option value="import">Импорт</option>
+              <option value="lan">LAN</option>
+            </select>
+
+            <select
+              id="filter-source"
+              aria-label="Фильтр по источнику"
+              value={filters.sourceName}
+              onChange={(e) => setFilters((prev) => ({ ...prev, sourceName: e.target.value }))}
+              className="w-36 shrink-0 px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-900"
+            >
+              <option value="all">Все источники</option>
+              {sources.map((src) => (
+                <option key={src} value={src}>
+                  {src}
+                </option>
+              ))}
+            </select>
+
+            <select
+              id="filter-country"
+              aria-label="Фильтр по стране"
+              value={filters.country}
+              onChange={(e) => setFilters((prev) => ({ ...prev, country: e.target.value }))}
+              className="w-24 shrink-0 px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-900"
+            >
+              <option value="all">Страна</option>
+              {countries.map((code) => (
+                <option key={code} value={code}>
+                  {code}
+                </option>
+              ))}
+            </select>
+
+            <input
+              id="filter-max-lat"
+              aria-label="Макс. пинг (мс)"
+              type="number"
+              min={1}
+              placeholder="Ping ≤"
+              value={filters.maxLatencyMs ?? ''}
+              onChange={(e) =>
+                setFilters((prev) => ({
+                  ...prev,
+                  maxLatencyMs: e.target.value ? Number(e.target.value) : null,
+                }))
+              }
+              className="w-20 shrink-0 px-2 py-1.5 text-xs font-mono tabular-nums border border-slate-300 rounded-lg bg-white text-slate-900"
+            />
+
+            <input
+              id="filter-min-dl"
+              aria-label="Мин. DL (Мбит/с)"
+              type="number"
+              min={0}
+              placeholder="DL ≥"
+              value={filters.minDownloadMbps ?? ''}
+              onChange={(e) =>
+                setFilters((prev) => ({
+                  ...prev,
+                  minDownloadMbps: e.target.value ? Number(e.target.value) : null,
+                }))
+              }
+              className="w-20 shrink-0 px-2 py-1.5 text-xs font-mono tabular-nums border border-slate-300 rounded-lg bg-white text-slate-900"
+            />
+
+            <input
+              id="filter-min-ul"
+              aria-label="Мин. UL (Мбит/с)"
+              type="number"
+              min={0}
+              placeholder="UL ≥"
+              value={filters.minUploadMbps ?? ''}
+              onChange={(e) =>
+                setFilters((prev) => ({
+                  ...prev,
+                  minUploadMbps: e.target.value ? Number(e.target.value) : null,
+                }))
+              }
+              className="w-20 shrink-0 px-2 py-1.5 text-xs font-mono tabular-nums border border-slate-300 rounded-lg bg-white text-slate-900"
+            />
+
+            <div className="flex items-center gap-1 shrink-0">
+              <select
                 id="sort-field"
+                aria-label="Сортировка адресов"
                 value={sortField}
                 onChange={(e) => setSortField(e.target.value as SortField)}
-                className="flex-1 px-2.5 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900"
+                className="w-32 px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-900"
               >
-                <option value="compliance">По критериям БД</option>
+                <option value="compliance">По критериям</option>
                 <option value="latency">По пингу</option>
-                <option value="download">По скорости DL</option>
-                <option value="upload">По скорости UL</option>
+                <option value="download">По DL</option>
+                <option value="upload">По UL</option>
                 <option value="country">По стране</option>
                 <option value="source">По источнику</option>
                 <option value="protocol">По протоколу</option>
@@ -638,72 +871,73 @@ export function AddressesMatrixView({
               <button
                 type="button"
                 aria-label="Переключить направление сортировки"
+                title={sortDirection === 'asc' ? 'По возрастанию (переключить)' : 'По убыванию (переключить)'}
                 onClick={() => setSortDirection((d) => (d === 'asc' ? 'desc' : 'asc'))}
-                className="px-2.5 py-2 border border-slate-300 rounded-lg bg-white text-slate-700 hover:bg-slate-50"
+                className="p-1.5 border border-slate-300 rounded-lg bg-white text-slate-700 hover:bg-slate-100"
               >
-                <ArrowUpDown className="w-4 h-4" aria-hidden="true" />
+                {sortDirection === 'asc' ? (
+                  <ArrowUp className="w-3.5 h-3.5 text-blue-700" aria-hidden="true" />
+                ) : (
+                  <ArrowDown className="w-3.5 h-3.5 text-blue-700" aria-hidden="true" />
+                )}
               </button>
             </div>
           </div>
 
-          {/* Interactive Criterion Filter Buttons */}
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-medium text-slate-600 mr-1">
-              Фильтр по отметкам БД:
-            </span>
-            {(Object.keys(CRITERION_LABELS) as CriterionKey[]).map((key) => {
-              const mode = filters[key];
-              const suffix =
-                mode === 'any'
-                  ? 'Любой'
-                  : mode === 'passed'
-                    ? '✓ ОК'
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-medium text-slate-600 mr-0.5">Отметки:</span>
+              {(Object.keys(CRITERION_LABELS) as CriterionKey[]).map((key) => {
+                const mode = filters[key];
+                const suffix =
+                  mode === 'any'
+                    ? 'Любой'
+                    : mode === 'passed'
+                      ? '✓ ОК'
+                      : mode === 'failed'
+                        ? '✕ Сбой'
+                        : '— Нет';
+                const style =
+                  mode === 'passed'
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
                     : mode === 'failed'
-                      ? '✕ Сбой'
-                      : '— Нет теста';
-              const style =
-                mode === 'passed'
-                  ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
-                  : mode === 'failed'
-                    ? 'bg-red-50 border-red-300 text-red-800'
-                    : mode === 'untested'
-                      ? 'bg-amber-50 border-amber-300 text-amber-800'
-                      : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200';
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => toggleCriterionFilter(key)}
-                  className={`px-3 py-1.5 text-xs font-medium border rounded-md transition-colors whitespace-nowrap shrink-0 ${style}`}
-                >
-                  {CRITERION_LABELS[key]}: {suffix}
-                </button>
-              );
-            })}
+                      ? 'bg-red-50 border-red-300 text-red-800'
+                      : mode === 'untested'
+                        ? 'bg-amber-50 border-amber-300 text-amber-800'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100';
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => toggleCriterionFilter(key)}
+                    className={`px-2 py-1 text-[11px] font-medium border rounded-md transition-colors whitespace-nowrap ${style}`}
+                  >
+                    {CRITERION_LABELS[key]}: {suffix}
+                  </button>
+                );
+              })}
 
-            <button
-              type="button"
-              onClick={() => setFilters(DEFAULT_FILTER_CRITERIA)}
-              className="px-2.5 py-1.5 text-xs text-slate-600 hover:text-slate-900 underline underline-offset-2 whitespace-nowrap shrink-0"
-            >
-              Сбросить фильтры
-            </button>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={() => setFilters(DEFAULT_FILTER_CRITERIA)}
+                  className="px-2 py-1 text-[11px] text-blue-700 hover:text-blue-900 underline underline-offset-2 whitespace-nowrap"
+                >
+                  Сбросить фильтры
+                </button>
+              )}
+            </div>
+
+            <div className="text-[11px] text-slate-600 whitespace-nowrap">
+              Показано <strong className="font-mono tabular-nums text-slate-900">{visibleProfiles.length}</strong> из{' '}
+              <strong className="font-mono tabular-nums text-slate-900">{profiles.length}</strong>
+            </div>
           </div>
         </div>
-      </section>
 
-      {/* High-Density Address & Criteria Table */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-6 py-3.5 border-b border-slate-200 flex items-center justify-between text-xs text-slate-600">
-          <span>
-            Показано адресов: <strong className="font-mono tabular-nums text-slate-900">{visibleProfiles.length}</strong> из{' '}
-            <strong className="font-mono tabular-nums text-slate-900">{profiles.length}</strong>
-          </span>
-          <span>Сортировка: {sortField} ({sortDirection === 'desc' ? 'по убыванию' : 'по возрастанию'})</span>
-        </div>
-
+        {/* Table Immediately Attached Below Filter Header */}
         {visibleProfiles.length === 0 ? (
-          <div className="p-12 text-center space-y-3">
+          <div className="p-10 text-center space-y-2.5">
             <p className="text-sm font-medium text-slate-800">
               По выбранным критериям адресов не найдено.
             </p>
@@ -713,119 +947,185 @@ export function AddressesMatrixView({
             <button
               type="button"
               onClick={() => setFilters(DEFAULT_FILTER_CRITERIA)}
-              className="px-4 py-2 text-xs font-medium bg-blue-700 text-white rounded-lg hover:bg-blue-800"
+              className="px-3.5 py-1.5 text-xs font-medium bg-blue-700 text-white rounded-lg hover:bg-blue-800"
             >
               Показать все адреса
             </button>
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto max-h-[68vh] overflow-y-auto">
             <table className="w-full text-left border-collapse" data-testid="addresses-table">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600 whitespace-nowrap">
-                  <th className="py-2.5 px-2">
+              <thead className="sticky top-0 z-10 bg-slate-50 shadow-[0_1px_0_0_rgb(226,232,240)]">
+                <tr className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                  <th className="py-2 px-2">
                     <button type="button" onClick={() => toggleSort('protocol', 'asc')} className="hover:text-slate-900">
-                      Тип
+                      Тип{renderSortIcon('protocol')}
                     </button>
                   </th>
-                  <th className="py-2.5 px-2">Адрес</th>
-                  <th className="py-2.5 px-2">
+                  <th className="py-2 px-2">Адрес</th>
+                  <th className="py-2 px-2">
                     <button type="button" onClick={() => toggleSort('name', 'asc')} className="hover:text-slate-900">
-                      Название
+                      Название{renderSortIcon('name')}
                     </button>
                   </th>
-                  <th className="py-2.5 px-2">
-                    <button type="button" onClick={() => toggleSort('country', 'asc')} className="hover:text-slate-900">
-                      Страна
-                    </button>
-                  </th>
-                  <th className="py-2.5 px-2">
+                  <th className="py-2 px-2">
                     <button type="button" onClick={() => toggleSort('source', 'asc')} className="hover:text-slate-900">
-                      Источник
+                      Происхождение / Группа{renderSortIcon('source')}
                     </button>
                   </th>
-                  <th className="py-2.5 px-2 text-right">
+                  <th className="py-2 px-2">
+                    <button type="button" onClick={() => toggleSort('country', 'asc')} className="hover:text-slate-900">
+                      Страна{renderSortIcon('country')}
+                    </button>
+                  </th>
+                  <th className="py-2 px-2 text-right">
                     <button type="button" onClick={() => toggleSort('compliance', 'desc')} className="hover:text-slate-900">
-                      Соотв.
+                      Соотв.{renderSortIcon('compliance')}
                     </button>
                   </th>
-                  <th className="py-2.5 px-2">
+                  <th className="py-2 px-2">
                     <button type="button" onClick={() => toggleSort('latency', 'asc')} className="hover:text-slate-900">
-                      Ping
+                      Ping{renderSortIcon('latency')}
                     </button>
                   </th>
-                  <th className="py-2.5 px-2">Chain</th>
-                  <th className="py-2.5 px-2">
+                  <th className="py-2 px-2">Chain</th>
+                  <th className="py-2 px-2">
                     <button type="button" onClick={() => toggleSort('download', 'desc')} className="hover:text-slate-900">
-                      DL
+                      DL{renderSortIcon('download')}
                     </button>
                   </th>
-                  <th className="py-2.5 px-2 text-right">
+                  <th className="py-2 px-2 text-right">
                     <button type="button" onClick={() => toggleSort('upload', 'desc')} className="hover:text-slate-900">
-                      UL
+                      UL{renderSortIcon('upload')}
                     </button>
                   </th>
-                  <th className="py-2.5 px-2">AI Studio</th>
-                  <th className="py-2.5 px-2">YouTube</th>
-                  <th className="py-2.5 px-2">Telegram</th>
-                  <th className="py-2.5 px-2 text-right">Действ.</th>
+                  <th className="py-2 px-2">AI Studio</th>
+                  <th className="py-2 px-2">YouTube</th>
+                  <th className="py-2 px-2">Telegram</th>
+                  <th className="py-2 px-2 text-right">Действ.</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
                 {visibleProfiles.map((p) => {
                   const passedCount = countPassedCriteria(p);
                   const score = computeComplianceScore(p);
+                  const origin = formatProfileOrigin(p);
+                  const isRef = activeReferenceId === p.id;
+                  const isActiveWorker = activeWorkerSet.has(p.id);
+
                   return (
-                    <tr key={p.id} className="hover:bg-slate-50/80 transition-colors">
-                      <td className="py-2.5 px-2 font-mono uppercase text-slate-600 whitespace-nowrap">
+                    <tr
+                      key={p.id}
+                      className={`transition-colors ${
+                        isActiveWorker
+                          ? 'bg-blue-50/70'
+                          : isRef
+                            ? 'bg-amber-50/40 hover:bg-amber-50/70'
+                            : 'hover:bg-slate-50/80'
+                      }`}
+                    >
+                      <td className="py-2 px-2 font-mono uppercase text-slate-600 whitespace-nowrap">
                         {p.protocol === 'shadowsocks' ? 'SS' : p.protocol === 'hysteria2' ? 'Hy2' : p.protocol}
                       </td>
-                      <td className="py-2.5 px-2 font-mono tabular-nums text-slate-700 whitespace-nowrap max-w-[180px] truncate" title={`${p.host}:${p.port}`}>
+                      <td className="py-2 px-2 font-mono tabular-nums text-slate-700 whitespace-nowrap max-w-[175px] truncate" title={`${p.host}:${p.port}`}>
                         {p.host}:{p.port}
                       </td>
-                      <td className="py-2.5 px-2 text-[13px] font-medium text-slate-900 whitespace-nowrap max-w-[180px] truncate" title={p.name}>
-                        {p.name}
+                      <td className="py-2 px-2 whitespace-nowrap max-w-[195px]">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[12.5px] font-medium text-slate-900 truncate" title={p.name}>
+                            {p.name}
+                          </span>
+                          {isRef && (
+                            <span
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-semibold bg-amber-100 text-amber-800 border border-amber-300 rounded shrink-0"
+                              title="Выбран эталонным сервером для всех групп"
+                            >
+                              Эталон
+                            </span>
+                          )}
+                          {isActiveWorker && (
+                            <span className="inline-block w-1.5 h-1.5 rounded-full bg-blue-600 animate-pulse shrink-0" title="Тестируется сейчас" />
+                          )}
+                        </div>
                       </td>
-                      <td className="py-2.5 px-2 font-mono uppercase text-slate-700 whitespace-nowrap">
+                      <td
+                        className="py-2 px-2 whitespace-nowrap max-w-[200px]"
+                        title={`Тип: ${origin.badge}\nИсточник: ${origin.sourceLabel}\nГруппа: ${p.groupName}${p.originDetail ? `\nДетали: ${p.originDetail}` : ''}`}
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span className={`px-1.5 py-0.5 text-[10px] font-semibold border rounded shrink-0 ${ORIGIN_STYLE_MAP[origin.type]}`}>
+                            {origin.badge}
+                          </span>
+                          <span className="text-xs text-slate-800 truncate">{origin.sourceLabel}</span>
+                        </div>
+                        <div className="text-[10.5px] text-slate-500 truncate mt-0.5">
+                          Группа: {p.groupName}
+                        </div>
+                      </td>
+                      <td className="py-2 px-2 font-mono uppercase text-slate-700 whitespace-nowrap">
                         {p.country || '—'}
                       </td>
-                      <td className="py-2.5 px-2 text-slate-600 whitespace-nowrap max-w-[125px] truncate" title={p.sourceName || '—'}>
-                        {p.sourceName || '—'}
-                      </td>
-                      <td className="py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap">
+                      <td className="py-2 px-2 text-right font-mono tabular-nums whitespace-nowrap">
                         <span className="font-semibold text-slate-900">{passedCount}/6</span>
-                        <span className="ml-1 text-[11px] text-slate-500">{score}п</span>
+                        <span className="ml-1 text-[10.5px] text-slate-500">{score}п</span>
                       </td>
-                      <td className="py-2.5 px-2">
+                      <td className="py-2 px-2">
                         <MarkerCell verdict={p.markers.directPing} label="Direct Ping" />
                       </td>
-                      <td className="py-2.5 px-2">
+                      <td className="py-2 px-2">
                         <MarkerCell verdict={p.markers.chainRetry} label="Chain Recovery" />
                       </td>
-                      <td className="py-2.5 px-2">
+                      <td className="py-2 px-2">
                         <MarkerCell verdict={p.markers.speedFloor} label="Speed Floor" />
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                      <td className="py-2 px-2 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
                         {p.uploadMbps !== null ? `${p.uploadMbps.toFixed(1)} М` : '—'}
                       </td>
-                      <td className="py-2.5 px-2">
+                      <td className="py-2 px-2">
                         <MarkerCell verdict={p.markers.svcAiStudio} label="AI Studio" />
                       </td>
-                      <td className="py-2.5 px-2">
+                      <td className="py-2 px-2">
                         <MarkerCell verdict={p.markers.svcYouTube} label="YouTube" />
                       </td>
-                      <td className="py-2.5 px-2">
+                      <td className="py-2 px-2">
                         <MarkerCell verdict={p.markers.svcTelegram} label="Telegram" />
                       </td>
-                      <td className="py-2.5 px-2 text-right">
-                        <button
-                          type="button"
-                          onClick={() => onDeleteProfile(p.id)}
-                          aria-label={`Удалить ${p.name}`}
-                          className="p-1 text-slate-400 hover:text-red-700 rounded-md hover:bg-red-50 transition-colors"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
+                      <td className="py-2 px-2 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            onClick={() => onSelectReferenceProfile(isRef ? null : p.id)}
+                            disabled={busy}
+                            title={isRef ? 'Снять статус эталонного сервера' : 'Назначить эталонным сервером для всех групп'}
+                            aria-label={`Назначить ${p.name} эталоном`}
+                            className={`p-1 rounded-md transition-colors ${
+                              isRef
+                                ? 'text-amber-600 bg-amber-50 hover:bg-amber-100'
+                                : 'text-slate-400 hover:text-amber-600 hover:bg-amber-50'
+                            }`}
+                          >
+                            <Star className={`w-3.5 h-3.5 ${isRef ? 'fill-amber-500' : ''}`} aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onStartRun('pipeline', [p.id])}
+                            disabled={busy || isActiveRun}
+                            title="Прогнать полный тест только для этого адреса"
+                            aria-label={`Тестировать ${p.name}`}
+                            className="p-1 text-slate-400 hover:text-blue-700 rounded-md hover:bg-blue-50 disabled:opacity-35 transition-colors"
+                          >
+                            <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteProfile(p.id)}
+                            disabled={busy}
+                            aria-label={`Удалить ${p.name}`}
+                            className="p-1 text-slate-400 hover:text-red-700 rounded-md hover:bg-red-50 disabled:opacity-35 transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );

@@ -6,6 +6,8 @@ import {
   countPassedCriteria,
   DEFAULT_FILTER_CRITERIA,
   filterAndSortProfiles,
+  formatProfileOrigin,
+  resolveProfileOriginType,
 } from './markersFilterSort';
 import { createInitialSeedState } from './seedData';
 
@@ -111,5 +113,23 @@ test('sorting by country, source and protocol orders deterministically', () => {
   for (let i = 1; i < byProtoDesc.length; i += 1) {
     assert.ok(byProtoDesc[i - 1].protocol.localeCompare(byProtoDesc[i].protocol) >= 0);
   }
+});
+
+test('originType filtering and formatProfileOrigin clearly identify address provenance', () => {
+  const seed = createInitialSeedState();
+  const poolProfiles = filterAndSortProfiles(
+    seed.profiles,
+    { ...DEFAULT_FILTER_CRITERIA, originType: 'pool' },
+    'name',
+    'asc',
+  );
+  assert.ok(poolProfiles.length > 0);
+  assert.ok(poolProfiles.every((p) => resolveProfileOriginType(p) === 'pool'));
+
+  const sample = poolProfiles[0];
+  const formatted = formatProfileOrigin(sample);
+  assert.equal(formatted.type, 'pool');
+  assert.equal(formatted.badge, 'Пул');
+  assert.ok(formatted.sourceLabel.length > 0);
 });
 

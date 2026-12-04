@@ -1,6 +1,8 @@
 import type { RuleAuditReport } from '../engine/rulesAndPorts';
 import type {
   AuditFinding,
+  EngineSettings,
+  OriginType,
   PersistedState,
   PoolSource,
   ProtocolType,
@@ -34,6 +36,10 @@ export const api = {
     host: string;
     port: number;
     country: string;
+    groupId?: string;
+    groupName?: string;
+    sourceName?: string;
+    originType?: OriginType;
   }) =>
     requestJson<ControlStateResponse>('/api/profiles', {
       method: 'POST',
@@ -47,6 +53,16 @@ export const api = {
     requestJson<ControlStateResponse>('/api/profiles/reset-markers', {
       method: 'POST',
       body: JSON.stringify({ targetIds }),
+    }),
+  updateSettings: (patch: Partial<EngineSettings>) =>
+    requestJson<ControlStateResponse>('/api/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  setConcurrency: (concurrency: number) =>
+    requestJson<ControlStateResponse>('/api/runner/concurrency', {
+      method: 'POST',
+      body: JSON.stringify({ concurrency }),
     }),
   startRunner: (
     mode: TestRunMode,
@@ -70,8 +86,25 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  refreshPool: () =>
-    requestJson<ControlStateResponse>('/api/pool/refresh', { method: 'POST' }),
+  updatePoolSource: (id: string, patch: Partial<PoolSource>) =>
+    requestJson<ControlStateResponse>(`/api/pool/sources/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deletePoolSource: (id: string) =>
+    requestJson<ControlStateResponse>(`/api/pool/sources/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  refreshPool: (options?: {
+    sourceIds?: string[];
+    runTestAfter?: boolean;
+    mode?: TestRunMode;
+    targetGroupId?: string;
+  }) =>
+    requestJson<ControlStateResponse>('/api/pool/refresh', {
+      method: 'POST',
+      body: JSON.stringify(options ?? {}),
+    }),
   createScheduleJob: (payload: Partial<ScheduleJob>) =>
     requestJson<ControlStateResponse>('/api/scheduler/jobs', {
       method: 'POST',

@@ -1,11 +1,18 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type ControlStateResponse } from './api/client';
 import { AddressesMatrixView } from './components/AddressesMatrixView';
-import { AuditReportView } from './components/AuditReportView';
-import { RulesPortsView } from './components/RulesPortsView';
-import { SchedulerPoolView } from './components/SchedulerPoolView';
 import { TopNav, type WorkspaceTab } from './components/TopNav';
-import type { ProtocolType, ScheduleJob, TestRunMode } from './engine/types';
+import type { OriginType, ProtocolType, ScheduleJob, TestRunMode } from './engine/types';
+
+const SchedulerPoolView = lazy(() =>
+  import('./components/SchedulerPoolView').then((m) => ({ default: m.SchedulerPoolView })),
+);
+const RulesPortsView = lazy(() =>
+  import('./components/RulesPortsView').then((m) => ({ default: m.RulesPortsView })),
+);
+const AuditReportView = lazy(() =>
+  import('./components/AuditReportView').then((m) => ({ default: m.AuditReportView })),
+);
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('addresses');
@@ -14,10 +21,16 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const mutationGenRef = useRef(0);
+  const inFlightActionsRef = useRef(0);
+
   const loadState = useCallback(async () => {
+    const startGen = mutationGenRef.current;
     try {
       const next = await api.getState();
-      setData(next);
+      if (mutationGenRef.current === startGen && inFlightActionsRef.current === 0) {
+        setData(next);
+      }
       setErrorMsg(null);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Ошибка загрузки состояния сервера');
@@ -27,26 +40,44 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    loadState();
+    void loadState();
   }, [loadState]);
 
   const isRunning = data?.state.checkpoint?.status === 'running';
 
   useEffect(() => {
-    const intervalMs = isRunning ? 280 : 3500;
-    const timer = setInterval(() => {
-      api
-        .getState()
-        .then((next) => setData(next))
-        .catch(() => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const intervalMs = isRunning ? 260 : 3500;
+
+    const tick = async () => {
+      const startGen = mutationGenRef.current;
+      if (inFlightActionsRef.current === 0) {
+        try {
+          const next = await api.getState();
+          if (!cancelled && mutationGenRef.current === startGen && inFlightActionsRef.current === 0) {
+            setData(next);
+          }
+        } catch {
           // Keep current state on transient poll blip
-        });
-    }, intervalMs);
-    return () => clearInterval(timer);
+        }
+      }
+      if (!cancelled) {
+        timer = setTimeout(() => void tick(), intervalMs);
+      }
+    };
+
+    timer = setTimeout(() => void tick(), intervalMs);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
   }, [isRunning]);
 
-  const runAction = async (fn: () => Promise<ControlStateResponse>) => {
-    setBusy(true);
+  const runAction = async (fn: () => Promise<ControlStateResponse>, lockUi = true) => {
+    mutationGenRef.current += 1;
+    inFlightActionsRef.current += 1;
+    if (lockUi) setBusy(true);
     setErrorMsg(null);
     try {
       const next = await fn();
@@ -54,11 +85,21 @@ export default function App() {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Ошибка выполнения команды');
     } finally {
-      setBusy(false);
+      inFlightActionsRef.current = Math.max(0, inFlightActionsRef.current - 1);
+      if (lockUi) setBusy(false);
     }
   };
 
   const checkpoint = data?.state.checkpoint ?? null;
+  const concurrency = data?.state.settings.concurrency ?? 4;
+
+  const groups = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of data?.state.profiles ?? []) {
+      map.set(p.groupId, p.groupName);
+    }
+    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
+  }, [data?.state.profiles]);
 
   const handlePrimaryTopAction = () => {
     if (checkpoint?.status === 'running') {
@@ -73,21 +114,30 @@ export default function App() {
     void runAction(() => api.startRunner('pipeline'));
   };
 
+  const tabFallback = (
+    <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
+      <div className="h-5 w-48 bg-slate-100 rounded animate-pulse" />
+      <div className="h-32 w-full bg-slate-100 rounded animate-pulse" />
+    </div>
+  );
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <TopNav
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         checkpoint={checkpoint}
+        concurrency={concurrency}
         onPrimaryAction={handlePrimaryTopAction}
+        onAbortAction={() => void runAction(() => api.abortRunner())}
         busy={busy}
       />
 
-      <main className="max-w-[1440px] mx-auto px-6 py-6 space-y-6">
+      <main className="max-w-[1560px] mx-auto px-4 sm:px-6 py-4 space-y-3">
         {errorMsg && (
           <div
             role="alert"
-            className="px-4 py-3 rounded-lg bg-red-50 border border-red-200 text-sm text-red-800 flex items-center justify-between gap-4"
+            className="px-4 py-2.5 rounded-lg bg-red-50 border border-red-200 text-sm text-red-800 flex items-center justify-between gap-4"
           >
             <span>{errorMsg}</span>
             <button
@@ -101,17 +151,18 @@ export default function App() {
         )}
 
         {loading || !data ? (
-          <div className="bg-white border border-slate-200 rounded-xl p-8 space-y-4">
+          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
             <div className="h-6 w-64 bg-slate-100 rounded animate-pulse" />
             <div className="h-4 w-96 bg-slate-100 rounded animate-pulse" />
             <div className="h-48 w-full bg-slate-100 rounded animate-pulse" />
           </div>
         ) : (
-          <>
+          <Suspense fallback={tabFallback}>
             {activeTab === 'addresses' && (
               <AddressesMatrixView
                 profiles={data.state.profiles}
                 checkpoint={data.state.checkpoint}
+                settings={data.state.settings}
                 busy={busy}
                 onStartRun={(mode: TestRunMode, targetIds?: string[]) =>
                   void runAction(() => api.startRunner(mode, targetIds))
@@ -120,6 +171,12 @@ export default function App() {
                 onResumeRun={() => void runAction(() => api.resumeRunner())}
                 onAbortRun={() => void runAction(() => api.abortRunner())}
                 onClearCheckpoint={() => void runAction(() => api.clearCheckpoint())}
+                onSetConcurrency={(nextConcurrency: number) =>
+                  void runAction(() => api.setConcurrency(nextConcurrency), false)
+                }
+                onSelectReferenceProfile={(profileId: string | null) =>
+                  void runAction(() => api.updateSettings({ referenceProfileId: profileId }), false)
+                }
                 onResetMarkers={(targetIds?: string[]) =>
                   void runAction(() => api.resetMarkers(targetIds))
                 }
@@ -129,6 +186,10 @@ export default function App() {
                   host: string;
                   port: number;
                   country: string;
+                  groupId?: string;
+                  groupName?: string;
+                  sourceName?: string;
+                  originType?: OriginType;
                 }) => {
                   await runAction(() => api.addProfile(payload));
                 }}
@@ -140,8 +201,26 @@ export default function App() {
               <SchedulerPoolView
                 schedules={data.state.schedules}
                 poolSources={data.state.poolSources}
+                groups={groups}
+                runnerActive={
+                  data.state.checkpoint?.status === 'running' ||
+                  data.state.checkpoint?.status === 'paused'
+                }
                 busy={busy}
-                onRefreshPool={() => void runAction(() => api.refreshPool())}
+                onRefreshPool={(sourceIds?: string[]) =>
+                  void runAction(() => api.refreshPool({ sourceIds }))
+                }
+                onRefreshPoolAndTest={(targetGroupId: string, mode: TestRunMode) =>
+                  void runAction(() =>
+                    api.refreshPool({ runTestAfter: true, targetGroupId, mode }),
+                  )
+                }
+                onTogglePoolSource={(id: string, enabled: boolean) =>
+                  void runAction(() => api.updatePoolSource(id, { enabled }))
+                }
+                onDeletePoolSource={(id: string) =>
+                  void runAction(() => api.deletePoolSource(id))
+                }
                 onAddPoolSource={async (payload) => {
                   await runAction(() => api.addPoolSource(payload));
                 }}
@@ -178,7 +257,7 @@ export default function App() {
             {activeTab === 'audit' && (
               <AuditReportView findings={data.auditFindings} />
             )}
-          </>
+          </Suspense>
         )}
       </main>
     </div>

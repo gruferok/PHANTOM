@@ -30,11 +30,20 @@ export function stagesForMode(mode: TestRunMode): PipelineStageId[] {
   }
 }
 
+export function clampConcurrency(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 4;
+  return Math.max(1, Math.min(32, Math.round(value)));
+}
+
 export function createPipelineCheckpoint(args: {
   runId: string;
   mode: TestRunMode;
   targetIds: string[];
   thresholds?: PipelineThresholds;
+  concurrency?: number;
+  referenceProfileId?: string | null;
+  referenceProfileName?: string;
+  referenceGroupName?: string;
   now?: string;
 }): PipelineCheckpoint {
   const now = args.now ?? new Date().toISOString();
@@ -66,6 +75,11 @@ export function createPipelineCheckpoint(args: {
     stageStates,
     startedAt: now,
     updatedAt: now,
+    concurrency: clampConcurrency(args.concurrency),
+    referenceProfileId: args.referenceProfileId ?? null,
+    referenceProfileName: args.referenceProfileName,
+    referenceGroupName: args.referenceGroupName,
+    activeWorkerIds: [],
     thresholds,
   };
 }
@@ -186,6 +200,225 @@ export interface StepResult {
   stageExecuted: PipelineStageId | null;
 }
 
+export interface BatchStepResult {
+  checkpoint: PipelineCheckpoint;
+  updatedProfiles: ProfileAddress[];
+  processedProfileIds: string[];
+  stageExecuted: PipelineStageId | null;
+}
+
+function evaluateSingleStageItem(args: {
+  stageId: PipelineStageId;
+  profile: ProfileAddress;
+  thresholds: PipelineThresholds;
+  measureFn: (profile: ProfileAddress) => ProbeMeasurement;
+  referenceProfile?: ProfileAddress | null;
+  now: string;
+}): { updatedProfile: ProfileAddress; passed: boolean } {
+  const { stageId, profile, thresholds, measureFn, referenceProfile, now } = args;
+  const m = measureFn(profile);
+  let updatedProfile = profile;
+  let passed = false;
+
+  if (stageId === 'directPing') {
+    const ok =
+      m.directLatencyMs !== null &&
+      m.directLatencyMs <= thresholds.maxLatencyMs;
+    passed = ok;
+    updatedProfile = applyCriterionMarker(updatedProfile, 'directPing', {
+      state: ok ? 'passed' : 'failed',
+      latencyMs: m.directLatencyMs ?? undefined,
+      reason: ok
+        ? undefined
+        : m.directLatencyMs === null
+          ? m.reason ?? 'Direct handshake timeout'
+          : `Latency ${m.directLatencyMs}ms > ${thresholds.maxLatencyMs}ms`,
+      measuredAt: now,
+    });
+  } else if (stageId === 'chainRetry') {
+    const refMatchesSelf = referenceProfile && referenceProfile.id === profile.id;
+    const refReachable =
+      !referenceProfile ||
+      referenceProfile.probeProfile === undefined ||
+      referenceProfile.probeProfile.directReachable ||
+      referenceProfile.probeProfile.chainReachable;
+
+    const effectiveLatency =
+      m.chainLatencyMs !== null && referenceProfile && !refMatchesSelf
+        ? Math.round((m.chainLatencyMs + (referenceProfile.latencyMs ?? referenceProfile.probeProfile?.baseLatencyMs ?? 45)) * 0.65)
+        : m.chainLatencyMs;
+
+    const ok =
+      !refMatchesSelf &&
+      refReachable &&
+      effectiveLatency !== null &&
+      effectiveLatency <= thresholds.maxLatencyMs + 140;
+    passed = ok;
+    const refLabel = referenceProfile
+      ? `${referenceProfile.name} [${referenceProfile.groupName}]`
+      : 'relay';
+    updatedProfile = applyCriterionMarker(updatedProfile, 'chainRetry', {
+      state: ok ? 'passed' : 'failed',
+      latencyMs: effectiveLatency ?? undefined,
+      reason: ok
+        ? `Восстановлено через эталон: ${refLabel}`
+        : refMatchesSelf
+          ? 'Эталон не может ретранслировать сам себя'
+          : !refReachable
+            ? `Эталонный сервер ${refLabel} недоступен`
+            : 'Chain relay unreachable',
+      measuredAt: now,
+    });
+  } else if (stageId === 'speedFloor') {
+    const ok =
+      m.downloadMbps >= thresholds.minDownloadMbps &&
+      m.uploadMbps >= thresholds.minUploadMbps;
+    passed = ok;
+    updatedProfile = applyCriterionMarker(updatedProfile, 'speedFloor', {
+      state: ok ? 'passed' : 'failed',
+      downloadMbps: m.downloadMbps,
+      uploadMbps: m.uploadMbps,
+      reason: ok
+        ? undefined
+        : `Below floor (${m.downloadMbps}/${m.uploadMbps} Mbps)`,
+      measuredAt: now,
+    });
+  } else if (stageId === 'serviceChecks') {
+    passed = m.aiStudioOk && m.youtubeOk && m.telegramOk;
+    updatedProfile = applyCriterionMarker(updatedProfile, 'svcAiStudio', {
+      state: m.aiStudioOk ? 'passed' : 'failed',
+      reason: m.aiStudioOk ? undefined : 'HTTP 403 / region blocked',
+      measuredAt: now,
+    });
+    updatedProfile = applyCriterionMarker(updatedProfile, 'svcYouTube', {
+      state: m.youtubeOk ? 'passed' : 'failed',
+      reason: m.youtubeOk ? undefined : 'Throttle / captcha detected',
+      measuredAt: now,
+    });
+    updatedProfile = applyCriterionMarker(updatedProfile, 'svcTelegram', {
+      state: m.telegramOk ? 'passed' : 'failed',
+      reason: m.telegramOk ? undefined : 'MTProto handshake failed',
+      measuredAt: now,
+    });
+  }
+
+  return { updatedProfile, passed };
+}
+
+/**
+ * Processes up to `concurrency` pending profiles in the current stage in one batch.
+ * Changing `concurrency` in live mode between batches immediately alters parallelism
+ * with zero duplicated or dropped targets.
+ */
+export function stepPipelineBatch(
+  checkpoint: PipelineCheckpoint,
+  profiles: ProfileAddress[],
+  concurrency: number = checkpoint.concurrency ?? 1,
+  measureFn: (profile: ProfileAddress) => ProbeMeasurement = evaluateProfileProbe,
+  now: string = new Date().toISOString(),
+  referenceProfile?: ProfileAddress | null,
+): BatchStepResult {
+  const effectiveConcurrency = clampConcurrency(concurrency);
+  if (checkpoint.status !== 'running') {
+    return {
+      checkpoint: { ...checkpoint, activeWorkerIds: [] },
+      updatedProfiles: [],
+      processedProfileIds: [],
+      stageExecuted: null,
+    };
+  }
+
+  const normalized = advanceStageIfExhausted(checkpoint, now);
+  if (normalized.status !== 'running') {
+    return {
+      checkpoint: { ...normalized, activeWorkerIds: [] },
+      updatedProfiles: [],
+      processedProfileIds: [],
+      stageExecuted: null,
+    };
+  }
+
+  const stageId = normalized.stages[normalized.currentStageIndex];
+  const stageState = normalized.stageStates[stageId];
+  const batchIds = stageState.pendingIds.slice(0, effectiveConcurrency);
+
+  if (batchIds.length === 0) {
+    const done = advanceStageIfExhausted(normalized, now);
+    return {
+      checkpoint: { ...done, activeWorkerIds: [] },
+      updatedProfiles: [],
+      processedProfileIds: [],
+      stageExecuted: null,
+    };
+  }
+
+  const remaining = stageState.pendingIds.slice(batchIds.length);
+  const completedIds = [...stageState.completedIds];
+  const passedIds = [...stageState.passedIds];
+  const failedIds = [...stageState.failedIds];
+  const updatedProfiles: ProfileAddress[] = [];
+
+  for (const targetId of batchIds) {
+    const profile = profiles.find((p) => p.id === targetId);
+    completedIds.push(targetId);
+    if (!profile) {
+      failedIds.push(targetId);
+      continue;
+    }
+    const evaluated = evaluateSingleStageItem({
+      stageId,
+      profile,
+      thresholds: normalized.thresholds,
+      measureFn,
+      referenceProfile,
+      now,
+    });
+    updatedProfiles.push(evaluated.updatedProfile);
+    if (evaluated.passed) {
+      passedIds.push(targetId);
+    } else {
+      failedIds.push(targetId);
+    }
+  }
+
+  const nextStageState: StageCheckpoint = {
+    stage: stageId,
+    pendingIds: remaining,
+    completedIds,
+    passedIds,
+    failedIds,
+  };
+
+  const updatedCheckpoint = advanceStageIfExhausted(
+    {
+      ...normalized,
+      concurrency: effectiveConcurrency,
+      activeWorkerIds: remaining.slice(0, effectiveConcurrency),
+      stageStates: {
+        ...normalized.stageStates,
+        [stageId]: nextStageState,
+      },
+      updatedAt: now,
+    },
+    now,
+  );
+
+  if (updatedCheckpoint.status !== 'running') {
+    updatedCheckpoint.activeWorkerIds = [];
+  } else {
+    const nextStage = updatedCheckpoint.stages[updatedCheckpoint.currentStageIndex];
+    const nextPending = updatedCheckpoint.stageStates[nextStage]?.pendingIds ?? [];
+    updatedCheckpoint.activeWorkerIds = nextPending.slice(0, effectiveConcurrency);
+  }
+
+  return {
+    checkpoint: updatedCheckpoint,
+    updatedProfiles,
+    processedProfileIds: batchIds,
+    stageExecuted: stageId,
+  };
+}
+
 /**
  * Processes exactly ONE pending profile in the current stage.
  * Because work is committed per-item, pausing OR restarting between any two
@@ -196,134 +429,36 @@ export function stepPipelineCheckpoint(
   profiles: ProfileAddress[],
   measureFn: (profile: ProfileAddress) => ProbeMeasurement = evaluateProfileProbe,
   now: string = new Date().toISOString(),
+  referenceProfile?: ProfileAddress | null,
 ): StepResult {
-  if (checkpoint.status !== 'running') {
-    return {
-      checkpoint,
-      updatedProfile: null,
-      processedProfileId: null,
-      stageExecuted: null,
-    };
-  }
-
-  const normalized = advanceStageIfExhausted(checkpoint, now);
-  if (normalized.status !== 'running') {
-    return {
-      checkpoint: normalized,
-      updatedProfile: null,
-      processedProfileId: null,
-      stageExecuted: null,
-    };
-  }
-
-  const stageId = normalized.stages[normalized.currentStageIndex];
-  const stageState = normalized.stageStates[stageId];
-  const targetId = stageState.pendingIds[0];
-
-  if (!targetId) {
-    const done = advanceStageIfExhausted(normalized, now);
-    return {
-      checkpoint: done,
-      updatedProfile: null,
-      processedProfileId: null,
-      stageExecuted: null,
-    };
-  }
-
-  const profile = profiles.find((p) => p.id === targetId);
-  const remaining = stageState.pendingIds.slice(1);
-  let passed = false;
-  let updatedProfile: ProfileAddress | null = null;
-
-  if (profile) {
-    const m = measureFn(profile);
-    updatedProfile = profile;
-
-    if (stageId === 'directPing') {
-      const ok =
-        m.directLatencyMs !== null &&
-        m.directLatencyMs <= normalized.thresholds.maxLatencyMs;
-      passed = ok;
-      updatedProfile = applyCriterionMarker(updatedProfile, 'directPing', {
-        state: ok ? 'passed' : 'failed',
-        latencyMs: m.directLatencyMs ?? undefined,
-        reason: ok
-          ? undefined
-          : m.directLatencyMs === null
-            ? m.reason ?? 'Direct handshake timeout'
-            : `Latency ${m.directLatencyMs}ms > ${normalized.thresholds.maxLatencyMs}ms`,
-        measuredAt: now,
-      });
-    } else if (stageId === 'chainRetry') {
-      const ok =
-        m.chainLatencyMs !== null &&
-        m.chainLatencyMs <= normalized.thresholds.maxLatencyMs + 120;
-      passed = ok;
-      updatedProfile = applyCriterionMarker(updatedProfile, 'chainRetry', {
-        state: ok ? 'passed' : 'failed',
-        latencyMs: m.chainLatencyMs ?? undefined,
-        reason: ok ? 'Recovered via relay chain' : 'Chain relay unreachable',
-        measuredAt: now,
-      });
-    } else if (stageId === 'speedFloor') {
-      const ok =
-        m.downloadMbps >= normalized.thresholds.minDownloadMbps &&
-        m.uploadMbps >= normalized.thresholds.minUploadMbps;
-      passed = ok;
-      updatedProfile = applyCriterionMarker(updatedProfile, 'speedFloor', {
-        state: ok ? 'passed' : 'failed',
-        downloadMbps: m.downloadMbps,
-        uploadMbps: m.uploadMbps,
-        reason: ok
-          ? undefined
-          : `Below floor (${m.downloadMbps}/${m.uploadMbps} Mbps)`,
-        measuredAt: now,
-      });
-    } else if (stageId === 'serviceChecks') {
-      passed = m.aiStudioOk && m.youtubeOk && m.telegramOk;
-      updatedProfile = applyCriterionMarker(updatedProfile, 'svcAiStudio', {
-        state: m.aiStudioOk ? 'passed' : 'failed',
-        reason: m.aiStudioOk ? undefined : 'HTTP 403 / region blocked',
-        measuredAt: now,
-      });
-      updatedProfile = applyCriterionMarker(updatedProfile, 'svcYouTube', {
-        state: m.youtubeOk ? 'passed' : 'failed',
-        reason: m.youtubeOk ? undefined : 'Throttle / captcha detected',
-        measuredAt: now,
-      });
-      updatedProfile = applyCriterionMarker(updatedProfile, 'svcTelegram', {
-        state: m.telegramOk ? 'passed' : 'failed',
-        reason: m.telegramOk ? undefined : 'MTProto handshake failed',
-        measuredAt: now,
-      });
-    }
-  }
-
-  const nextStageState: StageCheckpoint = {
-    stage: stageId,
-    pendingIds: remaining,
-    completedIds: [...stageState.completedIds, targetId],
-    passedIds: passed ? [...stageState.passedIds, targetId] : stageState.passedIds,
-    failedIds: passed ? stageState.failedIds : [...stageState.failedIds, targetId],
-  };
-
-  const updatedCheckpoint = advanceStageIfExhausted(
-    {
-      ...normalized,
-      stageStates: {
-        ...normalized.stageStates,
-        [stageId]: nextStageState,
-      },
-      updatedAt: now,
-    },
-    now,
-  );
-
+  const batch = stepPipelineBatch(checkpoint, profiles, 1, measureFn, now, referenceProfile);
   return {
-    checkpoint: updatedCheckpoint,
-    updatedProfile,
-    processedProfileId: targetId,
-    stageExecuted: stageId,
+    checkpoint: batch.checkpoint,
+    updatedProfile: batch.updatedProfiles[0] ?? null,
+    processedProfileId: batch.processedProfileIds[0] ?? null,
+    stageExecuted: batch.stageExecuted,
+  };
+}
+
+export function updateCheckpointConcurrency(
+  checkpoint: PipelineCheckpoint,
+  concurrency: number,
+  now: string = new Date().toISOString(),
+): PipelineCheckpoint {
+  const next = clampConcurrency(concurrency);
+  const currentStage =
+    checkpoint.currentStageIndex < checkpoint.stages.length
+      ? checkpoint.stages[checkpoint.currentStageIndex]
+      : null;
+  const activeWorkerIds =
+    checkpoint.status === 'running' && currentStage
+      ? checkpoint.stageStates[currentStage].pendingIds.slice(0, next)
+      : [];
+  return {
+    ...checkpoint,
+    concurrency: next,
+    activeWorkerIds,
+    updatedAt: now,
   };
 }
 
@@ -335,6 +470,7 @@ export function pausePipelineCheckpoint(
   return {
     ...checkpoint,
     status: 'paused',
+    activeWorkerIds: [],
     pausedAt: now,
     updatedAt: now,
   };
@@ -345,9 +481,19 @@ export function resumePipelineCheckpoint(
   now: string = new Date().toISOString(),
 ): PipelineCheckpoint {
   if (checkpoint.status !== 'paused') return checkpoint;
+  const nextConcurrency = clampConcurrency(checkpoint.concurrency);
+  const currentStage =
+    checkpoint.currentStageIndex < checkpoint.stages.length
+      ? checkpoint.stages[checkpoint.currentStageIndex]
+      : null;
+  const activeWorkerIds = currentStage
+    ? checkpoint.stageStates[currentStage].pendingIds.slice(0, nextConcurrency)
+    : [];
   return {
     ...checkpoint,
     status: 'running',
+    concurrency: nextConcurrency,
+    activeWorkerIds,
     pausedAt: undefined,
     recoveredFromDisk: false,
     updatedAt: now,
@@ -364,6 +510,7 @@ export function abortPipelineCheckpoint(
   return {
     ...checkpoint,
     status: 'aborted',
+    activeWorkerIds: [],
     updatedAt: now,
   };
 }

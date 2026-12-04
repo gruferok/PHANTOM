@@ -1,3 +1,4 @@
+import { Pause, Play, Square } from 'lucide-react';
 import type { PipelineCheckpoint } from '../engine/types';
 
 export type WorkspaceTab = 'addresses' | 'scheduler' | 'rules' | 'audit';
@@ -6,7 +7,9 @@ interface TopNavProps {
   activeTab: WorkspaceTab;
   onSelectTab: (tab: WorkspaceTab) => void;
   checkpoint: PipelineCheckpoint | null;
+  concurrency: number;
   onPrimaryAction: () => void;
+  onAbortAction: () => void;
   busy: boolean;
 }
 
@@ -21,24 +24,29 @@ export function TopNav({
   activeTab,
   onSelectTab,
   checkpoint,
+  concurrency,
   onPrimaryAction,
+  onAbortAction,
   busy,
 }: TopNavProps) {
-  const primaryLabel =
-    checkpoint?.status === 'running'
-      ? 'Пауза теста'
-      : checkpoint?.status === 'paused'
-        ? 'Продолжить тест'
-        : 'Запустить пайплайн';
+  const isRunning = checkpoint?.status === 'running';
+  const isPaused = checkpoint?.status === 'paused';
+  const isActive = isRunning || isPaused;
+
+  const primaryLabel = isRunning
+    ? 'Пауза'
+    : isPaused
+      ? 'Продолжить'
+      : 'Запустить пайплайн';
 
   return (
-    <header className="bg-white border-b border-slate-200">
-      <div className="max-w-[1440px] mx-auto px-6 h-16 flex items-center justify-between gap-8">
-        <span className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
+    <header className="bg-white border-b border-slate-200 sticky top-0 z-30">
+      <div className="max-w-[1560px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-6">
+        <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
           PHANTOM Control
         </span>
 
-        <nav className="flex items-center gap-6 overflow-x-auto" aria-label="Разделы консоли">
+        <nav className="flex items-center gap-5 overflow-x-auto" aria-label="Разделы консоли">
           {NAV_ITEMS.map((item) => {
             const active = activeTab === item.id;
             return (
@@ -58,15 +66,44 @@ export function TopNav({
           })}
         </nav>
 
-        <div className="shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
+          {isActive && (
+            <span className="hidden sm:inline-flex items-center px-2 py-1 text-xs font-mono tabular-nums bg-slate-100 text-slate-700 rounded-md whitespace-nowrap">
+              {checkpoint?.concurrency ?? concurrency} пот.
+            </span>
+          )}
           <button
             type="button"
             onClick={onPrimaryAction}
             disabled={busy}
-            className="px-4 py-2 text-sm font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white rounded-lg disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 ${
+              isRunning
+                ? 'bg-amber-600 hover:bg-amber-700'
+                : isPaused
+                  ? 'bg-emerald-700 hover:bg-emerald-800'
+                  : 'bg-blue-700 hover:bg-blue-800'
+            }`}
           >
-            {primaryLabel}
+            {isRunning ? (
+              <Pause className="w-3.5 h-3.5" aria-hidden="true" />
+            ) : (
+              <Play className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
+            <span>{primaryLabel}</span>
           </button>
+
+          {isActive && (
+            <button
+              type="button"
+              onClick={onAbortAction}
+              disabled={busy}
+              title="Полностью остановить текущее тестирование"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-red-300 text-red-700 rounded-lg hover:bg-red-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Square className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Стоп</span>
+            </button>
+          )}
         </div>
       </div>
     </header>

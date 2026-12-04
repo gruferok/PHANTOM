@@ -6,7 +6,9 @@ import {
   createPipelineCheckpoint,
   pausePipelineCheckpoint,
   resumePipelineCheckpoint,
+  stepPipelineBatch,
   stepPipelineCheckpoint,
+  updateCheckpointConcurrency,
 } from './pipelineRunner';
 import { createInitialSeedState } from './seedData';
 
@@ -116,4 +118,80 @@ test('speed mode supports mid-stage pause and multi-stage pipeline advances chai
   });
   const aborted = abortPipelineCheckpoint(running);
   assert.equal(aborted.status, 'aborted');
+});
+
+test('live concurrency changes mid-run adjust batch sizes cleanly without dropping or duplicating targets', () => {
+  const seed = createInitialSeedState();
+  let profiles = [...seed.profiles];
+  const targetIds = profiles.slice(0, 7).map((p) => p.id);
+
+  let ckpt = createPipelineCheckpoint({
+    runId: 'run-live-conc',
+    mode: 'ping',
+    targetIds,
+    concurrency: 1,
+  });
+
+  // Batch 1 at concurrency = 1
+  const b1 = stepPipelineBatch(ckpt, profiles, ckpt.concurrency);
+  ckpt = b1.checkpoint;
+  assert.deepEqual(b1.processedProfileIds, [targetIds[0]]);
+
+  // Operator raises threads to 4 in live mode!
+  ckpt = updateCheckpointConcurrency(ckpt, 4);
+  assert.equal(ckpt.concurrency, 4);
+  const b2 = stepPipelineBatch(ckpt, profiles, ckpt.concurrency);
+  ckpt = b2.checkpoint;
+  assert.deepEqual(b2.processedProfileIds, targetIds.slice(1, 5));
+
+  // Operator lowers threads to 2 in live mode!
+  ckpt = updateCheckpointConcurrency(ckpt, 2);
+  assert.equal(ckpt.concurrency, 2);
+  const b3 = stepPipelineBatch(ckpt, profiles, ckpt.concurrency);
+  ckpt = b3.checkpoint;
+  assert.deepEqual(b3.processedProfileIds, targetIds.slice(5, 7));
+
+  assert.equal(ckpt.status, 'completed');
+  const allProcessed = [...b1.processedProfileIds, ...b2.processedProfileIds, ...b3.processedProfileIds];
+  assert.deepEqual(allProcessed, targetIds);
+  assert.equal(new Set(allProcessed).size, targetIds.length);
+});
+
+test('reference server in any group relays targets from a completely different group', () => {
+  const seed = createInitialSeedState();
+  let profiles = [...seed.profiles];
+
+  // Target in grp-pool (or different group), reference server in grp-us (addr-us-nyc-04)
+  const target = profiles.find((p) => p.id === 'addr-pl-waw-05')!;
+  const crossGroupRef = profiles.find((p) => p.id === 'addr-us-nyc-04')!;
+  assert.notEqual(target.groupId, crossGroupRef.groupId);
+
+  let ckpt = createPipelineCheckpoint({
+    runId: 'run-cross-ref',
+    mode: 'pipeline',
+    targetIds: [target.id],
+    referenceProfileId: crossGroupRef.id,
+    referenceProfileName: crossGroupRef.name,
+    referenceGroupName: crossGroupRef.groupName,
+  });
+
+  let guard = 0;
+  while (ckpt.status === 'running' && guard < 15) {
+    guard += 1;
+    const res = stepPipelineBatch(ckpt, profiles, 1, undefined, undefined, crossGroupRef);
+    ckpt = res.checkpoint;
+    if (res.updatedProfiles.length > 0) {
+      const byId = new Map(res.updatedProfiles.map((p) => [p.id, p]));
+      profiles = profiles.map((p) => byId.get(p.id) ?? p);
+    }
+  }
+
+  assert.equal(ckpt.status, 'completed');
+  const updatedTarget = profiles.find((p) => p.id === target.id)!;
+  assert.equal(updatedTarget.markers.directPing.state, 'failed');
+  assert.equal(updatedTarget.markers.chainRetry.state, 'passed');
+  assert.ok(
+    updatedTarget.markers.chainRetry.reason?.includes(crossGroupRef.groupName),
+    'chainRetry reason should reference cross-group reference server group',
+  );
 });

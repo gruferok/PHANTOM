@@ -78,6 +78,7 @@ export interface SchedulerEvaluation {
   dispatchedJobId: string | null;
   queuedJobIds: string[];
   skippedJobIds: string[];
+  changed: boolean;
 }
 
 /**
@@ -96,6 +97,7 @@ export function evaluateSchedules(
   let dispatchedJobId: string | null = null;
   const queuedJobIds: string[] = [];
   const skippedJobIds: string[] = [];
+  let changed = false;
 
   // Prioritize already-queued jobs first, then pool updates, then pipeline rechecks
   const ordered = [...jobs].sort((a, b) => {
@@ -114,10 +116,16 @@ export function evaluateSchedules(
   for (const job of ordered) {
     const due = isScheduleJobDue(job, now);
     if (!due) {
-      updates.set(job.id, {
-        ...job,
-        nextDueAt: job.nextDueAt ?? computeNextDueAt(job, now),
-      });
+      const computedNext = job.nextDueAt ?? computeNextDueAt(job, now);
+      if (computedNext !== job.nextDueAt) {
+        changed = true;
+        updates.set(job.id, {
+          ...job,
+          nextDueAt: computedNext,
+        });
+      } else {
+        updates.set(job.id, job);
+      }
       continue;
     }
 
@@ -125,14 +133,18 @@ export function evaluateSchedules(
     if (currentlyBusy) {
       if (job.collisionPolicy === 'queue') {
         queuedJobIds.push(job.id);
+        if (job.lastStatus !== 'queued' || !job.queuedSince) {
+          changed = true;
+        }
         updates.set(job.id, {
           ...job,
           lastStatus: 'queued',
           queuedSince: job.queuedSince ?? nowIso,
-          lastAttemptAt: nowIso,
+          lastAttemptAt: job.queuedSince ? job.lastAttemptAt : nowIso,
         });
       } else {
         skippedJobIds.push(job.id);
+        changed = true;
         updates.set(job.id, {
           ...job,
           lastAttemptAt: nowIso,
@@ -143,6 +155,7 @@ export function evaluateSchedules(
 
     dispatchedJobId = job.id;
     busyAfterDispatch.add(job.id);
+    changed = true;
     updates.set(job.id, {
       ...job,
       queuedSince: null,
@@ -155,6 +168,7 @@ export function evaluateSchedules(
     dispatchedJobId,
     queuedJobIds,
     skippedJobIds,
+    changed,
   };
 }
 
