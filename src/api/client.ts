@@ -1,0 +1,106 @@
+import type { RuleAuditReport } from '../engine/rulesAndPorts';
+import type {
+  AuditFinding,
+  PersistedState,
+  PoolSource,
+  ProtocolType,
+  ScheduleJob,
+  TestRunMode,
+} from '../engine/types';
+
+export interface ControlStateResponse {
+  state: PersistedState;
+  ruleAudit: RuleAuditReport;
+  auditFindings: AuditFinding[];
+}
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    headers: { 'Content-Type': 'application/json' },
+    ...init,
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error((data && data.error) || `HTTP ${res.status}`);
+  }
+  return data as T;
+}
+
+export const api = {
+  getState: () => requestJson<ControlStateResponse>('/api/state'),
+  addProfile: (payload: {
+    name: string;
+    protocol: ProtocolType;
+    host: string;
+    port: number;
+    country: string;
+  }) =>
+    requestJson<ControlStateResponse>('/api/profiles', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteProfile: (id: string) =>
+    requestJson<ControlStateResponse>(`/api/profiles/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  resetMarkers: (targetIds?: string[]) =>
+    requestJson<ControlStateResponse>('/api/profiles/reset-markers', {
+      method: 'POST',
+      body: JSON.stringify({ targetIds }),
+    }),
+  startRunner: (
+    mode: TestRunMode,
+    targetIds?: string[],
+    thresholds?: { maxLatencyMs: number; minDownloadMbps: number; minUploadMbps: number },
+  ) =>
+    requestJson<ControlStateResponse>('/api/runner/start', {
+      method: 'POST',
+      body: JSON.stringify({ mode, targetIds, thresholds }),
+    }),
+  pauseRunner: () =>
+    requestJson<ControlStateResponse>('/api/runner/pause', { method: 'POST' }),
+  resumeRunner: () =>
+    requestJson<ControlStateResponse>('/api/runner/resume', { method: 'POST' }),
+  abortRunner: () =>
+    requestJson<ControlStateResponse>('/api/runner/abort', { method: 'POST' }),
+  clearCheckpoint: () =>
+    requestJson<ControlStateResponse>('/api/runner/clear-checkpoint', { method: 'POST' }),
+  addPoolSource: (payload: { name: string; url: string }) =>
+    requestJson<ControlStateResponse>('/api/pool/sources', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  refreshPool: () =>
+    requestJson<ControlStateResponse>('/api/pool/refresh', { method: 'POST' }),
+  createScheduleJob: (payload: Partial<ScheduleJob>) =>
+    requestJson<ControlStateResponse>('/api/scheduler/jobs', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateScheduleJob: (id: string, patch: Partial<ScheduleJob>) =>
+    requestJson<ControlStateResponse>(`/api/scheduler/jobs/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteScheduleJob: (id: string) =>
+    requestJson<ControlStateResponse>(`/api/scheduler/jobs/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  runScheduleNow: (id: string) =>
+    requestJson<ControlStateResponse>(`/api/scheduler/jobs/${encodeURIComponent(id)}/run`, {
+      method: 'POST',
+    }),
+  simulateFault: () =>
+    requestJson<ControlStateResponse>('/api/diagnostics/simulate-fault', { method: 'POST' }),
+  remediateFault: () =>
+    requestJson<ControlStateResponse>('/api/diagnostics/remediate', { method: 'POST' }),
+  allocatePorts: (count = 3) =>
+    requestJson<ControlStateResponse>('/api/diagnostics/allocate-ports', {
+      method: 'POST',
+      body: JSON.stringify({ count }),
+    }),
+  releaseLeases: () =>
+    requestJson<ControlStateResponse>('/api/diagnostics/release-leases', { method: 'POST' }),
+  resetSeed: () =>
+    requestJson<ControlStateResponse>('/api/state/reset-seed', { method: 'POST' }),
+};

@@ -1,0 +1,111 @@
+{
+  "version": 4,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 20,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_PREFIX_PATH": "$env{QT_PREFIX}",
+        "PHANTOM_UNITY_BUILD": "OFF",
+        "PHANTOM_BUILD_TESTS": "OFF"
+      }
+    },
+    {
+      "name": "win-msvc-release",
+      "displayName": "Windows MSVC Ninja (RelWithDebInfo)",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+      }
+    },
+    {
+      "name": "win-msvc-unity",
+      "displayName": "Windows MSVC Ninja (Release + Unity)",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "PHANTOM_UNITY_BUILD": "ON"
+      }
+    },
+    {
+      "name": "win-msvc-tests",
+      "displayName": "Windows MSVC Ninja (Unit Tests)",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "PHANTOM_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "linux-ninja-release",
+      "displayName": "Linux Ninja (RelWithDebInfo)",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+      }
+    },
+    {
+      "name": "linux-ninja-tests",
+      "displayName": "Linux Ninja (Unit Tests)",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "PHANTOM_BUILD_TESTS": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "win-msvc-release",
+      "configurePreset": "win-msvc-release",
+      "targets": [
+        "Throne"
+      ]
+    },
+    {
+      "name": "win-msvc-unity",
+      "configurePreset": "win-msvc-unity",
+      "targets": [
+        "Throne"
+      ]
+    },
+    {
+      "name": "win-msvc-tests",
+      "configurePreset": "win-msvc-tests"
+    },
+    {
+      "name": "linux-ninja-release",
+      "configurePreset": "linux-ninja-release",
+      "targets": [
+        "Throne"
+      ]
+    },
+    {
+      "name": "linux-ninja-tests",
+      "configurePreset": "linux-ninja-tests"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "win-msvc-tests",
+      "configurePreset": "win-msvc-tests",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-ninja-tests",
+      "configurePreset": "linux-ninja-tests",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

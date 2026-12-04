@@ -1,0 +1,6 @@
+{
+  "name": "PHANTOM Control",
+  "description": "Diagnostics, test pipeline orchestration, checkpoint persistence, scheduler, and rules/port integrity console for PHANTOM.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
