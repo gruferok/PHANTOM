@@ -752,7 +752,7 @@ namespace Configs {
                 }
                 stageInput = std::move(remainingInput);
                 if (log && stageInput.size() < input.size()) {
-                    log(QObject::tr("Stage "%1": %2 of %3 profiles remaining after checkpoint.")
+                    log(QObject::tr("Stage \"%1\": %2 of %3 profiles remaining after checkpoint.")
                             .arg(stage->displayName())
                             .arg(stageInput.size())
                             .arg(input.size()));

@@ -652,6 +652,8 @@ endforeach ()
 configure_file(res/translations/translations.qrc.in ${CMAKE_BINARY_DIR}/translations.qrc @ONLY)
 target_sources(Throne PRIVATE ${CMAKE_BINARY_DIR}/translations.qrc)
 
+target_include_directories(Throne PRIVATE 3rdparty/SQLiteCpp/include)
+
 # Target Link
 
 target_link_libraries(Throne PRIVATE

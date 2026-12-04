@@ -39,7 +39,7 @@ namespace {
     }
 
     QString poolScheduleDescription() {
-        const auto settings = Configs::dataManager->settingsRepo;
+        const auto& settings = Configs::dataManager->settingsRepo;
         if (!settings->pool_auto_update_at.isEmpty()) {
             return MainWindow::tr("daily at %1").arg(settings->pool_auto_update_at);
         }
@@ -50,8 +50,8 @@ namespace {
 void MainWindow::check_group_auto_updates() {
     const auto now = QDateTime::currentDateTime();
     const bool busy = UI_update_all_groups_Updating || mw_sub_updating ||
-                      pipeline_is_running() || pool_is_running() || testRunner->isRunning() ||
-                      Configs::dataManager->settingsRepo->prepare_exit;
+                          pipeline_is_running() || pool_is_running() || (testRunner != nullptr && testRunner->isRunning()) ||
+                          Configs::dataManager->settingsRepo->prepare_exit;
 
     bool launched = false;
     for (const int gid : Configs::dataManager->groupsRepo->GetAllGroupIds()) {
@@ -84,7 +84,7 @@ void MainWindow::check_group_auto_updates() {
 }
 
 void MainWindow::check_pool_auto_updates() {
-    const auto settings = Configs::dataManager->settingsRepo;
+    const auto& settings = Configs::dataManager->settingsRepo;
     if (settings->prepare_exit) return;
     if (settings->pool_auto_update_minutes <= 0 && settings->pool_auto_update_at.isEmpty()) return;
 
@@ -119,7 +119,7 @@ void MainWindow::check_pool_auto_updates() {
 }
 
 void MainWindow::drain_scheduled_queue() {
-    const auto settings = Configs::dataManager->settingsRepo;
+    const auto& settings = Configs::dataManager->settingsRepo;
     if (settings->prepare_exit) return;
     if (UI_update_all_groups_Updating || mw_sub_updating ||
         pipeline_is_running() || pool_is_running() ||

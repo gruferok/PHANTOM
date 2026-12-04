@@ -22,6 +22,11 @@ class ProfilesTableModel : public QAbstractTableModel {
 public:
     enum { ProfileIdRole = Qt::UserRole };
 
+    struct SourceEntry {
+        QString name;
+        QString detail;
+    };
+
     // Column order of the proxy table. Everything that indexes the table by
     // column (sorting, header menus, saved widths, the filter header) refers to
     // these instead of raw numbers.
@@ -112,10 +117,6 @@ private:
     // profile -> pool source, read once per table refresh. Two small hashes rather than a
     // per-row query: the source column is drawn for every visible row on every repaint.
     void ensurePoolIndex() const;
-    struct SourceEntry {
-        QString name;
-        QString detail;
-    };
     [[nodiscard]] SourceEntry sourceEntryFor(int profileId, int gid) const;
     [[nodiscard]] QString sourceNameFor(int profileId, int gid) const;
     void populateFilterKey(const std::shared_ptr<Configs::Profile> &profile, FilterKey &key) const;
