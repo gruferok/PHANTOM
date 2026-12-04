@@ -6,6 +6,7 @@ import type {
   PersistedState,
   PoolSource,
   ProtocolType,
+  RouteProfile,
   ScheduleJob,
   TestRunMode,
 } from '../engine/types';
@@ -134,6 +135,19 @@ export const api = {
     }),
   releaseLeases: () =>
     requestJson<ControlStateResponse>('/api/diagnostics/release-leases', { method: 'POST' }),
+  saveRouteProfile: (id: string, payload: Partial<RouteProfile>) =>
+    requestJson<ControlStateResponse>(`/api/route-profiles/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  activateRouteProfile: (id: string) =>
+    requestJson<ControlStateResponse>(`/api/route-profiles/${encodeURIComponent(id)}/activate`, {
+      method: 'POST',
+    }),
+  deleteRouteProfile: (id: string) =>
+    requestJson<ControlStateResponse>(`/api/route-profiles/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
   resetSeed: () =>
     requestJson<ControlStateResponse>('/api/state/reset-seed', { method: 'POST' }),
 };

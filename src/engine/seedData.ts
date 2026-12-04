@@ -380,6 +380,65 @@ export function createInitialSeedState(): PersistedState {
         expectedPath: 'inline',
       },
     ],
+    activeRouteProfileId: 'route-default',
+    routeProfiles: [
+      {
+        id: 'route-default',
+        name: 'Default',
+        finalOutbound: 'proxy',
+        active: true,
+        updatedAt: now,
+        rules: [
+          {
+            id: 'rp-dns-hijack',
+            name: 'dns-hijack',
+            action: 'hijack-dns',
+            outbound: 'dns-out',
+            protocol: ['dns'],
+          },
+          {
+            id: 'rp-local-nets',
+            name: 'local networks -> direct',
+            action: 'route',
+            outbound: 'direct',
+            ip_is_private: true,
+          },
+          {
+            id: 'rp-multicast',
+            name: 'multicast and broadcast -> direct',
+            action: 'route',
+            outbound: 'direct',
+            ip_cidr: ['224.0.0.0/4', '255.255.255.255/32'],
+          },
+          {
+            id: 'rp-direct-domains',
+            name: 'direct domains',
+            action: 'route',
+            outbound: 'direct',
+            rule_set: ['phantom-direct-domains'],
+            domain_suffix: ['example.ru', 'yandex.ru', 'gosuslugi.ru'],
+          },
+          {
+            id: 'rp-ai-studio',
+            name: 'google ai studio',
+            action: 'route',
+            outbound: 'proxy',
+            domain_suffix: [
+              'aistudio.google.com',
+              'generativelanguage.googleapis.com',
+              'alkalimakersuite-pa.clients6.google.com',
+            ],
+          },
+          {
+            id: 'rp-geoip-ru',
+            name: 'geoip-ru -> direct',
+            action: 'route',
+            outbound: 'direct',
+            rule_set: ['geoip-ru'],
+          },
+        ],
+      },
+    ],
     portLeases: [
       {
         port: 18080,

@@ -1,4 +1,4 @@
-import { Pause, Play, Square } from 'lucide-react';
+import { Pause, Play, Route, Square } from 'lucide-react';
 import type { PipelineCheckpoint } from '../engine/types';
 
 export type WorkspaceTab = 'addresses' | 'scheduler' | 'rules' | 'audit';
@@ -8,6 +8,8 @@ interface TopNavProps {
   onSelectTab: (tab: WorkspaceTab) => void;
   checkpoint: PipelineCheckpoint | null;
   concurrency: number;
+  activeRouteProfileName: string;
+  onOpenRouteProfile: () => void;
   onPrimaryAction: () => void;
   onAbortAction: () => void;
   busy: boolean;
@@ -25,6 +27,8 @@ export function TopNav({
   onSelectTab,
   checkpoint,
   concurrency,
+  activeRouteProfileName,
+  onOpenRouteProfile,
   onPrimaryAction,
   onAbortAction,
   busy,
@@ -41,7 +45,7 @@ export function TopNav({
 
   return (
     <header className="bg-white border-b border-slate-200 sticky top-0 z-30">
-      <div className="max-w-[1560px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-6">
+      <div className="max-w-[1560px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
         <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
           PHANTOM Control
         </span>
@@ -67,6 +71,17 @@ export function TopNav({
         </nav>
 
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenRouteProfile}
+            data-testid="open-route-profile-btn"
+            title={`Открыть правила текущего профиля маршрутизации (${activeRouteProfileName})`}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-800 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Route className="w-3.5 h-3.5 text-blue-700 shrink-0" aria-hidden="true" />
+            <span className="max-w-[140px] truncate">Правила: {activeRouteProfileName}</span>
+          </button>
+
           {isActive && (
             <span className="hidden sm:inline-flex items-center px-2 py-1 text-xs font-mono tabular-nums bg-slate-100 text-slate-700 rounded-md whitespace-nowrap">
               {checkpoint?.concurrency ?? concurrency} пот.

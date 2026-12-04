@@ -213,6 +213,50 @@ export interface AuditFinding {
   fixImplemented: string;
 }
 
+export type RouteProfileRuleAttributeKey =
+  | 'ip_version'
+  | 'network'
+  | 'protocol'
+  | 'inbound'
+  | 'domain'
+  | 'domain_suffix'
+  | 'domain_keyword'
+  | 'domain_regex'
+  | 'rule_set'
+  | 'ip_cidr'
+  | 'ip_is_private'
+  | 'port'
+  | 'process_name';
+
+export interface RouteProfileRule {
+  id: string;
+  name: string;
+  action: 'route' | 'hijack-dns' | 'sniff' | 'reject';
+  outbound: string;
+  ip_version?: '4' | '6';
+  network?: string[];
+  protocol?: string[];
+  inbound?: string[];
+  domain?: string[];
+  domain_suffix?: string[];
+  domain_keyword?: string[];
+  domain_regex?: string[];
+  rule_set?: string[];
+  ip_cidr?: string[];
+  ip_is_private?: boolean;
+  port?: number[];
+  process_name?: string[];
+}
+
+export interface RouteProfile {
+  id: string;
+  name: string;
+  finalOutbound: string;
+  active: boolean;
+  rules: RouteProfileRule[];
+  updatedAt: string;
+}
+
 export interface PersistedState {
   version: number;
   profiles: ProfileAddress[];
@@ -220,6 +264,8 @@ export interface PersistedState {
   schedules: ScheduleJob[];
   checkpoint: PipelineCheckpoint | null;
   routingRules: RoutingRuleSpec[];
+  routeProfiles?: RouteProfile[];
+  activeRouteProfileId?: string;
   portLeases: PortLease[];
   settings: EngineSettings;
   logs: DiagnosticLogEntry[];

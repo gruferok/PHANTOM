@@ -13,6 +13,9 @@ const RulesPortsView = lazy(() =>
 const AuditReportView = lazy(() =>
   import('./components/AuditReportView').then((m) => ({ default: m.AuditReportView })),
 );
+const RouteProfileModal = lazy(() =>
+  import('./components/RouteProfileModal').then((m) => ({ default: m.RouteProfileModal })),
+);
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('addresses');
@@ -20,6 +23,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [routeModalOpen, setRouteModalOpen] = useState(false);
 
   const mutationGenRef = useRef(0);
   const inFlightActionsRef = useRef(0);
@@ -92,6 +96,12 @@ export default function App() {
 
   const checkpoint = data?.state.checkpoint ?? null;
   const concurrency = data?.state.settings.concurrency ?? 4;
+  const routeProfiles = data?.state.routeProfiles ?? [];
+  const activeRouteProfileId = data?.state.activeRouteProfileId ?? 'route-default';
+  const activeRouteProfileName =
+    routeProfiles.find((rp) => rp.id === activeRouteProfileId)?.name ??
+    routeProfiles[0]?.name ??
+    'Default';
 
   const groups = useMemo(() => {
     const map = new Map<string, string>();
@@ -128,6 +138,8 @@ export default function App() {
         onSelectTab={setActiveTab}
         checkpoint={checkpoint}
         concurrency={concurrency}
+        activeRouteProfileName={activeRouteProfileName}
+        onOpenRouteProfile={() => setRouteModalOpen(true)}
         onPrimaryAction={handlePrimaryTopAction}
         onAbortAction={() => void runAction(() => api.abortRunner())}
         busy={busy}
@@ -246,7 +258,9 @@ export default function App() {
                 settings={data.state.settings}
                 ruleAudit={data.ruleAudit}
                 logs={data.state.logs}
+                activeRouteProfileName={activeRouteProfileName}
                 busy={busy}
+                onOpenRouteProfile={() => setRouteModalOpen(true)}
                 onSimulateFault={() => void runAction(() => api.simulateFault())}
                 onRemediate={() => void runAction(() => api.remediateFault())}
                 onAllocatePorts={() => void runAction(() => api.allocatePorts(3))}
@@ -260,6 +274,28 @@ export default function App() {
           </Suspense>
         )}
       </main>
+
+      {data && routeModalOpen && (
+        <Suspense fallback={null}>
+          <RouteProfileModal
+            open={routeModalOpen}
+            routeProfiles={routeProfiles}
+            activeRouteProfileId={activeRouteProfileId}
+            serverProfiles={data.state.profiles}
+            busy={busy}
+            onClose={() => setRouteModalOpen(false)}
+            onSave={async (id, payload) => {
+              await runAction(() => api.saveRouteProfile(id, payload));
+            }}
+            onActivateProfile={async (id) => {
+              await runAction(() => api.activateRouteProfile(id));
+            }}
+            onDeleteProfile={async (id) => {
+              await runAction(() => api.deleteRouteProfile(id));
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

@@ -166,10 +166,10 @@ export function AddressesMatrixView({
   const serverConcurrency = checkpoint?.status === 'running' || checkpoint?.status === 'paused'
     ? (checkpoint.concurrency ?? settings.concurrency ?? 4)
     : (settings.concurrency ?? 4);
-  const [threadsDraft, setThreadsDraft] = useState<number>(serverConcurrency);
+  const [threadsDraft, setThreadsDraft] = useState<string>(String(serverConcurrency));
 
   useEffect(() => {
-    setThreadsDraft(serverConcurrency);
+    setThreadsDraft(String(serverConcurrency));
   }, [serverConcurrency]);
 
   const [newName, setNewName] = useState('');
@@ -197,6 +197,26 @@ export function AddressesMatrixView({
   const sources = useMemo(() => {
     return Array.from(new Set(profiles.map((p) => p.sourceName).filter(Boolean))).sort();
   }, [profiles]);
+
+  useEffect(() => {
+    setFilters((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      if (prev.groupId !== 'all' && !groups.some(([id]) => id === prev.groupId)) {
+        next.groupId = 'all';
+        changed = true;
+      }
+      if (prev.sourceName !== 'all' && !sources.includes(prev.sourceName)) {
+        next.sourceName = 'all';
+        changed = true;
+      }
+      if (prev.country !== 'all' && !countries.includes(prev.country.toUpperCase())) {
+        next.country = 'all';
+        changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [groups, sources, countries]);
 
   const toggleSort = (field: SortField, defaultDir: SortDirection = 'asc') => {
     if (sortField === field) {
@@ -252,8 +272,9 @@ export function AddressesMatrixView({
   );
 
   const applyThreads = (nextVal: number) => {
-    const clamped = Math.max(1, Math.min(32, Math.round(nextVal)));
-    setThreadsDraft(clamped);
+    const safe = Number.isFinite(nextVal) ? nextVal : serverConcurrency;
+    const clamped = Math.max(1, Math.min(32, Math.round(safe)));
+    setThreadsDraft(String(clamped));
     onSetConcurrency(clamped);
   };
 
@@ -298,6 +319,7 @@ export function AddressesMatrixView({
 
   const hasActiveFilters =
     filters.search !== '' ||
+    filters.protocol !== 'all' ||
     filters.groupId !== 'all' ||
     filters.country !== 'all' ||
     filters.sourceName !== 'all' ||
@@ -435,8 +457,8 @@ export function AddressesMatrixView({
               <button
                 type="button"
                 aria-label="Уменьшить число потоков"
-                onClick={() => applyThreads(threadsDraft - 1)}
-                disabled={busy || threadsDraft <= 1}
+                onClick={() => applyThreads((Number(threadsDraft) || serverConcurrency) - 1)}
+                disabled={busy || (Number(threadsDraft) || serverConcurrency) <= 1}
                 className="px-2 py-1 text-slate-700 hover:bg-slate-100 disabled:opacity-40 border-r border-slate-200"
               >
                 −
@@ -447,23 +469,31 @@ export function AddressesMatrixView({
                 min={1}
                 max={32}
                 value={threadsDraft}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  if (Number.isFinite(val)) setThreadsDraft(val);
-                }}
+                onChange={(e) => setThreadsDraft(e.target.value)}
                 onBlur={() => {
-                  if (threadsDraft !== serverConcurrency) applyThreads(threadsDraft);
+                  const parsed = Number(threadsDraft);
+                  if (!threadsDraft.trim() || !Number.isFinite(parsed)) {
+                    setThreadsDraft(String(serverConcurrency));
+                    return;
+                  }
+                  const clamped = Math.max(1, Math.min(32, Math.round(parsed)));
+                  if (clamped !== serverConcurrency || String(clamped) !== threadsDraft) {
+                    applyThreads(clamped);
+                  }
                 }}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') applyThreads(threadsDraft);
+                  if (e.key === 'Enter') {
+                    const parsed = Number(threadsDraft);
+                    applyThreads(Number.isFinite(parsed) && threadsDraft.trim() ? parsed : serverConcurrency);
+                  }
                 }}
                 className="w-12 py-1 text-center font-mono tabular-nums font-semibold text-slate-900 focus:outline-none"
               />
               <button
                 type="button"
                 aria-label="Увеличить число потоков"
-                onClick={() => applyThreads(threadsDraft + 1)}
-                disabled={busy || threadsDraft >= 32}
+                onClick={() => applyThreads((Number(threadsDraft) || serverConcurrency) + 1)}
+                disabled={busy || (Number(threadsDraft) || serverConcurrency) >= 32}
                 className="px-2 py-1 text-slate-700 hover:bg-slate-100 disabled:opacity-40 border-l border-slate-200"
               >
                 +
@@ -755,6 +785,27 @@ export function AddressesMatrixView({
                   {label}
                 </option>
               ))}
+            </select>
+
+            <select
+              id="filter-protocol"
+              aria-label="Фильтр по протоколу"
+              value={filters.protocol}
+              onChange={(e) =>
+                setFilters((prev) => ({
+                  ...prev,
+                  protocol: e.target.value as ProtocolType | 'all',
+                }))
+              }
+              className="w-28 shrink-0 px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-900"
+            >
+              <option value="all">Протокол</option>
+              <option value="vless">VLESS</option>
+              <option value="trojan">Trojan</option>
+              <option value="hysteria2">Hysteria2</option>
+              <option value="vmess">VMess</option>
+              <option value="shadowsocks">SS</option>
+              <option value="tuic">TUIC</option>
             </select>
 
             <select

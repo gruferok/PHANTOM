@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, ShieldAlert, Wrench } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Route, ShieldAlert, Wrench } from 'lucide-react';
 import type { RuleAuditReport } from '../engine/rulesAndPorts';
 import type {
   DiagnosticLogEntry,
@@ -13,7 +13,9 @@ interface RulesPortsViewProps {
   settings: EngineSettings;
   ruleAudit: RuleAuditReport;
   logs: DiagnosticLogEntry[];
+  activeRouteProfileName: string;
   busy: boolean;
+  onOpenRouteProfile: () => void;
   onSimulateFault: () => void;
   onRemediate: () => void;
   onAllocatePorts: () => void;
@@ -26,7 +28,9 @@ export function RulesPortsView({
   settings,
   ruleAudit,
   logs,
+  activeRouteProfileName,
   busy,
+  onOpenRouteProfile,
   onSimulateFault,
   onRemediate,
   onAllocatePorts,
@@ -58,6 +62,14 @@ export function RulesPortsView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenRouteProfile}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-800 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0"
+            >
+              <Route className="w-3.5 h-3.5 text-blue-700" aria-hidden="true" />
+              <span>Правила профиля «{activeRouteProfileName}»</span>
+            </button>
             <button
               type="button"
               onClick={onSimulateFault}

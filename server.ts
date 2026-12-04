@@ -36,6 +36,8 @@ import type {
   PoolSource,
   ProfileAddress,
   ProtocolType,
+  RouteProfile,
+  RouteProfileRule,
   ScheduleJob,
   TestRunMode,
 } from './src/engine/types';
@@ -89,9 +91,21 @@ function normalizeLoadedState(parsed: PersistedState): PersistedState {
     concurrency: clampConcurrency(parsed.settings?.concurrency),
     referenceProfileId,
   };
+  const defaultSeedProfiles = createInitialSeedState().routeProfiles ?? [];
+  const routeProfiles =
+    Array.isArray(parsed.routeProfiles) && parsed.routeProfiles.length > 0
+      ? parsed.routeProfiles
+      : defaultSeedProfiles;
+  const activeRouteProfileId =
+    parsed.activeRouteProfileId &&
+    routeProfiles.some((rp) => rp.id === parsed.activeRouteProfileId)
+      ? parsed.activeRouteProfileId
+      : routeProfiles.find((rp) => rp.active)?.id ?? routeProfiles[0]?.id ?? 'route-default';
   return {
     ...parsed,
     profiles,
+    routeProfiles,
+    activeRouteProfileId,
     settings,
   };
 }
@@ -1034,6 +1048,122 @@ async function createApp() {
     res.json(buildApiPayload());
   });
 
+  const VALID_RULE_ACTIONS = new Set(['route', 'hijack-dns', 'sniff', 'reject']);
+
+  function sanitizeRouteRule(raw: unknown, idx: number): RouteProfileRule {
+    const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+    const action = VALID_RULE_ACTIONS.has(String(obj.action))
+      ? (String(obj.action) as RouteProfileRule['action'])
+      : 'route';
+    const strArr = (v: unknown): string[] | undefined =>
+      Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : undefined;
+    const rule: RouteProfileRule = {
+      id: typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : `rp-${Date.now()}-${idx}`,
+      name: typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : `rule-${idx + 1}`,
+      action,
+      outbound: typeof obj.outbound === 'string' && obj.outbound.trim() ? obj.outbound.trim() : 'proxy',
+    };
+    if (obj.ip_version === '4' || obj.ip_version === '6') rule.ip_version = obj.ip_version;
+    if (obj.network !== undefined) rule.network = strArr(obj.network) ?? [];
+    if (obj.protocol !== undefined) rule.protocol = strArr(obj.protocol) ?? [];
+    if (obj.inbound !== undefined) rule.inbound = strArr(obj.inbound) ?? [];
+    if (obj.domain !== undefined) rule.domain = strArr(obj.domain) ?? [];
+    if (obj.domain_suffix !== undefined) rule.domain_suffix = strArr(obj.domain_suffix) ?? [];
+    if (obj.domain_keyword !== undefined) rule.domain_keyword = strArr(obj.domain_keyword) ?? [];
+    if (obj.domain_regex !== undefined) rule.domain_regex = strArr(obj.domain_regex) ?? [];
+    if (obj.rule_set !== undefined) rule.rule_set = strArr(obj.rule_set) ?? [];
+    if (obj.ip_cidr !== undefined) rule.ip_cidr = strArr(obj.ip_cidr) ?? [];
+    if (typeof obj.ip_is_private === 'boolean') rule.ip_is_private = obj.ip_is_private;
+    if (Array.isArray(obj.port)) {
+      rule.port = obj.port.map(Number).filter((n) => Number.isInteger(n) && n >= 1 && n <= 65535);
+    }
+    if (obj.process_name !== undefined) rule.process_name = strArr(obj.process_name) ?? [];
+    return rule;
+  }
+
+  app.put('/api/route-profiles/:id', (req, res) => {
+    const id = req.params.id;
+    const body = (req.body ?? {}) as Partial<RouteProfile>;
+    const name = String(body.name ?? '').trim();
+    if (!name) {
+      res.status(400).json({ error: 'Укажите название профиля маршрутизации.' });
+      return;
+    }
+    const finalOutbound = String(body.finalOutbound ?? 'proxy').trim() || 'proxy';
+    const rules = Array.isArray(body.rules)
+      ? body.rules.map((r, idx) => sanitizeRouteRule(r, idx))
+      : [];
+    const now = new Date().toISOString();
+    const existingList = state.routeProfiles ?? [];
+    const exists = existingList.some((rp) => rp.id === id);
+
+    const updatedProfile: RouteProfile = {
+      id,
+      name,
+      finalOutbound,
+      active: body.active ?? true,
+      rules,
+      updatedAt: now,
+    };
+
+    state.routeProfiles = exists
+      ? existingList.map((rp) => (rp.id === id ? updatedProfile : rp))
+      : [...existingList, updatedProfile];
+
+    if (updatedProfile.active) {
+      state.activeRouteProfileId = id;
+      state.routeProfiles = state.routeProfiles.map((rp) => ({
+        ...rp,
+        active: rp.id === id,
+      }));
+    }
+
+    appendLog(
+      state,
+      'info',
+      'rules',
+      `Обновлены правила профиля маршрутизации «${name}» (правил: ${rules.length}, outbound по умолчанию: ${finalOutbound}).`,
+    );
+    saveStateToDisk(state);
+    res.json(buildApiPayload());
+  });
+
+  app.post('/api/route-profiles/:id/activate', (req, res) => {
+    const id = req.params.id;
+    const list = state.routeProfiles ?? [];
+    const target = list.find((rp) => rp.id === id);
+    if (!target) {
+      res.status(404).json({ error: 'Профиль маршрутизации не найден.' });
+      return;
+    }
+    state.activeRouteProfileId = id;
+    state.routeProfiles = list.map((rp) => ({ ...rp, active: rp.id === id }));
+    appendLog(state, 'info', 'rules', `Активирован профиль маршрутизации «${target.name}».`);
+    saveStateToDisk(state);
+    res.json(buildApiPayload());
+  });
+
+  app.delete('/api/route-profiles/:id', (req, res) => {
+    const id = req.params.id;
+    const list = state.routeProfiles ?? [];
+    if (list.length <= 1) {
+      res.status(400).json({ error: 'Нельзя удалить единственный профиль маршрутизации.' });
+      return;
+    }
+    const nextList = list.filter((rp) => rp.id !== id);
+    if (nextList.length === list.length) {
+      res.status(404).json({ error: 'Профиль маршрутизации не найден.' });
+      return;
+    }
+    const nextActiveId =
+      state.activeRouteProfileId === id ? nextList[0].id : (state.activeRouteProfileId ?? nextList[0].id);
+    state.activeRouteProfileId = nextActiveId;
+    state.routeProfiles = nextList.map((rp) => ({ ...rp, active: rp.id === nextActiveId }));
+    appendLog(state, 'warn', 'rules', `Удалён профиль маршрутизации (${id}); активен «${nextList.find((r) => r.id === nextActiveId)?.name ?? nextActiveId}».`);
+    saveStateToDisk(state);
+    res.json(buildApiPayload());
+  });
+
   app.post('/api/state/reset-seed', (_req, res) => {
     if (runnerTimer) {
       clearTimeout(runnerTimer);
@@ -1043,6 +1173,10 @@ async function createApp() {
     state = createInitialSeedState();
     saveStateToDisk(state);
     res.json(buildApiPayload());
+  });
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found' });
   });
 
   // Background scheduler heartbeat every 5s
