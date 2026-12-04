@@ -35,6 +35,7 @@ export interface ProfileAddress {
   sourceName: string;
   originType?: OriginType;
   originDetail?: string;
+  rawUri?: string;
   latencyMs: number | null;
   downloadMbps: number | null;
   uploadMbps: number | null;
@@ -193,6 +194,11 @@ export interface EngineSettings {
   probeStepDelayMs: number;
   concurrency?: number;
   referenceProfileId?: string | null;
+  thresholds?: {
+    maxLatencyMs: number;
+    minDownloadMbps: number;
+    minUploadMbps: number;
+  };
 }
 
 export interface DiagnosticLogEntry {

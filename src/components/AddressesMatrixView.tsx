@@ -5,15 +5,19 @@ import {
   ArrowUp,
   ArrowUpDown,
   Check,
+  Copy,
+  Download,
   Minus,
   Pause,
   Play,
   Plus,
   RotateCcw,
   Search,
+  SlidersHorizontal,
   Square,
   Star,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -23,7 +27,8 @@ import {
   formatProfileOrigin,
   filterAndSortProfiles,
 } from '../engine/markersFilterSort';
-import { computeCheckpointProgress } from '../engine/pipelineRunner';
+import { computeCheckpointProgress, DEFAULT_THRESHOLDS } from '../engine/pipelineRunner';
+import { exportProfilesToJson, exportProfilesToShareLinks } from '../engine/shareLinks';
 import type {
   AddressFilterCriteria,
   CriterionKey,
@@ -62,6 +67,28 @@ interface AddressesMatrixViewProps {
     groupName?: string;
     sourceName?: string;
     originType?: OriginType;
+  }) => Promise<void>;
+  onImportProfiles: (payload: {
+    rawText: string;
+    groupId?: string;
+    groupName?: string;
+    sourceName?: string;
+  }) => Promise<{
+    addedCount: number;
+    skippedDuplicates: number;
+    invalidCount: number;
+    invalidLines: Array<{ lineNumber: number; line: string; reason: string }>;
+  } | null>;
+  onBatchProfiles: (payload: {
+    ids: string[];
+    action: 'delete' | 'move_group';
+    groupId?: string;
+    groupName?: string;
+  }) => Promise<void>;
+  onUpdateThresholds: (thresholds: {
+    maxLatencyMs: number;
+    minDownloadMbps: number;
+    minUploadMbps: number;
   }) => Promise<void>;
   onDeleteProfile: (id: string) => void;
 }
@@ -156,12 +183,24 @@ export function AddressesMatrixView({
   onSelectReferenceProfile,
   onResetMarkers,
   onAddProfile,
+  onImportProfiles,
+  onBatchProfiles,
+  onUpdateThresholds,
   onDeleteProfile,
 }: AddressesMatrixViewProps) {
   const [filters, setFilters] = useState<AddressFilterCriteria>(DEFAULT_FILTER_CRITERIA);
   const [sortField, setSortField] = useState<SortField>('compliance');
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
   const [showAddForm, setShowAddForm] = useState(false);
+  const [showImportExport, setShowImportExport] = useState(false);
+  const [showThresholds, setShowThresholds] = useState(false);
+
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
+  const [batchMoveGroupId, setBatchMoveGroupId] = useState('grp-pool');
+
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<number>(100);
 
   const serverConcurrency = checkpoint?.status === 'running' || checkpoint?.status === 'paused'
     ? (checkpoint.concurrency ?? settings.concurrency ?? 4)
@@ -171,6 +210,24 @@ export function AddressesMatrixView({
   useEffect(() => {
     setThreadsDraft(String(serverConcurrency));
   }, [serverConcurrency]);
+
+  const activeThresholds = settings.thresholds ?? DEFAULT_THRESHOLDS;
+  const [threshLatency, setThreshLatency] = useState(String(activeThresholds.maxLatencyMs));
+  const [threshDl, setThreshDl] = useState(String(activeThresholds.minDownloadMbps));
+  const [threshUl, setThreshUl] = useState(String(activeThresholds.minUploadMbps));
+  const [threshSavedNotice, setThreshSavedNotice] = useState(false);
+
+  useEffect(() => {
+    setThreshLatency(String(activeThresholds.maxLatencyMs));
+    setThreshDl(String(activeThresholds.minDownloadMbps));
+    setThreshUl(String(activeThresholds.minUploadMbps));
+  }, [activeThresholds.maxLatencyMs, activeThresholds.minDownloadMbps, activeThresholds.minUploadMbps]);
+
+  const [importRawText, setImportRawText] = useState('');
+  const [importGroupId, setImportGroupId] = useState('grp-import');
+  const [importSourceName, setImportSourceName] = useState('Пакетный импорт');
+  const [importResultMsg, setImportResultMsg] = useState<string | null>(null);
+  const [copyNotice, setCopyNotice] = useState<string | null>(null);
 
   const [newName, setNewName] = useState('');
   const [newHost, setNewHost] = useState('');
@@ -197,6 +254,18 @@ export function AddressesMatrixView({
   const sources = useMemo(() => {
     return Array.from(new Set(profiles.map((p) => p.sourceName).filter(Boolean))).sort();
   }, [profiles]);
+
+  useEffect(() => {
+    const validIds = new Set(profiles.map((p) => p.id));
+    setSelectedIds((prev) => {
+      const next = prev.filter((id) => validIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [profiles]);
+
+  useEffect(() => {
+    setConfirmBatchDelete(false);
+  }, [selectedIds]);
 
   useEffect(() => {
     setFilters((prev) => {
@@ -312,6 +381,114 @@ export function AddressesMatrixView({
   };
 
   const filteredIds = useMemo(() => visibleProfiles.map((p) => p.id), [visibleProfiles]);
+
+  const totalPages = pageSize > 0 ? Math.max(1, Math.ceil(visibleProfiles.length / pageSize)) : 1;
+  useEffect(() => {
+    if (page > totalPages) setPage(totalPages);
+  }, [page, totalPages]);
+
+  const pagedProfiles = useMemo(() => {
+    if (pageSize <= 0) return visibleProfiles;
+    const start = (page - 1) * pageSize;
+    return visibleProfiles.slice(start, start + pageSize);
+  }, [visibleProfiles, page, pageSize]);
+
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const selectedProfiles = useMemo(
+    () => profiles.filter((p) => selectedSet.has(p.id)),
+    [profiles, selectedSet],
+  );
+  const allVisibleSelected =
+    visibleProfiles.length > 0 && visibleProfiles.every((p) => selectedSet.has(p.id));
+  const someVisibleSelected =
+    !allVisibleSelected && visibleProfiles.some((p) => selectedSet.has(p.id));
+
+  const toggleSelectAllVisible = () => {
+    if (allVisibleSelected) {
+      const visibleSet = new Set(filteredIds);
+      setSelectedIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+    } else {
+      const merged = new Set([...selectedIds, ...filteredIds]);
+      setSelectedIds(Array.from(merged));
+    }
+  };
+
+  const toggleSelectRow = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  };
+
+  const exportTargets = selectedProfiles.length > 0 ? selectedProfiles : visibleProfiles;
+
+  const handleCopyExport = async (mode: 'links' | 'json') => {
+    const content =
+      mode === 'links'
+        ? exportProfilesToShareLinks(exportTargets)
+        : exportProfilesToJson(exportTargets);
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopyNotice(
+        mode === 'links'
+          ? `Скопировано ссылок: ${exportTargets.length}`
+          : `Скопирован JSON (${exportTargets.length} серв.)`,
+      );
+      setTimeout(() => setCopyNotice(null), 2500);
+    } catch {
+      setCopyNotice('Не удалось получить доступ к буферу обмена');
+    }
+  };
+
+  const handleDownloadExport = (mode: 'links' | 'json') => {
+    const content =
+      mode === 'links'
+        ? exportProfilesToShareLinks(exportTargets)
+        : exportProfilesToJson(exportTargets);
+    const blob = new Blob([content], {
+      type: mode === 'links' ? 'text/plain;charset=utf-8' : 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = mode === 'links' ? 'phantom-servers.txt' : 'phantom-outbounds.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setImportResultMsg(null);
+    const groupLabel =
+      groups.find(([id]) => id === importGroupId)?.[1] ??
+      (importGroupId === 'grp-import' ? 'Импортированные' : 'Локальные / Ручные');
+    const summary = await onImportProfiles({
+      rawText: importRawText,
+      groupId: importGroupId,
+      groupName: groupLabel,
+      sourceName: importSourceName.trim() || 'Пакетный импорт',
+    });
+    if (summary) {
+      setImportResultMsg(
+        `Добавлено: ${summary.addedCount} · дубликатов: ${summary.skippedDuplicates} · ошибок: ${summary.invalidCount}`,
+      );
+      if (summary.addedCount > 0) {
+        setImportRawText('');
+      }
+    }
+  };
+
+  const handleApplyThresholds = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const maxLatencyMs = Math.max(20, Math.min(5000, Math.round(Number(threshLatency) || 250)));
+    const minDownloadMbps = Math.max(0, Math.min(10000, Number(threshDl) || 0));
+    const minUploadMbps = Math.max(0, Math.min(10000, Number(threshUl) || 0));
+    await onUpdateThresholds({ maxLatencyMs, minDownloadMbps, minUploadMbps });
+    setThreshSavedNotice(true);
+    setTimeout(() => setThreshSavedNotice(false), 2000);
+  };
+
   const activeWorkerSet = useMemo(
     () => new Set(isRunning ? checkpoint?.activeWorkerIds ?? [] : []),
     [isRunning, checkpoint?.activeWorkerIds],
@@ -437,11 +614,50 @@ export function AddressesMatrixView({
 
             <button
               type="button"
-              onClick={() => setShowAddForm((v) => !v)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 whitespace-nowrap"
+              onClick={() => {
+                setShowAddForm((v) => !v);
+                setShowImportExport(false);
+              }}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border rounded-lg whitespace-nowrap ${
+                showAddForm
+                  ? 'bg-blue-50 border-blue-300 text-blue-800'
+                  : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+              }`}
             >
               <Plus className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Адрес</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowImportExport((v) => !v);
+                setShowAddForm(false);
+              }}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border rounded-lg whitespace-nowrap ${
+                showImportExport
+                  ? 'bg-blue-50 border-blue-300 text-blue-800'
+                  : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Импорт / Экспорт</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowThresholds((v) => !v)}
+              title="Настроить пороги Ping / DL / UL для критериев БД"
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border rounded-lg whitespace-nowrap ${
+                showThresholds
+                  ? 'bg-blue-50 border-blue-300 text-blue-800'
+                  : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="font-mono tabular-nums">
+                ≤{activeThresholds.maxLatencyMs}мс
+              </span>
             </button>
           </div>
         </div>
@@ -750,6 +966,187 @@ export function AddressesMatrixView({
             )}
           </form>
         )}
+
+        {/* Thresholds Configuration Strip */}
+        {showThresholds && (
+          <form
+            onSubmit={handleApplyThresholds}
+            className="mt-3 pt-3 border-t border-slate-200 flex flex-wrap items-end gap-3 text-xs"
+            data-testid="thresholds-panel"
+          >
+            <div>
+              <label htmlFor="thresh-lat" className="block text-[11px] font-medium text-slate-700 mb-1">
+                Макс. Ping (мс)
+              </label>
+              <input
+                id="thresh-lat"
+                type="number"
+                min={20}
+                max={5000}
+                value={threshLatency}
+                onChange={(e) => setThreshLatency(e.target.value)}
+                className="w-24 px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-300 rounded-lg bg-white text-slate-900"
+              />
+            </div>
+            <div>
+              <label htmlFor="thresh-dl" className="block text-[11px] font-medium text-slate-700 mb-1">
+                Мин. DL (Мбит/с)
+              </label>
+              <input
+                id="thresh-dl"
+                type="number"
+                min={0}
+                step="0.5"
+                value={threshDl}
+                onChange={(e) => setThreshDl(e.target.value)}
+                className="w-24 px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-300 rounded-lg bg-white text-slate-900"
+              />
+            </div>
+            <div>
+              <label htmlFor="thresh-ul" className="block text-[11px] font-medium text-slate-700 mb-1">
+                Мин. UL (Мбит/с)
+              </label>
+              <input
+                id="thresh-ul"
+                type="number"
+                min={0}
+                step="0.5"
+                value={threshUl}
+                onChange={(e) => setThreshUl(e.target.value)}
+                className="w-24 px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-300 rounded-lg bg-white text-slate-900"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={busy}
+              className="px-3 py-1.5 text-xs font-medium bg-blue-700 text-white rounded-lg hover:bg-blue-800 disabled:opacity-45"
+            >
+              Применить пороги
+            </button>
+            {threshSavedNotice && (
+              <span className="text-xs font-medium text-emerald-700">
+                Сохранено для новых прогонов
+              </span>
+            )}
+          </form>
+        )}
+
+        {/* Batch Import & Export Panel */}
+        {showImportExport && (
+          <div
+            className="mt-3 pt-3 border-t border-slate-200 grid grid-cols-1 lg:grid-cols-12 gap-4 text-xs"
+            data-testid="import-export-panel"
+          >
+            <form onSubmit={handleImportSubmit} className="lg:col-span-8 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor="batch-import-textarea" className="font-semibold text-slate-800">
+                  Пакетный импорт (vless://, trojan://, hy2://, vmess://, ss://, tuic:// или Base64)
+                </label>
+                {importResultMsg && (
+                  <span className="text-[11px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                    {importResultMsg}
+                  </span>
+                )}
+              </div>
+              <textarea
+                id="batch-import-textarea"
+                rows={3}
+                value={importRawText}
+                onChange={(e) => setImportRawText(e.target.value)}
+                placeholder="Вставьте ссылки по одной на строку или Base64-подписку..."
+                className="w-full px-2.5 py-2 text-xs font-mono border border-slate-300 rounded-lg bg-white text-slate-900"
+              />
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="Целевая группа импорта"
+                  value={importGroupId}
+                  onChange={(e) => setImportGroupId(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-900"
+                >
+                  {!groups.some(([id]) => id === 'grp-import') && (
+                    <option value="grp-import">Импортированные</option>
+                  )}
+                  {groups.map(([id, label]) => (
+                    <option key={id} value={id}>
+                      {label}
+                    </option>
+                  ))}
+                  {!groups.some(([id]) => id === 'grp-manual') && (
+                    <option value="grp-manual">Локальные / Ручные</option>
+                  )}
+                </select>
+                <input
+                  type="text"
+                  aria-label="Название источника импорта"
+                  value={importSourceName}
+                  onChange={(e) => setImportSourceName(e.target.value)}
+                  placeholder="Источник (например, Telegram Feed)"
+                  className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-900 min-w-[190px]"
+                />
+                <button
+                  type="submit"
+                  disabled={busy || !importRawText.trim()}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-blue-700 text-white rounded-lg hover:bg-blue-800 disabled:opacity-45"
+                >
+                  <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Импортировать</span>
+                </button>
+              </div>
+            </form>
+
+            <div className="lg:col-span-4 bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2.5 flex flex-col justify-between">
+              <div>
+                <div className="font-semibold text-slate-800">
+                  Экспорт ({selectedProfiles.length > 0 ? `выбрано ${selectedProfiles.length}` : `отфильтровано ${visibleProfiles.length}`})
+                </div>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Выгружает выбранные строки или всю текущую выборку фильтров.
+                </p>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  disabled={exportTargets.length === 0}
+                  onClick={() => void handleCopyExport('links')}
+                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-800 rounded-lg hover:bg-slate-100 disabled:opacity-45"
+                >
+                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Коп. ссылки</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exportTargets.length === 0}
+                  onClick={() => handleDownloadExport('links')}
+                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-800 rounded-lg hover:bg-slate-100 disabled:opacity-45"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Файл .txt</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exportTargets.length === 0}
+                  onClick={() => void handleCopyExport('json')}
+                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-800 rounded-lg hover:bg-slate-100 disabled:opacity-45"
+                >
+                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Коп. JSON</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exportTargets.length === 0}
+                  onClick={() => handleDownloadExport('json')}
+                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-800 rounded-lg hover:bg-slate-100 disabled:opacity-45"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Файл .json</span>
+                </button>
+              </div>
+              {copyNotice && (
+                <div className="text-[11px] font-medium text-emerald-700">{copyNotice}</div>
+              )}
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Unified Docked Filters + High-Density Table (Zero Gap!) */}
@@ -986,6 +1383,132 @@ export function AddressesMatrixView({
           </div>
         </div>
 
+        {/* Multi-Select Batch Action Strip (docked inside card, zero gap) */}
+        {selectedIds.length > 0 && (
+          <div
+            className="px-3 py-2 bg-blue-50/90 border-b border-blue-200 flex flex-wrap items-center justify-between gap-2 text-xs"
+            data-testid="batch-selection-bar"
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-semibold text-blue-900 mr-1">
+                Выбрано: <span className="font-mono tabular-nums">{selectedIds.length}</span>
+              </span>
+              <button
+                type="button"
+                disabled={busy || isActiveRun}
+                onClick={() => onStartRun('pipeline', selectedIds)}
+                className="px-2.5 py-1 text-[11px] font-medium bg-blue-700 text-white rounded-md hover:bg-blue-800 disabled:opacity-45"
+              >
+                Тест ({selectedIds.length})
+              </button>
+              <button
+                type="button"
+                disabled={busy || isActiveRun}
+                onClick={() => onStartRun('ping', selectedIds)}
+                className="px-2 py-1 text-[11px] font-medium bg-white border border-slate-300 text-slate-800 rounded-md hover:bg-slate-50 disabled:opacity-45"
+              >
+                Ping
+              </button>
+              <button
+                type="button"
+                disabled={busy || isActiveRun}
+                onClick={() => onStartRun('speed', selectedIds)}
+                className="px-2 py-1 text-[11px] font-medium bg-white border border-slate-300 text-slate-800 rounded-md hover:bg-slate-50 disabled:opacity-45"
+              >
+                Скорость
+              </button>
+              <button
+                type="button"
+                disabled={busy || isActiveRun}
+                onClick={() => onResetMarkers(selectedIds)}
+                className="px-2 py-1 text-[11px] font-medium bg-white border border-slate-300 text-slate-700 rounded-md hover:bg-slate-50 disabled:opacity-45"
+              >
+                Сброс маркеров
+              </button>
+
+              <div className="inline-flex items-center gap-1 pl-1.5 ml-0.5 border-l border-blue-200">
+                <select
+                  aria-label="Группа для переноса выбранных адресов"
+                  value={batchMoveGroupId}
+                  onChange={(e) => setBatchMoveGroupId(e.target.value)}
+                  className="px-2 py-1 text-[11px] border border-slate-300 rounded-md bg-white text-slate-800"
+                >
+                  {groups.map(([id, label]) => (
+                    <option key={id} value={id}>
+                      {label}
+                    </option>
+                  ))}
+                  {!groups.some(([id]) => id === 'grp-import') && (
+                    <option value="grp-import">Импортированные</option>
+                  )}
+                  {!groups.some(([id]) => id === 'grp-manual') && (
+                    <option value="grp-manual">Локальные / Ручные</option>
+                  )}
+                </select>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    const label = groups.find(([id]) => id === batchMoveGroupId)?.[1];
+                    void onBatchProfiles({
+                      ids: selectedIds,
+                      action: 'move_group',
+                      groupId: batchMoveGroupId,
+                      groupName: label,
+                    });
+                  }}
+                  className="px-2 py-1 text-[11px] font-medium bg-white border border-slate-300 text-slate-800 rounded-md hover:bg-slate-50 disabled:opacity-45"
+                >
+                  В группу
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {confirmBatchDelete ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={async () => {
+                      await onBatchProfiles({ ids: selectedIds, action: 'delete' });
+                      setSelectedIds([]);
+                      setConfirmBatchDelete(false);
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-medium bg-red-600 text-white rounded-md hover:bg-red-700 disabled:opacity-45"
+                  >
+                    Подтвердить удаление ({selectedIds.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmBatchDelete(false)}
+                    className="px-2 py-1 text-[11px] font-medium bg-white border border-slate-300 text-slate-700 rounded-md hover:bg-slate-100"
+                  >
+                    Отмена
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setConfirmBatchDelete(true)}
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-white border border-red-300 text-red-700 rounded-md hover:bg-red-50 disabled:opacity-45"
+                >
+                  <Trash2 className="w-3 h-3" aria-hidden="true" />
+                  <span>Удалить ({selectedIds.length})</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedIds([])}
+                className="px-2 py-1 text-[11px] text-slate-600 hover:text-slate-900 underline underline-offset-2"
+              >
+                Снять выбор
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Table Immediately Attached Below Filter Header */}
         {visibleProfiles.length === 0 ? (
           <div className="p-10 text-center space-y-2.5">
@@ -1008,6 +1531,18 @@ export function AddressesMatrixView({
             <table className="w-full text-left border-collapse" data-testid="addresses-table">
               <thead className="sticky top-0 z-10 bg-slate-50 shadow-[0_1px_0_0_rgb(226,232,240)]">
                 <tr className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                  <th className="py-2 pl-3 pr-1 w-8">
+                    <input
+                      type="checkbox"
+                      aria-label="Выбрать все отфильтрованные адреса"
+                      checked={allVisibleSelected}
+                      ref={(el) => {
+                        if (el) el.indeterminate = someVisibleSelected;
+                      }}
+                      onChange={toggleSelectAllVisible}
+                      className="rounded border-slate-300"
+                    />
+                  </th>
                   <th className="py-2 px-2">
                     <button type="button" onClick={() => toggleSort('protocol', 'asc')} className="hover:text-slate-900">
                       Тип{renderSortIcon('protocol')}
@@ -1057,12 +1592,13 @@ export function AddressesMatrixView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
-                {visibleProfiles.map((p) => {
+                {pagedProfiles.map((p) => {
                   const passedCount = countPassedCriteria(p);
                   const score = computeComplianceScore(p);
                   const origin = formatProfileOrigin(p);
                   const isRef = activeReferenceId === p.id;
                   const isActiveWorker = activeWorkerSet.has(p.id);
+                  const isSelected = selectedSet.has(p.id);
 
                   return (
                     <tr
@@ -1070,11 +1606,22 @@ export function AddressesMatrixView({
                       className={`transition-colors ${
                         isActiveWorker
                           ? 'bg-blue-50/70'
-                          : isRef
-                            ? 'bg-amber-50/40 hover:bg-amber-50/70'
-                            : 'hover:bg-slate-50/80'
+                          : isSelected
+                            ? 'bg-blue-50/40 hover:bg-blue-50/60'
+                            : isRef
+                              ? 'bg-amber-50/40 hover:bg-amber-50/70'
+                              : 'hover:bg-slate-50/80'
                       }`}
                     >
+                      <td className="py-2 pl-3 pr-1">
+                        <input
+                          type="checkbox"
+                          aria-label={`Выбрать ${p.name}`}
+                          checked={isSelected}
+                          onChange={() => toggleSelectRow(p.id)}
+                          className="rounded border-slate-300"
+                        />
+                      </td>
                       <td className="py-2 px-2 font-mono uppercase text-slate-600 whitespace-nowrap">
                         {p.protocol === 'shadowsocks' ? 'SS' : p.protocol === 'hysteria2' ? 'Hy2' : p.protocol}
                       </td>
@@ -1183,6 +1730,53 @@ export function AddressesMatrixView({
                 })}
               </tbody>
             </table>
+          </div>
+        )}
+
+        {/* Compact Pagination Footer for large tables */}
+        {visibleProfiles.length > 50 && (
+          <div className="px-3 py-2 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+            <div className="flex items-center gap-2">
+              <span>На странице:</span>
+              <select
+                aria-label="Строк на странице"
+                value={pageSize}
+                onChange={(e) => {
+                  setPageSize(Number(e.target.value));
+                  setPage(1);
+                }}
+                className="px-2 py-1 text-xs border border-slate-300 rounded bg-white text-slate-800"
+              >
+                <option value={50}>50</option>
+                <option value={100}>100</option>
+                <option value={250}>250</option>
+                <option value={0}>Все ({visibleProfiles.length})</option>
+              </select>
+            </div>
+
+            {pageSize > 0 && totalPages > 1 && (
+              <div className="flex items-center gap-2">
+                <span className="font-mono tabular-nums">
+                  Стр. {page} / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="px-2 py-1 text-xs bg-white border border-slate-300 rounded hover:bg-slate-100 disabled:opacity-40"
+                >
+                  Назад
+                </button>
+                <button
+                  type="button"
+                  disabled={page >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="px-2 py-1 text-xs bg-white border border-slate-300 rounded hover:bg-slate-100 disabled:opacity-40"
+                >
+                  Вперёд
+                </button>
+              </div>
+            )}
           </div>
         )}
       </section>

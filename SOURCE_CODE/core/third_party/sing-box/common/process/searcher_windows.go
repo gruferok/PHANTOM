@@ -117,10 +117,11 @@ func (s *windowsSearcher) findPid(network string, source netip.AddrPort) (uint32
 	if err != nil {
 		return 0, err
 	}
-	if ok {
+	if ok && pid != 0 {
 		return pid, nil
 	}
-	// Not in the snapshot: this connection may be younger than it.
+	// PHANTOM: Not in the snapshot, or only a cached PID 0 (TIME_WAIT / :System Idle Process):
+	// re-read once in case a live socket just opened or reused this local port.
 	pid, ok, err = s.lookupLocked(source, is4, true)
 	if err != nil {
 		return 0, err
@@ -161,7 +162,15 @@ func (s *windowsSearcher) lookupLocked(source netip.AddrPort, is4 bool, forceRel
 func indexTCP4(table []winiphlpapi.MibTcpRowOwnerPid) map[netip.AddrPort]uint32 {
 	index := make(map[netip.AddrPort]uint32, len(table))
 	for _, row := range table {
-		index[netip.AddrPortFrom(winiphlpapi.DwordToAddr(row.DwLocalAddr), winiphlpapi.DwordToPort(row.DwLocalPort))] = row.DwOwningPid
+		key := netip.AddrPortFrom(winiphlpapi.DwordToAddr(row.DwLocalAddr), winiphlpapi.DwordToPort(row.DwLocalPort))
+		// PHANTOM: TIME_WAIT / closing rows carry DwOwningPid == 0 (:System Idle Process).
+		// Never let a PID-0 row overwrite a live process owning the same local address:port.
+		if row.DwOwningPid == 0 {
+			if existing, exists := index[key]; exists && existing != 0 {
+				continue
+			}
+		}
+		index[key] = row.DwOwningPid
 	}
 	return index
 }
@@ -169,7 +178,15 @@ func indexTCP4(table []winiphlpapi.MibTcpRowOwnerPid) map[netip.AddrPort]uint32 
 func indexTCP6(table []winiphlpapi.MibTcp6RowOwnerPid) map[netip.AddrPort]uint32 {
 	index := make(map[netip.AddrPort]uint32, len(table))
 	for _, row := range table {
-		index[netip.AddrPortFrom(netip.AddrFrom16(row.UcLocalAddr), winiphlpapi.DwordToPort(row.DwLocalPort))] = row.DwOwningPid
+		key := netip.AddrPortFrom(netip.AddrFrom16(row.UcLocalAddr), winiphlpapi.DwordToPort(row.DwLocalPort))
+		// PHANTOM: TIME_WAIT / closing rows carry DwOwningPid == 0 (:System Idle Process).
+		// Never let a PID-0 row overwrite a live process owning the same local address:port.
+		if row.DwOwningPid == 0 {
+			if existing, exists := index[key]; exists && existing != 0 {
+				continue
+			}
+		}
+		index[key] = row.DwOwningPid
 	}
 	return index
 }

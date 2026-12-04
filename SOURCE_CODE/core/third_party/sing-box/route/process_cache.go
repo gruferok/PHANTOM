@@ -39,7 +39,11 @@ func (r *Router) findProcessInfoCached(ctx context.Context, network string, sour
 		return entry.result, entry.err
 	}
 	result, err := process.FindProcessInfo(r.processSearcher, ctx, network, source, destination)
-	r.processCache.Add(key, processCacheEntry{result: result, err: err})
+	// PHANTOM: Do not pin Windows PID 0 (:System Idle Process / TIME_WAIT) in the
+	// 1-second cache, otherwise a new socket reusing that local port inherits PID 0.
+	if !(C.IsWindows && err == nil && result != nil && result.ProcessID == 0) {
+		r.processCache.Add(key, processCacheEntry{result: result, err: err})
+	}
 	return result, err
 }
 
@@ -60,6 +64,12 @@ func (r *Router) searchProcessInfo(ctx context.Context, metadata *adapter.Inboun
 	}
 	metadata.ProcessInfo = processInfo
 	if processInfo.ProcessPath != "" {
+		// PHANTOM: Windows TIME_WAIT / stray TUN packets resolve to PID 0 (:System Idle Process)
+		// and flood the GUI log at INFO level; keep them at DEBUG only.
+		if processInfo.ProcessID == 0 || processInfo.ProcessPath == ":System Idle Process" {
+			r.logger.DebugContext(ctx, "found process path: ", processInfo.ProcessPath)
+			return
+		}
 		if processInfo.UserName != "" {
 			r.logger.InfoContext(ctx, "found process path: ", processInfo.ProcessPath, ", user: ", processInfo.UserName)
 		} else if processInfo.UserId != -1 {

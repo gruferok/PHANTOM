@@ -1,5 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, FileJson, Plus, Route, Trash2, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  Copy,
+  Download,
+  FileJson,
+  Plus,
+  Route,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type {
   ProfileAddress,
   RouteProfile,
@@ -42,8 +53,7 @@ const ATTRIBUTE_DEFS: Array<{
   { key: 'process_name', label: 'process_name', kind: 'list', placeholder: 'chrome.exe, firefox' },
 ];
 
-function formatRulePreview(rule: RouteProfileRule | null): string {
-  if (!rule) return '{}';
+function ruleToSingBoxObject(rule: RouteProfileRule): Record<string, unknown> {
   const obj: Record<string, unknown> = {};
   if (rule.action && rule.action !== 'route') {
     obj.action = rule.action;
@@ -64,7 +74,25 @@ function formatRulePreview(rule: RouteProfileRule | null): string {
   if (rule.action === 'route') {
     obj.outbound = rule.outbound || 'proxy';
   }
-  return JSON.stringify(obj, null, 2);
+  return obj;
+}
+
+function formatRulePreview(rule: RouteProfileRule | null): string {
+  if (!rule) return '{}';
+  return JSON.stringify(ruleToSingBoxObject(rule), null, 2);
+}
+
+function buildRouteExportJson(finalOutbound: string, rules: RouteProfileRule[]): string {
+  return JSON.stringify(
+    {
+      route: {
+        rules: rules.map((r) => ruleToSingBoxObject(r)),
+        final: finalOutbound || 'proxy',
+      },
+    },
+    null,
+    2,
+  );
 }
 
 function parseListInput(raw: string): string[] {
@@ -119,12 +147,18 @@ export function RouteProfileModal({
   const [importError, setImportError] = useState<string | null>(null);
   const [quickServerId, setQuickServerId] = useState(serverProfiles[0]?.id ?? '');
   const [quickDomain, setQuickDomain] = useState('');
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [pendingDiscardAction, setPendingDiscardAction] = useState<
+    { type: 'close' } | { type: 'activate'; id: string } | { type: 'create' } | null
+  >(null);
 
   const lastSyncedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!open) {
       lastSyncedKeyRef.current = null;
+      setPendingDiscardAction(null);
+      setSavedNotice(null);
       return;
     }
     const syncKey = `${currentProfile.id}`;
@@ -139,6 +173,7 @@ export function RouteProfileModal({
     setRawAttrDrafts({});
     setShowImportJson(false);
     setImportError(null);
+    setPendingDiscardAction(null);
   }, [open, currentProfile]);
 
   useEffect(() => {
@@ -151,14 +186,44 @@ export function RouteProfileModal({
     }
   }, [serverProfiles, quickServerId]);
 
+  const savedSnapshot = useMemo(
+    () =>
+      JSON.stringify({
+        name: currentProfile.name,
+        final: currentProfile.finalOutbound,
+        rules: currentProfile.rules,
+      }),
+    [currentProfile.name, currentProfile.finalOutbound, currentProfile.rules],
+  );
+
+  const draftSnapshot = useMemo(
+    () =>
+      JSON.stringify({
+        name: draftName.trim() || currentProfile.name,
+        final: draftFinal,
+        rules: draftRules,
+      }),
+    [draftName, currentProfile.name, draftFinal, draftRules],
+  );
+
+  const isDirty = draftSnapshot !== savedSnapshot;
+
+  const requestClose = useCallback(() => {
+    if (isDirty) {
+      setPendingDiscardAction({ type: 'close' });
+      return;
+    }
+    onClose();
+  }, [isDirty, onClose]);
+
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') requestClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open, requestClose]);
 
   if (!open) return null;
 
@@ -272,14 +337,91 @@ export function RouteProfileModal({
     setTab('advanced');
   };
 
-  const handleSave = async () => {
+  const saveCurrentDraft = async () => {
+    const cleanName = draftName.trim() || currentProfile.name;
+    if (cleanName !== draftName) setDraftName(cleanName);
     await onSave(currentProfile.id, {
-      name: draftName.trim() || currentProfile.name,
+      name: cleanName,
       finalOutbound: draftFinal,
       active: true,
       rules: draftRules,
     });
+  };
+
+  const handleSave = async () => {
+    await saveCurrentDraft();
     onClose();
+  };
+
+  const handleApplyWithoutClose = async () => {
+    await saveCurrentDraft();
+    setSavedNotice('Изменения применены');
+    setTimeout(() => setSavedNotice(null), 2200);
+  };
+
+  const createNewProfile = async () => {
+    const newId = `route-${Date.now().toString(36)}`;
+    const newName = `Profile ${routeProfiles.length + 1}`;
+    await onSave(newId, {
+      name: newName,
+      finalOutbound: 'proxy',
+      active: true,
+      rules: [],
+    });
+  };
+
+  const handleDuplicateProfile = async () => {
+    const newId = `route-${Date.now().toString(36)}`;
+    const clonedRules = draftRules.map((r, idx) => ({
+      ...r,
+      id: `rp-${Date.now().toString(36)}-${idx}`,
+    }));
+    await onSave(newId, {
+      name: `${draftName.trim() || currentProfile.name} (копия)`,
+      finalOutbound: draftFinal,
+      active: true,
+      rules: clonedRules,
+    });
+  };
+
+  const handleExportProfileJson = async (mode: 'copy' | 'download') => {
+    const json = buildRouteExportJson(draftFinal, draftRules);
+    if (mode === 'copy') {
+      try {
+        await navigator.clipboard.writeText(json);
+        setSavedNotice('JSON профиля скопирован');
+        setTimeout(() => setSavedNotice(null), 2200);
+      } catch {
+        setSavedNotice('Ошибка доступа к буферу обмена');
+      }
+      return;
+    }
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const slug = (draftName.trim() || currentProfile.name).toLowerCase().replace(/[^a-z0-9а-яё_-]+/gi, '-');
+    a.download = `phantom-route-${slug || 'profile'}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const executePendingAction = async (saveFirst: boolean) => {
+    const action = pendingDiscardAction;
+    if (!action) return;
+    if (saveFirst) {
+      await saveCurrentDraft();
+    }
+    setPendingDiscardAction(null);
+    if (action.type === 'close') {
+      onClose();
+    } else if (action.type === 'activate') {
+      await onActivateProfile(action.id);
+    } else if (action.type === 'create') {
+      await createNewProfile();
+    }
   };
 
   return (
@@ -289,10 +431,13 @@ export function RouteProfileModal({
       aria-modal="true"
       aria-labelledby="route-profile-modal-title"
       data-testid="route-profile-modal"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) requestClose();
+      }}
     >
       <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden">
         {/* Modal Header */}
-        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3 bg-slate-50/70">
+        <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70">
           <div className="flex items-center gap-2.5 min-w-0">
             <Route className="w-4 h-4 text-blue-700 shrink-0" aria-hidden="true" />
             <h2
@@ -301,18 +446,34 @@ export function RouteProfileModal({
             >
               Правила текущего профиля маршрутизации: {currentProfile.name}
             </h2>
-            <span className="px-2 py-0.5 text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 rounded">
+            <span className="px-2 py-0.5 text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 rounded shrink-0">
               Активный
             </span>
+            {isDirty && (
+              <span
+                className="px-2 py-0.5 text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-300 rounded shrink-0"
+                data-testid="route-dirty-badge"
+              >
+                Есть несохранённые изменения
+              </span>
+            )}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
             <select
               aria-label="Выбрать профиль маршрутизации"
               value={currentProfile.id}
-              onChange={(e) => void onActivateProfile(e.target.value)}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                if (nextId === currentProfile.id) return;
+                if (isDirty) {
+                  setPendingDiscardAction({ type: 'activate', id: nextId });
+                } else {
+                  void onActivateProfile(nextId);
+                }
+              }}
               disabled={busy}
-              className="px-2.5 py-1 text-xs border border-slate-300 rounded-lg bg-white text-slate-800 max-w-[160px]"
+              className="px-2.5 py-1 text-xs border border-slate-300 rounded-lg bg-white text-slate-800 max-w-[150px]"
             >
               {routeProfiles.map((rp) => (
                 <option key={rp.id} value={rp.id}>
@@ -324,20 +485,36 @@ export function RouteProfileModal({
               type="button"
               disabled={busy}
               onClick={() => {
-                const newId = `route-${Date.now().toString(36)}`;
-                const newName = `Profile ${routeProfiles.length + 1}`;
-                void onSave(newId, {
-                  name: newName,
-                  finalOutbound: 'proxy',
-                  active: true,
-                  rules: [],
-                });
+                if (isDirty) {
+                  setPendingDiscardAction({ type: 'create' });
+                } else {
+                  void createNewProfile();
+                }
               }}
               title="Создать новый профиль маршрутизации"
               className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium border border-slate-300 rounded-lg bg-white hover:bg-slate-100 text-slate-800 disabled:opacity-45 whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Новый профиль</span>
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleDuplicateProfile()}
+              title="Дублировать текущий профиль со всеми правилами"
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium border border-slate-300 rounded-lg bg-white hover:bg-slate-100 text-slate-800 disabled:opacity-45 whitespace-nowrap"
+            >
+              <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Дублировать</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleExportProfileJson('download')}
+              title="Скачать JSON маршрутизации (sing-box)"
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium border border-slate-300 rounded-lg bg-white hover:bg-slate-100 text-slate-800 whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Экспорт JSON</span>
             </button>
             {routeProfiles.length > 1 && (
               <button
@@ -353,7 +530,7 @@ export function RouteProfileModal({
             )}
             <button
               type="button"
-              onClick={onClose}
+              onClick={requestClose}
               aria-label="Закрыть окно правил профиля"
               className="p-1 text-slate-500 hover:text-slate-900 rounded-md hover:bg-slate-200/70"
             >
@@ -361,6 +538,44 @@ export function RouteProfileModal({
             </button>
           </div>
         </div>
+
+        {/* Unsaved Changes Confirmation Banner */}
+        {pendingDiscardAction && (
+          <div
+            className="px-5 py-2.5 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs"
+            data-testid="route-dirty-guard"
+          >
+            <div className="flex items-center gap-2 font-medium text-amber-900">
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" aria-hidden="true" />
+              <span>Есть несохранённые правки в профиле «{currentProfile.name}». Сохранить перед переходом?</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void executePendingAction(true)}
+                className="px-2.5 py-1 text-xs font-medium bg-blue-700 text-white rounded-md hover:bg-blue-800 disabled:opacity-45"
+              >
+                Сохранить и продолжить
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void executePendingAction(false)}
+                className="px-2.5 py-1 text-xs font-medium bg-white border border-red-300 text-red-700 rounded-md hover:bg-red-50 disabled:opacity-45"
+              >
+                Сбросить правки
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingDiscardAction(null)}
+                className="px-2.5 py-1 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-md hover:bg-slate-100"
+              >
+                Вернуться
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Scrollable Body */}
         <div className="p-5 overflow-y-auto space-y-4 flex-1">
@@ -909,23 +1124,47 @@ export function RouteProfileModal({
           )}
         </div>
 
-        {/* Footer: OK / Отмена */}
-        <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
-          <button
-            type="button"
-            onClick={() => void handleSave()}
-            disabled={busy}
-            className="px-4 py-1.5 text-xs font-medium bg-blue-700 text-white rounded-lg hover:bg-blue-800 disabled:opacity-50"
-          >
-            OK
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-100"
-          >
-            Отмена
-          </button>
+        {/* Footer: Копировать JSON / Применить / OK / Отмена */}
+        <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleExportProfileJson('copy')}
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-100"
+            >
+              <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Копировать JSON</span>
+            </button>
+            {savedNotice && (
+              <span className="text-xs font-medium text-emerald-700">{savedNotice}</span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleApplyWithoutClose()}
+              disabled={busy || !isDirty}
+              className="px-3.5 py-1.5 text-xs font-medium bg-white border border-blue-300 text-blue-800 rounded-lg hover:bg-blue-50 disabled:opacity-45"
+            >
+              Применить
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSave()}
+              disabled={busy}
+              className="px-4 py-1.5 text-xs font-medium bg-blue-700 text-white rounded-lg hover:bg-blue-800 disabled:opacity-50"
+            >
+              OK
+            </button>
+            <button
+              type="button"
+              onClick={requestClose}
+              className="px-4 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-100"
+            >
+              Отмена
+            </button>
+          </div>
         </div>
       </div>
     </div>

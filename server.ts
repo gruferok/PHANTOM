@@ -28,6 +28,7 @@ import {
   markScheduleCompleted,
 } from './src/engine/scheduler';
 import { createInitialSeedState } from './src/engine/seedData';
+import { parseShareLinks } from './src/engine/shareLinks';
 import type {
   DiagnosticLogEntry,
   OriginType,
@@ -68,6 +69,19 @@ function appendLog(
   state.logs = [entry, ...state.logs].slice(0, 120);
 }
 
+function clampThresholds(
+  raw?: Partial<{ maxLatencyMs: number; minDownloadMbps: number; minUploadMbps: number }>,
+): { maxLatencyMs: number; minDownloadMbps: number; minUploadMbps: number } {
+  const lat = Number(raw?.maxLatencyMs ?? DEFAULT_THRESHOLDS.maxLatencyMs);
+  const dl = Number(raw?.minDownloadMbps ?? DEFAULT_THRESHOLDS.minDownloadMbps);
+  const ul = Number(raw?.minUploadMbps ?? DEFAULT_THRESHOLDS.minUploadMbps);
+  return {
+    maxLatencyMs: Number.isFinite(lat) ? Math.max(20, Math.min(5000, Math.round(lat))) : DEFAULT_THRESHOLDS.maxLatencyMs,
+    minDownloadMbps: Number.isFinite(dl) ? Math.max(0, Math.min(10000, Number(dl.toFixed(1)))) : DEFAULT_THRESHOLDS.minDownloadMbps,
+    minUploadMbps: Number.isFinite(ul) ? Math.max(0, Math.min(10000, Number(ul.toFixed(1)))) : DEFAULT_THRESHOLDS.minUploadMbps,
+  };
+}
+
 function normalizeLoadedState(parsed: PersistedState): PersistedState {
   const profiles = (parsed.profiles ?? []).map((p) => ({
     ...p,
@@ -90,6 +104,7 @@ function normalizeLoadedState(parsed: PersistedState): PersistedState {
     probeStepDelayMs: parsed.settings?.probeStepDelayMs ?? 280,
     concurrency: clampConcurrency(parsed.settings?.concurrency),
     referenceProfileId,
+    thresholds: clampThresholds(parsed.settings?.thresholds),
   };
   const defaultSeedProfiles = createInitialSeedState().routeProfiles ?? [];
   const routeProfiles =
@@ -148,11 +163,36 @@ function loadStateFromDisk(): PersistedState {
   }
 }
 
-function saveStateToDisk(state: PersistedState): void {
+let saveDebounceTimer: NodeJS.Timeout | null = null;
+let pendingSaveState: PersistedState | null = null;
+
+function writeStateSync(targetState: PersistedState): void {
   ensureDataDir();
   const tmpFile = `${STATE_FILE}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(state, null, 2), 'utf-8');
+  fs.writeFileSync(tmpFile, JSON.stringify(targetState, null, 2), 'utf-8');
   fs.renameSync(tmpFile, STATE_FILE);
+}
+
+function saveStateToDisk(nextState: PersistedState): void {
+  if (saveDebounceTimer) {
+    clearTimeout(saveDebounceTimer);
+    saveDebounceTimer = null;
+  }
+  pendingSaveState = null;
+  writeStateSync(nextState);
+}
+
+function scheduleSaveStateToDisk(nextState: PersistedState, delayMs = 1500): void {
+  pendingSaveState = nextState;
+  if (saveDebounceTimer) return;
+  saveDebounceTimer = setTimeout(() => {
+    saveDebounceTimer = null;
+    if (pendingSaveState) {
+      const toWrite = pendingSaveState;
+      pendingSaveState = null;
+      writeStateSync(toWrite);
+    }
+  }, delayMs);
 }
 
 let state: PersistedState = loadStateFromDisk();
@@ -252,7 +292,7 @@ function runOnePipelineTick(): void {
     return;
   }
 
-  saveStateToDisk(state);
+  scheduleSaveStateToDisk(state, 1500);
   scheduleNextStep();
 }
 
@@ -286,7 +326,7 @@ function startPipelineRun(args: {
     runId: `run-${Date.now()}`,
     mode: args.mode,
     targetIds: targets,
-    thresholds: args.thresholds ?? DEFAULT_THRESHOLDS,
+    thresholds: clampThresholds(args.thresholds ?? state.settings.thresholds),
     concurrency,
     referenceProfileId: refProfile?.id ?? null,
     referenceProfileName: refProfile?.name,
@@ -644,6 +684,170 @@ async function createApp() {
     res.json(buildApiPayload());
   });
 
+  app.post('/api/profiles/import', (req, res) => {
+    const body = (req.body ?? {}) as {
+      rawText?: string;
+      groupId?: string;
+      groupName?: string;
+      sourceName?: string;
+    };
+    const rawText = String(body.rawText ?? '');
+    if (!rawText.trim()) {
+      res.status(400).json({ error: 'Вставьте хотя бы одну ссылку (vless/trojan/hy2/vmess/ss/tuic) или Base64-подписку.' });
+      return;
+    }
+
+    const { parsed, invalidLines } = parseShareLinks(rawText, {
+      groupId: body.groupId,
+      groupName: body.groupName,
+      sourceName: body.sourceName,
+      originType: 'import',
+    });
+
+    const existingHostPorts = new Set(state.profiles.map((p) => `${p.host}:${p.port}`));
+    const now = new Date().toISOString();
+    const added: ProfileAddress[] = [];
+    let skippedDuplicates = 0;
+
+    for (let i = 0; i < parsed.length; i += 1) {
+      const item = parsed[i];
+      const key = `${item.host}:${item.port}`;
+      if (existingHostPorts.has(key)) {
+        skippedDuplicates += 1;
+        continue;
+      }
+      existingHostPorts.add(key);
+      added.push({
+        id: `addr-imp-${Date.now().toString(36)}-${i}-${Math.random().toString(36).slice(2, 5)}`,
+        name: item.name,
+        protocol: item.protocol,
+        host: item.host,
+        port: item.port,
+        country: item.country,
+        groupId: item.groupId,
+        groupName: item.groupName,
+        sourceName: item.sourceName,
+        originType: 'import',
+        originDetail: item.originDetail,
+        rawUri: item.rawUri,
+        latencyMs: null,
+        downloadMbps: null,
+        uploadMbps: null,
+        markers: createEmptyMarkers(),
+        updatedAt: now,
+      });
+    }
+
+    if (added.length > 0) {
+      state.profiles = [...added, ...state.profiles];
+    }
+
+    appendLog(
+      state,
+      added.length > 0 ? 'info' : 'warn',
+      'pool',
+      `Пакетный импорт: добавлено ${added.length}, дубликатов пропущено ${skippedDuplicates}, ошибок формата ${invalidLines.length}.`,
+    );
+    saveStateToDisk(state);
+    res.json({
+      ...buildApiPayload(),
+      importSummary: {
+        addedCount: added.length,
+        skippedDuplicates,
+        invalidCount: invalidLines.length,
+        invalidLines: invalidLines.slice(0, 10),
+      },
+    });
+  });
+
+  app.post('/api/profiles/batch', (req, res) => {
+    const body = (req.body ?? {}) as {
+      ids?: string[];
+      action?: 'delete' | 'move_group';
+      groupId?: string;
+      groupName?: string;
+    };
+    const ids = Array.isArray(body.ids) ? body.ids.filter((x) => typeof x === 'string' && x) : [];
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'Не выбраны адреса для пакетной операции.' });
+      return;
+    }
+    const idSet = new Set(ids);
+
+    if (body.action === 'move_group') {
+      const targetGroupId = String(body.groupId ?? '').trim() || 'grp-manual';
+      const targetGroupName =
+        String(body.groupName ?? '').trim() ||
+        state.profiles.find((p) => p.groupId === targetGroupId)?.groupName ||
+        (targetGroupId === 'grp-pool'
+          ? 'PHANTOM · Pool'
+          : targetGroupId === 'grp-import'
+            ? 'Импортированные'
+            : 'Локальные / Ручные');
+      const now = new Date().toISOString();
+      let movedCount = 0;
+      state.profiles = state.profiles.map((p) => {
+        if (!idSet.has(p.id)) return p;
+        movedCount += 1;
+        return { ...p, groupId: targetGroupId, groupName: targetGroupName, updatedAt: now };
+      });
+      appendLog(
+        state,
+        'info',
+        'pool',
+        `Перемещено адресов: ${movedCount} → группа «${targetGroupName}».`,
+      );
+      saveStateToDisk(state);
+      res.json(buildApiPayload());
+      return;
+    }
+
+    if (body.action === 'delete') {
+      const before = state.profiles.length;
+      state.profiles = state.profiles.filter((p) => !idSet.has(p.id));
+      const deletedCount = before - state.profiles.length;
+
+      if (state.settings.referenceProfileId && idSet.has(state.settings.referenceProfileId)) {
+        const fallback = state.profiles[0] ?? null;
+        state.settings = {
+          ...state.settings,
+          referenceProfileId: fallback?.id ?? null,
+        };
+        if (state.checkpoint && (state.checkpoint.status === 'running' || state.checkpoint.status === 'paused')) {
+          state.checkpoint = {
+            ...state.checkpoint,
+            referenceProfileId: fallback?.id ?? null,
+            referenceProfileName: fallback?.name,
+            referenceGroupName: fallback?.groupName,
+          };
+        }
+      }
+
+      if (state.checkpoint && (state.checkpoint.status === 'running' || state.checkpoint.status === 'paused')) {
+        const nextStageStates = { ...state.checkpoint.stageStates };
+        for (const stage of state.checkpoint.stages) {
+          nextStageStates[stage] = {
+            ...nextStageStates[stage],
+            pendingIds: nextStageStates[stage].pendingIds.filter((pid) => !idSet.has(pid)),
+          };
+        }
+        state.checkpoint = {
+          ...state.checkpoint,
+          targetIds: state.checkpoint.targetIds.filter((pid) => !idSet.has(pid)),
+          activeWorkerIds: (state.checkpoint.activeWorkerIds ?? []).filter((pid) => !idSet.has(pid)),
+          stageStates: nextStageStates,
+        };
+      }
+
+      appendLog(state, 'warn', 'pool', `Пакетно удалено адресов: ${deletedCount}.`);
+      saveStateToDisk(state);
+      res.json(buildApiPayload());
+      return;
+    }
+
+    res.status(400).json({ error: 'Неизвестное пакетное действие.' });
+  });
+
   app.post('/api/profiles/reset-markers', (req, res) => {
     const { targetIds } = (req.body ?? {}) as { targetIds?: string[] };
     const set = targetIds && targetIds.length > 0 ? new Set(targetIds) : null;
@@ -676,12 +880,27 @@ async function createApp() {
           : null
         : state.settings.referenceProfileId ?? null;
 
+    const nextThresholds =
+      patch.thresholds !== undefined
+        ? clampThresholds({ ...state.settings.thresholds, ...patch.thresholds })
+        : clampThresholds(state.settings.thresholds);
+
     state.settings = {
       ...state.settings,
       ...patch,
       concurrency: nextConcurrency,
       referenceProfileId: nextRefId,
+      thresholds: nextThresholds,
     };
+
+    if (patch.thresholds !== undefined) {
+      appendLog(
+        state,
+        'info',
+        'pipeline',
+        `Обновлены пороги БД: Ping ≤ ${nextThresholds.maxLatencyMs}мс, DL ≥ ${nextThresholds.minDownloadMbps} Мбит/с, UL ≥ ${nextThresholds.minUploadMbps} Мбит/с.`,
+      );
+    }
 
     if (patch.concurrency !== undefined && state.checkpoint && (state.checkpoint.status === 'running' || state.checkpoint.status === 'paused')) {
       state.checkpoint = updateCheckpointConcurrency(state.checkpoint, nextConcurrency);
@@ -1201,6 +1420,15 @@ async function createApp() {
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`PHANTOM Control server listening on http://0.0.0.0:${PORT}`);
   });
+
+  const handleShutdown = () => {
+    if (pendingSaveState) {
+      saveStateToDisk(pendingSaveState);
+    }
+    process.exit(0);
+  };
+  process.once('SIGINT', handleShutdown);
+  process.once('SIGTERM', handleShutdown);
 }
 
 createApp();

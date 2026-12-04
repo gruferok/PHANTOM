@@ -470,6 +470,11 @@ export function createInitialSeedState(): PersistedState {
       probeStepDelayMs: 280,
       concurrency: 4,
       referenceProfileId: 'addr-de-fra-01',
+      thresholds: {
+        maxLatencyMs: 250,
+        minDownloadMbps: 15,
+        minUploadMbps: 5,
+      },
     },
     logs: [
       {

@@ -151,3 +151,46 @@ func TestIndexIgnoresDestination(t *testing.T) {
 		t.Fatalf("index lookup = (%d, %v), want (1111, true)", pid, ok)
 	}
 }
+
+func TestIndexDoesNotOverwriteRealPidWithIdlePid(t *testing.T) {
+	index := indexTCP4([]winiphlpapi.MibTcpRowOwnerPid{
+		tcp4Row("192.168.1.10", 50001, 1111),
+		tcp4Row("192.168.1.10", 50001, 0),
+	})
+	pid, ok := index[netip.AddrPortFrom(netip.MustParseAddr("192.168.1.10"), 50001)]
+	if !ok || pid != 1111 {
+		t.Fatalf("index lookup = (%d, %v), want (1111, true)", pid, ok)
+	}
+}
+
+func TestCachedIdlePidTriggersReload(t *testing.T) {
+	fetches := 0
+	searcher, _ := newTestSearcher(&fetches, nil)
+	table := []winiphlpapi.MibTcpRowOwnerPid{
+		tcp4Row("192.168.1.10", 50001, 0),
+		tcp4Row("192.168.1.10", 50002, 2222),
+	}
+	searcher.fetchTCP4 = func() ([]winiphlpapi.MibTcpRowOwnerPid, error) {
+		fetches++
+		return table, nil
+	}
+
+	// Prime cache with port 50001 in TIME_WAIT (PID 0).
+	if _, err := searcher.findPid("tcp", netip.AddrPortFrom(netip.MustParseAddr("192.168.1.10"), 50002)); err != nil {
+		t.Fatalf("prime lookup = %v", err)
+	}
+	// Now port 50001 is reused by a live process inside the same tableTTL window.
+	table[0] = tcp4Row("192.168.1.10", 50001, 5555)
+
+	pid, err := searcher.findPid("tcp", netip.AddrPortFrom(netip.MustParseAddr("192.168.1.10"), 50001))
+	if err != nil {
+		t.Fatalf("findPid after port reuse = %v", err)
+	}
+	if pid != 5555 {
+		t.Fatalf("pid = %d, want 5555", pid)
+	}
+	if fetches != 2 {
+		t.Fatalf("read the table %d times, want 2", fetches)
+	}
+}
+

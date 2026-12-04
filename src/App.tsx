@@ -205,6 +205,26 @@ export default function App() {
                 }) => {
                   await runAction(() => api.addProfile(payload));
                 }}
+                onImportProfiles={async (payload) => {
+                  let summary: {
+                    addedCount: number;
+                    skippedDuplicates: number;
+                    invalidCount: number;
+                    invalidLines: Array<{ lineNumber: number; line: string; reason: string }>;
+                  } | null = null;
+                  await runAction(async () => {
+                    const res = await api.importProfiles(payload);
+                    summary = res.importSummary;
+                    return res;
+                  });
+                  return summary;
+                }}
+                onBatchProfiles={async (payload) => {
+                  await runAction(() => api.batchProfiles(payload));
+                }}
+                onUpdateThresholds={async (thresholds) => {
+                  await runAction(() => api.updateSettings({ thresholds }), false);
+                }}
                 onDeleteProfile={(id: string) => void runAction(() => api.deleteProfile(id))}
               />
             )}

@@ -17,6 +17,15 @@ export interface ControlStateResponse {
   auditFindings: AuditFinding[];
 }
 
+export interface ImportProfilesResponse extends ControlStateResponse {
+  importSummary: {
+    addedCount: number;
+    skippedDuplicates: number;
+    invalidCount: number;
+    invalidLines: Array<{ lineNumber: number; line: string; reason: string }>;
+  };
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     headers: { 'Content-Type': 'application/json' },
@@ -43,6 +52,26 @@ export const api = {
     originType?: OriginType;
   }) =>
     requestJson<ControlStateResponse>('/api/profiles', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  importProfiles: (payload: {
+    rawText: string;
+    groupId?: string;
+    groupName?: string;
+    sourceName?: string;
+  }) =>
+    requestJson<ImportProfilesResponse>('/api/profiles/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  batchProfiles: (payload: {
+    ids: string[];
+    action: 'delete' | 'move_group';
+    groupId?: string;
+    groupName?: string;
+  }) =>
+    requestJson<ControlStateResponse>('/api/profiles/batch', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
